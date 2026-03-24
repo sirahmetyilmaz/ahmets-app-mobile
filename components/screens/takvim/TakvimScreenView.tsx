@@ -418,6 +418,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     setTempEventAllDay,
     setTempEventCollectionId,
     setTempEventDateInput,
+    setTempEventEndDateInput,
     setTempEventDescription,
     setTempEventEndTime,
     setTempEventStartTime,
@@ -433,6 +434,8 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     tempEventDateInput,
     tempEventDateWeekday,
     tempEventDescription,
+    tempEventEndDateInput,
+    tempEventEndDateWeekday,
     tempEventEndTime,
     tempEventStartTime,
     tempEventTitle,
@@ -450,6 +453,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
   } = props;
   const locale = language === 'en' ? 'en-US' : 'tr-TR';
   const [eventDatePickerVisible, setEventDatePickerVisible] = useState(false);
+  const [eventDatePickerTarget, setEventDatePickerTarget] = useState<'start' | 'end'>('start');
   const [eventStartTimePickerVisible, setEventStartTimePickerVisible] = useState(false);
   const [eventEndTimePickerVisible, setEventEndTimePickerVisible] = useState(false);
   const [recurrenceUntilPickerVisible, setRecurrenceUntilPickerVisible] = useState(false);
@@ -1098,7 +1102,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                 <Text style={styles.sectionHeader}>{tx('Temel Bilgiler', 'Basic details')}</Text>
                 <AppInput
                   style={styles.modalInput}
-                  placeholder={tx('Başlık', 'Title')}
+                  placeholder={tx('Başlık (opsiyonel)', 'Title (optional)')}
                   value={tempEventTitle}
                   onChangeText={setTempEventTitle}
                 />
@@ -1110,12 +1114,35 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                   multiline
                   textAlignVertical="top"
                 />
-                <Text style={styles.inputLabel}>{tx('Tarih', 'Date')}</Text>
-                <Pressable style={styles.pickerValueButton} onPress={() => setEventDatePickerVisible(true)}>
+                <Text style={styles.inputLabel}>{tx('Başlangıç Tarihi', 'Start Date')}</Text>
+                <Pressable
+                  style={styles.pickerValueButton}
+                  onPress={() => {
+                    setEventDatePickerTarget('start');
+                    setEventDatePickerVisible(true);
+                  }}
+                >
                   <Text style={styles.pickerValueButtonText}>{tempEventDateInput || '23.03.2026'}</Text>
                 </Pressable>
                 {tempEventDateWeekday ? (
                   <Text style={styles.modalFieldHint}>{tempEventDateWeekday}</Text>
+                ) : null}
+                {tempEventAllDay ? (
+                  <>
+                    <Text style={styles.inputLabel}>{tx('Bitiş Tarihi (opsiyonel)', 'End Date (optional)')}</Text>
+                    <Pressable
+                      style={styles.pickerValueButton}
+                      onPress={() => {
+                        setEventDatePickerTarget('end');
+                        setEventDatePickerVisible(true);
+                      }}
+                    >
+                      <Text style={styles.pickerValueButtonText}>{tempEventEndDateInput || tx('İsteğe bağlı', 'Optional')}</Text>
+                    </Pressable>
+                    {tempEventEndDateWeekday ? (
+                      <Text style={styles.modalFieldHint}>{tempEventEndDateWeekday}</Text>
+                    ) : null}
+                  </>
                 ) : null}
                 <Text style={styles.inputLabel}>{tx('Kategori', 'Collection')}</Text>
                 <View style={styles.collectionPickerRow}>
@@ -1132,7 +1159,9 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                         ]}
                       >
                         <View style={[styles.collectionChipDot, { backgroundColor: collection.color }]} />
-                        <Text style={styles.collectionPickerChipText}>{language === 'en' ? collection.labelEn : collection.labelTr}</Text>
+                        <Text style={[styles.collectionPickerChipText, { color: isActive ? collection.color : '#D8E0EB' }]}>
+                          {language === 'en' ? collection.labelEn : collection.labelTr}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -1155,6 +1184,9 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                     onPress={() => setTempEventAllDay(false)}
                   />
                 </View>
+                {tempEventAllDay ? (
+                  <Text style={styles.modalFieldHint}>{tx('Bitiş tarihi seçersen etkinlik o tarihe kadar tüm günlerde görünür.', 'If you choose an end date, the event appears on all days until that date.')}</Text>
+                ) : null}
                 {!tempEventAllDay ? (
                   <View style={styles.inlineFieldRow}>
                     <View style={styles.inlineFieldItem}>
@@ -1170,9 +1202,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                       </Pressable>
                     </View>
                   </View>
-                ) : (
-                  <Text style={styles.modalFieldHint}>{tx('Bu etkinlik tüm gün görünecek.', 'This event will appear as all day.')}</Text>
-                )}
+                ) : null}
               </View>
 
               <View style={styles.eventModalSectionCard}>
@@ -1589,10 +1619,15 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
       <DateTimePickerModal
         isVisible={eventDatePickerVisible}
         mode="date"
-        date={parseDateInputToPickerDate(tempEventDateInput)}
+        date={parseDateInputToPickerDate(eventDatePickerTarget === 'start' ? tempEventDateInput : (tempEventEndDateInput || tempEventDateInput))}
         locale={locale}
         onConfirm={(date) => {
-          setTempEventDateInput(formatPickerDate(date));
+          const formatted = formatPickerDate(date);
+          if (eventDatePickerTarget === 'start') {
+            setTempEventDateInput(formatted);
+          } else {
+            setTempEventEndDateInput(formatted);
+          }
           setEventDatePickerVisible(false);
         }}
         onCancel={() => setEventDatePickerVisible(false)}

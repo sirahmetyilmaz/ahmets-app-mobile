@@ -1,4 +1,5 @@
 export const SYNC_STORAGE_KEYS = [
+  '@Archive:items',
   '@HomeScreen:goal',
   '@HomeScreen:weeklyChecklist',
   '@HomeScreen:countdownsArray',

@@ -7,6 +7,7 @@ import { Alert, AppState } from 'react-native';
 import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
 import { SYNC_STORAGE_KEYS } from '@/constants/syncStorageKeys';
 import { auth, firebaseEnabled, firebaseReady, firestoreDB } from '@/firebaseConfig';
+import { syncCalendarEventReminderNotifications } from '@/utils/calendar/notificationSync';
 import {
   backupSnapshotToAppMeta,
   fetchLegacyAppDataSnapshot,
@@ -18,18 +19,40 @@ import {
   uploadSnapshotToCollections,
 } from '@/utils/cloudSync';
 import {
-    getStorageItem,
-    multiGetStorageItems,
-    multiRemoveStorageItems,
-    multiSetStorageItems,
-    removeStorageItem,
-    setStorageItem,
-    subscribeToStorageChanges,
+  getStorageItem,
+  multiGetStorageItems,
+  multiRemoveStorageItems,
+  multiSetStorageItems,
+  removeStorageItem,
+  setStorageItem,
+  subscribeToStorageChanges,
 } from '@/utils/storage';
 
 const ACTIVE_USER_ID_KEY = '@Auth:activeUserId';
 const GUEST_MODE_KEY = '@Auth:guestMode';
+const PENDING_SYNC_KEYS_KEY = '@Sync:pendingKeys';
 const AUTO_SYNC_DEBOUNCE_MS = 900;
+const PERIODIC_SYNC_INTERVAL_MS = 20000;
+const CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS = 1200;
+
+interface AuthContextType {
+  user: User | null;
+  isGuest: boolean;
+  loading: boolean;
+  isSyncing: boolean;
+  continueAsGuest: () => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  forgotPassword: (email: string) => Promise<void>;
+  register: (email: string, password: string) => Promise<void>;
+  changePassword: () => Promise<void>;
+  logout: () => Promise<void>;
+  syncNow: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const isManagedSyncKey = (key: string): key is (typeof SYNC_STORAGE_KEYS)[number] =>
+  SYNC_STORAGE_KEYS.includes(key as (typeof SYNC_STORAGE_KEYS)[number]);
 
 function safeParseJson(value: string): unknown {
   try {
@@ -87,48 +110,6 @@ function mergeStorageValue(cloudValue: string, localValue: string): string {
   return localValue;
 }
 
-function mergeSnapshots(cloudSnapshot: StorageSnapshot, localSnapshot: StorageSnapshot): StorageSnapshot {
-  const keys = new Set([...Object.keys(cloudSnapshot), ...Object.keys(localSnapshot)]);
-  const merged: StorageSnapshot = {};
-
-  keys.forEach((key) => {
-    const cloudValue = cloudSnapshot[key];
-    const localValue = localSnapshot[key];
-
-    if (typeof cloudValue === 'string' && typeof localValue === 'string') {
-      merged[key] = mergeStorageValue(cloudValue, localValue);
-      return;
-    }
-
-    if (typeof localValue === 'string') {
-      merged[key] = localValue;
-      return;
-    }
-
-    if (typeof cloudValue === 'string') {
-      merged[key] = cloudValue;
-    }
-  });
-
-  return merged;
-}
-
-interface AuthContextType {
-  user: User | null;
-  isGuest: boolean;
-  loading: boolean;
-  isSyncing: boolean;
-  continueAsGuest: () => Promise<void>;
-  login: (email: string, password: string) => Promise<void>;
-  forgotPassword: (email: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
-  changePassword: () => Promise<void>;
-  logout: () => Promise<void>;
-  syncNow: () => Promise<void>;
-}
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
 async function readLocalSnapshot(): Promise<StorageSnapshot> {
   const entries = await multiGetStorageItems(SYNC_STORAGE_KEYS);
   return entries.reduce<StorageSnapshot>((acc, [key, value]) => {
@@ -137,14 +118,86 @@ async function readLocalSnapshot(): Promise<StorageSnapshot> {
   }, {});
 }
 
-async function writeLocalSnapshot(snapshot: StorageSnapshot): Promise<void> {
-  const pairs = Object.entries(snapshot).filter(([, value]) => typeof value === 'string');
-  if (pairs.length === 0) return;
-  await multiSetStorageItems(pairs);
+async function replaceLocalSnapshot(snapshot: StorageSnapshot): Promise<void> {
+  const keysToRemove = SYNC_STORAGE_KEYS.filter((key) => !(key in snapshot));
+  const pairs = Object.entries(snapshot).filter(([, value]) => typeof value === 'string') as [string, string][];
+
+  if (keysToRemove.length) {
+    await multiRemoveStorageItems(keysToRemove);
+  }
+  if (pairs.length) {
+    await multiSetStorageItems(pairs);
+  }
 }
 
 async function clearLocalSyncKeys(): Promise<void> {
   await multiRemoveStorageItems(SYNC_STORAGE_KEYS);
+}
+
+async function readPendingSyncKeys(): Promise<Set<string>> {
+  const raw = await getStorageItem(PENDING_SYNC_KEYS_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+async function writePendingSyncKeys(keys: Set<string>) {
+  if (!keys.size) {
+    await removeStorageItem(PENDING_SYNC_KEYS_KEY);
+    return;
+  }
+  await setStorageItem(PENDING_SYNC_KEYS_KEY, JSON.stringify([...keys]));
+}
+
+async function markPendingSyncKey(key: string) {
+  const nextKeys = await readPendingSyncKeys();
+  nextKeys.add(key);
+  await writePendingSyncKeys(nextKeys);
+}
+
+async function clearPendingSyncKeys(keys?: Iterable<string>) {
+  if (!keys) {
+    await removeStorageItem(PENDING_SYNC_KEYS_KEY);
+    return;
+  }
+  const nextKeys = await readPendingSyncKeys();
+  Array.from(keys).forEach((key) => nextKeys.delete(key));
+  await writePendingSyncKeys(nextKeys);
+}
+
+function buildResolvedSnapshot(
+  cloudSnapshot: StorageSnapshot,
+  localSnapshot: StorageSnapshot,
+  pendingKeys: Set<string>,
+  mode: 'local-pending' | 'merge-pending',
+): StorageSnapshot {
+  const nextSnapshot: StorageSnapshot = {};
+
+  for (const key of SYNC_STORAGE_KEYS) {
+    const cloudValue = cloudSnapshot[key];
+    const localValue = localSnapshot[key];
+
+    if (pendingKeys.has(key)) {
+      if (typeof localValue === 'string') {
+        nextSnapshot[key] =
+          mode === 'merge-pending' && typeof cloudValue === 'string'
+            ? mergeStorageValue(cloudValue, localValue)
+            : localValue;
+      }
+      continue;
+    }
+
+    if (typeof cloudValue === 'string') {
+      nextSnapshot[key] = cloudValue;
+    }
+  }
+
+  return nextSnapshot;
 }
 
 async function uploadLocalToCloud(
@@ -153,22 +206,26 @@ async function uploadLocalToCloud(
     cloudSnapshot?: StorageSnapshot;
     reason?: string;
     allowEmpty?: boolean;
-  }
+    force?: boolean;
+  },
 ): Promise<boolean> {
   const localSnapshot = await readLocalSnapshot();
   const cloudSnapshot = options?.cloudSnapshot ?? (await fetchModularCloudSnapshot(userId));
+  const pendingKeys = await readPendingSyncKeys();
   const hasLocal = hasSnapshotData(localSnapshot);
   const hasCloud = hasSnapshotData(cloudSnapshot);
 
-  if (!hasLocal && hasCloud && !options?.allowEmpty) {
+  if (!options?.force && pendingKeys.size === 0) {
     return false;
   }
 
-  if (!hasLocal && !hasCloud && !options?.allowEmpty) {
+  if (!hasLocal && !hasCloud && !options?.allowEmpty && !options?.force) {
+    if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
     return false;
   }
 
   if (hasCloud && snapshotsEqual(localSnapshot, cloudSnapshot)) {
+    if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
     return false;
   }
 
@@ -181,6 +238,9 @@ async function uploadLocalToCloud(
   }
 
   await uploadSnapshotToCollections(userId, localSnapshot, cloudSnapshot);
+  if (pendingKeys.size) {
+    await clearPendingSyncKeys(pendingKeys);
+  }
 
   return true;
 }
@@ -194,6 +254,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const userRef = useRef<User | null>(null);
   const suppressAutoSyncRef = useRef(false);
   const autoSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const calendarNotificationRefreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     userRef.current = user;
@@ -205,13 +266,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     autoSyncTimeoutRef.current = null;
   }, []);
 
+  const clearCalendarNotificationRefresh = useCallback(() => {
+    if (!calendarNotificationRefreshTimeoutRef.current) return;
+    clearTimeout(calendarNotificationRefreshTimeoutRef.current);
+    calendarNotificationRefreshTimeoutRef.current = null;
+  }, []);
+
+  const scheduleCalendarNotificationRefresh = useCallback(() => {
+    clearCalendarNotificationRefresh();
+    calendarNotificationRefreshTimeoutRef.current = setTimeout(() => {
+      calendarNotificationRefreshTimeoutRef.current = null;
+      void syncCalendarEventReminderNotifications().catch((error) => {
+        console.error('Takvim etkinlik bildirimleri yenilenemedi.', error);
+      });
+    }, CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS);
+  }, [clearCalendarNotificationRefresh]);
+
   const runManagedSync = useCallback(async (
     userId: string,
     options?: {
       cloudSnapshot?: StorageSnapshot;
       reason?: string;
       allowEmpty?: boolean;
-    }
+      force?: boolean;
+    },
   ) => {
     if (syncInFlightRef.current) return false;
     syncInFlightRef.current = true;
@@ -239,24 +317,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, AUTO_SYNC_DEBOUNCE_MS);
   }, [clearScheduledSync, runManagedSync]);
 
-  const syncNow = useCallback(async () => {
-    if (!auth.currentUser) return;
-    await runManagedSync(auth.currentUser.uid, { reason: 'manual-sync' });
-  }, [runManagedSync]);
-
   const hydrateLocalFromCloudIfNeeded = useCallback(async (userId: string) => {
     setIsSyncing(true);
     suppressAutoSyncRef.current = true;
     try {
-      const [previousUserId, guestModeFlag] = await Promise.all([
+      const [previousUserId, guestModeFlag, localSnapshot, pendingKeys] = await Promise.all([
         getStorageItem(ACTIVE_USER_ID_KEY),
         getStorageItem(GUEST_MODE_KEY),
+        readLocalSnapshot(),
+        readPendingSyncKeys(),
       ]);
+
       const isUserChanged = previousUserId !== userId;
       const shouldKeepLocalOnFirstSignIn = previousUserId === null && guestModeFlag === 'true';
+      const hasLocal = hasSnapshotData(localSnapshot);
 
       if (isUserChanged && !shouldKeepLocalOnFirstSignIn) {
         await clearLocalSyncKeys();
+        await clearPendingSyncKeys();
       }
 
       let cloudSnapshot = await fetchModularCloudSnapshot(userId);
@@ -267,61 +345,86 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cloudSnapshot = await fetchModularCloudSnapshot(userId);
         }
       }
+
       const hasCloud = hasSnapshotData(cloudSnapshot);
 
-      if (hasCloud && shouldKeepLocalOnFirstSignIn) {
-        const localSnapshot = await readLocalSnapshot();
-        const mergedSnapshot = mergeSnapshots(cloudSnapshot, localSnapshot);
-        await writeLocalSnapshot(mergedSnapshot);
-        if (hasSnapshotData(localSnapshot) && !snapshotsEqual(mergedSnapshot, cloudSnapshot)) {
-          await runManagedSync(userId, {
+      if (hasCloud) {
+        if (shouldKeepLocalOnFirstSignIn || !isUserChanged) {
+          const resolvedSnapshot = buildResolvedSnapshot(
             cloudSnapshot,
-            reason: 'merge-guest-local-with-cloud',
-          });
+            localSnapshot,
+            pendingKeys,
+            shouldKeepLocalOnFirstSignIn ? 'merge-pending' : 'local-pending',
+          );
+          await replaceLocalSnapshot(resolvedSnapshot);
+
+          if (pendingKeys.size > 0 || (shouldKeepLocalOnFirstSignIn && hasLocal && !snapshotsEqual(resolvedSnapshot, cloudSnapshot))) {
+            await runManagedSync(userId, {
+              cloudSnapshot,
+              reason: shouldKeepLocalOnFirstSignIn ? 'merge-guest-local-with-cloud' : 'merge-local-with-cloud',
+              force: shouldKeepLocalOnFirstSignIn && hasLocal,
+            });
+          }
+        } else {
+          await replaceLocalSnapshot(cloudSnapshot);
+          if (pendingKeys.size) {
+            await clearPendingSyncKeys(pendingKeys);
+          }
         }
-      } else if (hasCloud) {
-        await writeLocalSnapshot(cloudSnapshot);
-      } else if (!isUserChanged || shouldKeepLocalOnFirstSignIn) {
-        const localSnapshot = await readLocalSnapshot();
-        const hasLocal = hasSnapshotData(localSnapshot);
-        if (hasLocal) {
-          await runManagedSync(userId, {
-            cloudSnapshot,
-            reason: shouldKeepLocalOnFirstSignIn ? 'seed-from-guest-local' : 'initial-seed',
-          });
-        }
+      } else if (hasLocal) {
+        await runManagedSync(userId, {
+          cloudSnapshot,
+          reason: shouldKeepLocalOnFirstSignIn ? 'seed-from-guest-local' : 'initial-seed',
+          force: true,
+        });
+      } else if (pendingKeys.size) {
+        await clearPendingSyncKeys(pendingKeys);
       }
 
       await setStorageItem(ACTIVE_USER_ID_KEY, userId);
+      scheduleCalendarNotificationRefresh();
     } finally {
       suppressAutoSyncRef.current = false;
       setIsSyncing(false);
     }
-  }, [runManagedSync]);
+  }, [runManagedSync, scheduleCalendarNotificationRefresh]);
+
+  const syncNow = useCallback(async () => {
+    if (!auth.currentUser) return;
+    await hydrateLocalFromCloudIfNeeded(auth.currentUser.uid);
+    scheduleCalendarNotificationRefresh();
+  }, [hydrateLocalFromCloudIfNeeded, scheduleCalendarNotificationRefresh]);
 
   useEffect(() => {
     const unsubscribe = subscribeToStorageChanges(({ key }) => {
-      if (!SYNC_STORAGE_KEYS.includes(key as typeof SYNC_STORAGE_KEYS[number])) return;
+      if (!isManagedSyncKey(key) || suppressAutoSyncRef.current) return;
+      void markPendingSyncKey(key);
       scheduleManagedSync('storage-change');
+      if (key === '@TakvimScreen:customEvents') {
+        scheduleCalendarNotificationRefresh();
+      }
     });
 
     return () => {
       unsubscribe();
       clearScheduledSync();
+      clearCalendarNotificationRefresh();
     };
-  }, [clearScheduledSync, scheduleManagedSync]);
+  }, [clearCalendarNotificationRefresh, clearScheduledSync, scheduleCalendarNotificationRefresh, scheduleManagedSync]);
 
   useEffect(() => {
     if (!firebaseReady) {
-      (async () => {
+      void (async () => {
         setUser(null);
         await clearLocalSyncKeys();
+        await clearPendingSyncKeys();
         await removeStorageItem(ACTIVE_USER_ID_KEY);
         setIsGuest(true);
         setLoading(false);
       })();
       return;
     }
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setLoading(true);
       try {
@@ -332,10 +435,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setIsGuest(inGuestMode);
           if (!inGuestMode) {
             await clearLocalSyncKeys();
+            await clearPendingSyncKeys();
             await removeStorageItem(ACTIVE_USER_ID_KEY);
           }
           return;
         }
+
         setUser(currentUser);
         setIsGuest(false);
         await hydrateLocalFromCloudIfNeeded(currentUser.uid);
@@ -346,12 +451,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLoading(false);
       }
     });
+
     return unsubscribe;
   }, [hydrateLocalFromCloudIfNeeded]);
 
   useEffect(() => {
     if (!user) return;
     const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        clearScheduledSync();
+        hydrateLocalFromCloudIfNeeded(user.uid).catch((error) => {
+          console.error('Ön plana dönüş senkron hatası:', error);
+        });
+      }
       if (state === 'background' || state === 'inactive') {
         clearScheduledSync();
         runManagedSync(user.uid, { reason: 'app-background-sync' }).catch((error) => {
@@ -363,7 +475,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       appStateSubscription.remove();
     };
-  }, [clearScheduledSync, runManagedSync, user]);
+  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, runManagedSync, user]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const intervalId = setInterval(() => {
+      if (suppressAutoSyncRef.current) return;
+      void hydrateLocalFromCloudIfNeeded(user.uid);
+    }, PERIODIC_SYNC_INTERVAL_MS);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [hydrateLocalFromCloudIfNeeded, user]);
 
   const continueAsGuest = useCallback(async () => {
     await setStorageItem(GUEST_MODE_KEY, 'true');
@@ -418,7 +543,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           email,
           createdAt: serverTimestamp(),
         },
-        { merge: true }
+        { merge: true },
       );
     } catch (error) {
       setLoading(false);
@@ -430,12 +555,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const logout = useCallback(async () => {
     if (isGuest && !auth.currentUser) {
       await clearLocalSyncKeys();
+      await clearPendingSyncKeys();
       await multiRemoveStorageItems([ACTIVE_USER_ID_KEY, GUEST_MODE_KEY]);
       setIsGuest(false);
       setUser(null);
       router.replace('/auth/login');
       return;
     }
+
     if (auth.currentUser) {
       try {
         if (firebaseEnabled) {
@@ -446,7 +573,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.error('Çıkış öncesi yedekleme hatası:', error);
       }
     }
+
     await clearLocalSyncKeys();
+    await clearPendingSyncKeys();
     await multiRemoveStorageItems([ACTIVE_USER_ID_KEY, GUEST_MODE_KEY]);
     setIsGuest(false);
     if (firebaseEnabled) {
@@ -486,7 +615,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       syncNow,
     }),
-    [user, isGuest, loading, isSyncing, continueAsGuest, login, forgotPassword, register, changePassword, logout, syncNow]
+    [user, isGuest, loading, isSyncing, continueAsGuest, login, forgotPassword, register, changePassword, logout, syncNow],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

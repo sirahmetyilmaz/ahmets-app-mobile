@@ -22,6 +22,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useLanguage } from '@/context/LanguageContext';
+import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { getStorageJson, setStorageJson } from '@/utils/storage';
 
 const BOOKS_STORAGE_KEY = '@Kitaplik:books';
@@ -431,6 +432,17 @@ export default function KitaplikScreen() {
     await setStorageJson(BOOKS_STORAGE_KEY, nextBooks);
   };
 
+  const archiveDeletedBooks = async (items: BookItem[]) => {
+    await appendArchiveItems(...items.map((book) => createArchiveItem({
+      source: 'book',
+      reason: 'deleted',
+      title: book.title,
+      description: book.author,
+      originalId: book.id,
+      payload: book,
+    })));
+  };
+
   const openDatePicker = (mode: DatePickerMode, bookId?: string) => {
     setDatePickerMode(mode);
     setDatePickerBookId(bookId || null);
@@ -827,8 +839,12 @@ export default function KitaplikScreen() {
         style: 'destructive',
         onPress: async () => {
           try {
+            const targetBook = books.find((book) => book.id === bookId);
             const nextBooks = books.filter((book) => book.id !== bookId);
             await saveBooks(nextBooks);
+            if (targetBook) {
+              await archiveDeletedBooks([targetBook]);
+            }
           } catch {
             Alert.alert('Hata', 'Kitap silinemedi.');
           }
@@ -874,6 +890,7 @@ export default function KitaplikScreen() {
               const idsToDelete = new Set(filteredBooks.map((book) => book.id));
               const nextBooks = books.filter((book) => !idsToDelete.has(book.id));
               await saveBooks(nextBooks);
+              await archiveDeletedBooks(filteredBooks);
             } catch {
               Alert.alert('Hata', 'Toplu silme sırasında bir sorun oluştu.');
             }
@@ -898,6 +915,7 @@ export default function KitaplikScreen() {
           style: 'destructive',
           onPress: async () => {
             try {
+              await archiveDeletedBooks(books);
               await saveBooks([]);
             } catch {
               Alert.alert('Hata', 'Tüm kitaplar silinemedi.');

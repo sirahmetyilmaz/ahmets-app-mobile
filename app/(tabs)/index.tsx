@@ -13,6 +13,7 @@ import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useLanguage } from '@/context/LanguageContext';
+import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import { getEventOccurrenceSpansInWindow, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId, type CalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
@@ -422,9 +423,19 @@ export default function HomeScreen() {
   };
 
   const handleDeleteGoal = async (idToDelete: string) => {
+    const targetGoal = goals.find(goal => goal.id === idToDelete);
     const updatedGoals = goals.filter(goal => goal.id !== idToDelete);
     setGoals(updatedGoals);
     await setStorageJson(GOAL_KEY, updatedGoals);
+    if (targetGoal) {
+      await appendArchiveItems(createArchiveItem({
+        source: 'goal',
+        reason: 'deleted',
+        title: targetGoal.text,
+        originalId: targetGoal.id,
+        payload: targetGoal,
+      }));
+    }
     Alert.alert(tx('Başarılı', 'Success'), tx('Hedef silindi!', 'Goal deleted!'));
   };
 
@@ -444,9 +455,19 @@ export default function HomeScreen() {
   };
 
   const handleDeleteChecklistItem = async (id: string) => {
+    const targetItem = weeklyChecklist.find((item) => item.id === id);
     const updated = weeklyChecklist.filter((item) => item.id !== id);
     setWeeklyChecklist(updated);
     await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
+    if (targetItem) {
+      await appendArchiveItems(createArchiveItem({
+        source: 'checklist',
+        reason: targetItem.done ? 'completed' : 'deleted',
+        title: targetItem.text,
+        originalId: targetItem.id,
+        payload: targetItem,
+      }));
+    }
   };
 
   useEffect(() => {
@@ -685,8 +706,16 @@ export default function HomeScreen() {
     try {
       const storedCustomEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
       if (storedCustomEventsString) {
-        const customEvents: CustomEvent[] = JSON.parse(storedCustomEventsString);
-        customEvents.filter(e => e.date === todayYYYYMMDD).forEach(e => specialEvents.push({ id: `custom-${e.id}`, date: e.date, title: e.title }));
+        const customEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
+        customEvents.forEach((event) => {
+          const spans = getEventOccurrenceSpansInWindow(event, todayYYYYMMDD, todayYYYYMMDD, 60);
+          if (!spans.length) return;
+          specialEvents.push({
+            id: `custom-${event.id}-${spans[0].start}`,
+            date: spans[0].start,
+            title: event.title || 'Başlıksız',
+          });
+        });
       }
 
       // Türkçe isimlere uygun ek getiren yardımcı fonksiyon
@@ -1040,10 +1069,21 @@ export default function HomeScreen() {
     Alert.alert(tx("Geri Sayımı Sil", "Delete Countdown"), tx("Bu geri sayımı silmek istediğinizden emin misiniz?", "Are you sure you want to delete this countdown?"), [
       { text: tx("İptal", "Cancel"), style: "cancel" },
       { text: tx("Sil", "Delete"), onPress: async () => {
+          const targetCountdown = countdowns.find(cd => cd.id === idToDelete);
           await cancelCountdownNotifications(idToDelete);
           const updatedCountdowns = countdowns.filter(cd => cd.id !== idToDelete);
           setCountdowns(updatedCountdowns);
           await setStorageJson(COUNTDOWNS_ARRAY_KEY, updatedCountdowns);
+          if (targetCountdown) {
+            await appendArchiveItems(createArchiveItem({
+              source: 'countdown',
+              reason: 'deleted',
+              title: targetCountdown.title,
+              originalId: targetCountdown.id,
+              date: targetCountdown.targetDate.toISOString().slice(0, 10),
+              payload: targetCountdown,
+            }));
+          }
       }, style: "destructive" }
     ]);
   };
@@ -1526,8 +1566,8 @@ const styles = StyleSheet.create({
   upcomingRecurringBadge: {
     marginLeft: 0,
     alignSelf: 'flex-start',
-    backgroundColor: '#3F2A57',
-    color: '#D8B4FE',
+    backgroundColor: '#1E2F47',
+    color: '#A5B4FC',
   },
   eventSourceBadge: {
     marginLeft: 8,
@@ -1539,20 +1579,20 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   eventSourceGoogle: {
-    backgroundColor: '#243B63',
-    color: '#9DC3FF',
+    backgroundColor: '#172A46',
+    color: '#93C5FD',
   },
   eventSourcePersonal: {
-    backgroundColor: '#2B3D2C',
-    color: '#95E6A0',
+    backgroundColor: '#281447',
+    color: '#DDD6FE',
   },
   eventSourceSpecialDay: {
-    backgroundColor: '#4A1D36',
+    backgroundColor: '#4B1832',
     color: '#F9A8D4',
   },
   eventSourceSpecialWeek: {
-    backgroundColor: '#143B3A',
-    color: '#99F6E4',
+    backgroundColor: '#083344',
+    color: '#7DD3FC',
   },
   errorText: { fontSize: 14, color: '#ff3b30', marginLeft: 10, marginTop: 5 },
   countdownItemContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#2C2C2E', padding: 15, borderRadius: 8, marginBottom: 10 },

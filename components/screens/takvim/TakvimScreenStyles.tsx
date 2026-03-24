@@ -1017,13 +1017,13 @@ export const styles = StyleSheet.create({
   collectionChip: {
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#3B82F6',
+    borderColor: '#818CF8',
     paddingHorizontal: 8,
     paddingVertical: 4,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#1E293B',
+    backgroundColor: '#131926',
   },
   collectionChipDot: {
     width: 8,
@@ -1031,18 +1031,18 @@ export const styles = StyleSheet.create({
     borderRadius: 999,
   },
   collectionChipText: {
-    color: '#D9E9FF',
+    color: '#E9F2FF',
     fontSize: 11,
     fontWeight: '700',
   },
   eventSourceChipCustom: {
-    backgroundColor: '#1D324D',
+    backgroundColor: '#2A1F45',
   },
   eventSourceChipFixed: {
-    backgroundColor: '#4E3D14',
+    backgroundColor: '#4B3314',
   },
   eventSourceChipOfficial: {
-    backgroundColor: '#2E2E31',
+    backgroundColor: '#172A46',
   },
   eventSourceChipText: {
     color: '#D9E9FF',

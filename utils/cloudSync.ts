@@ -24,11 +24,17 @@ type CloudSyncDescriptor = {
 };
 
 const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
+  { key: '@Archive:items', collectionId: 'archive', docId: 'items' },
   { key: '@HomeScreen:goal', collectionId: 'home', docId: 'goal' },
   { key: '@HomeScreen:weeklyChecklist', collectionId: 'home', docId: 'weeklyChecklist' },
   { key: '@HomeScreen:countdownsArray', collectionId: 'home', docId: 'countdowns' },
+  { key: '@HomeScreen:draft', collectionId: 'home', docId: 'draft' },
+  { key: '@HomeScreen:weatherCity', collectionId: 'home', docId: 'weatherCity' },
+  { key: '@HomeScreen:weatherDistrict', collectionId: 'home', docId: 'weatherDistrict' },
+  { key: '@HomeScreen:weatherNeighborhood', collectionId: 'home', docId: 'weatherNeighborhood' },
   { key: '@TakvimScreen:customEvents', collectionId: 'calendar', docId: 'customEvents' },
   { key: '@TakvimScreen:fixedAnnualEvents', collectionId: 'calendar', docId: 'fixedAnnualEvents' },
+  { key: '@TakvimScreen:draft', collectionId: 'calendar', docId: 'draft' },
   { key: '@Settings:birthday', collectionId: 'settings', docId: 'birthday' },
   { key: '@Settings:language', collectionId: 'settings', docId: 'language' },
   { key: '@CeviriScreen:learnedWords', collectionId: 'translation', docId: 'learnedWords' },
@@ -39,7 +45,9 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
   { key: '@TtsScreen:settings', collectionId: 'tts', docId: 'settings' },
   { key: '@AhmetApp:notesArray', collectionId: 'notes', docId: 'items' },
   { key: '@AhmetApp:notesTrash', collectionId: 'notes', docId: 'trash' },
+  { key: '@AhmetApp:notesDraft', collectionId: 'notes', docId: 'draft' },
   { key: '@Kitaplik:books', collectionId: 'library', docId: 'books' },
+  { key: '@Kitaplik:draft', collectionId: 'library', docId: 'draft' },
   { key: '@OrtalamaApp:vizeYuzde', collectionId: 'average', docId: 'vizeYuzde' },
   { key: '@OrtalamaApp:finalYuzde', collectionId: 'average', docId: 'finalYuzde' },
   { key: '@OrtalamaApp:passingAverage', collectionId: 'average', docId: 'passingAverage' },
@@ -47,6 +55,10 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
   { key: '@MetinAnaliz:text', collectionId: 'analysis', docId: 'text' },
   { key: '@Cekilis:state', collectionId: 'draw', docId: 'state' },
   { key: '@Sinema:list', collectionId: 'cinema', docId: 'items' },
+  { key: '@Sinema:draft', collectionId: 'cinema', docId: 'draft' },
+  { key: '@Finance:krediKartiAsgariDraft', collectionId: 'finance', docId: 'creditCardMinimumDraft' },
+  { key: '@Finance:krediKartiGecikmeDraft', collectionId: 'finance', docId: 'creditCardDelayDraft' },
+  { key: '@Finance:taksitliNakitAvansDraft', collectionId: 'finance', docId: 'cashAdvanceDraft' },
 ];
 
 const DESCRIPTOR_BY_KEY = new Map<SyncStorageKey, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [descriptor.key, descriptor]));

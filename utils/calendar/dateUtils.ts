@@ -346,6 +346,7 @@ const normalizeRecurrence = (dateKey: string, recurrence?: EventRecurrence) => {
 };
 
 export const normalizeCustomEvent = (event: CustomEvent): CustomEvent => {
+  const normalizedTitle = String(event.title || '').trim() || 'Başlıksız';
   const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(event.date) ? event.date : getLocalDateString();
   const safeEndDate = event.endDate && /^\d{4}-\d{2}-\d{2}$/.test(event.endDate) ? event.endDate : undefined;
   const parsedLegacyRange = parseEventTimeRange(event.time);
@@ -375,7 +376,7 @@ export const normalizeCustomEvent = (event: CustomEvent): CustomEvent => {
     endDate: safeEndDate,
     time: safeAllDay ? undefined : safeTime,
     endTime: safeAllDay ? undefined : safeEndTime,
-    title: String(event.title || '').trim(),
+    title: normalizedTitle,
     description: String(event.description || '').trim() || undefined,
     allDay: safeAllDay,
     reminders: normalizedLegacyReminders && normalizedLegacyReminders.length ? normalizedLegacyReminders : undefined,

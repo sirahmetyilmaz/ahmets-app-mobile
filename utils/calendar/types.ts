@@ -110,10 +110,10 @@ export interface CustomMarking {
 }
 
 export const CALENDAR_COLLECTIONS: Array<{ id: CalendarCollectionId; color: string; labelTr: string; labelEn: string }> = [
-  { id: 'personal', color: '#3B82F6', labelTr: 'Kişisel', labelEn: 'Personal' },
-  { id: 'family', color: '#F97316', labelTr: 'Aile', labelEn: 'Family' },
-  { id: 'work', color: '#14B8A6', labelTr: 'İş', labelEn: 'Work' },
-  { id: 'health', color: '#A855F7', labelTr: 'Sağlık', labelEn: 'Health' },
+  { id: 'personal', color: '#8B5CF6', labelTr: 'Kişisel', labelEn: 'Personal' },
+  { id: 'family', color: '#FB7185', labelTr: 'Aile', labelEn: 'Family' },
+  { id: 'work', color: '#F59E0B', labelTr: 'İş', labelEn: 'Work' },
+  { id: 'health', color: '#22C55E', labelTr: 'Sağlık', labelEn: 'Health' },
 ];
 
 export const isCalendarCollectionId = (value: unknown): value is CalendarCollectionId =>

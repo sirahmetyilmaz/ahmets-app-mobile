@@ -22,6 +22,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useLanguage } from '@/context/LanguageContext';
+import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { getStorageJson, setStorageJson } from '@/utils/storage';
 
 const CINEMA_STORAGE_KEY = '@Sinema:list';
@@ -260,6 +261,17 @@ export default function SinemaScreen() {
     await setStorageJson(CINEMA_STORAGE_KEY, nextItems);
   };
 
+  const archiveDeletedItems = async (entries: CinemaItem[]) => {
+    await appendArchiveItems(...entries.map((item) => createArchiveItem({
+      source: 'cinema',
+      reason: 'deleted',
+      title: item.title,
+      description: `${item.category}${item.year ? ` • ${item.year}` : ''}`,
+      originalId: item.id,
+      payload: item,
+    })));
+  };
+
   const handleBulkDeleteFiltered = () => {
     if (filteredItems.length === 0) {
       Alert.alert(tx('Silinecek Kayıt Yok', 'No Records to Delete'), tx('Mevcut filtrelerde kayıt bulunmuyor.', 'No records found in current filters.'));
@@ -272,6 +284,7 @@ export default function SinemaScreen() {
         style: 'destructive',
         onPress: async () => {
           const filteredIds = new Set(filteredItems.map((item) => item.id));
+          await archiveDeletedItems(filteredItems);
           await saveItems(items.filter((item) => !filteredIds.has(item.id)));
         },
       },
@@ -289,6 +302,7 @@ export default function SinemaScreen() {
         text: tx('Tümünü Sil', 'Delete All'),
         style: 'destructive',
         onPress: async () => {
+          await archiveDeletedItems(items);
           await saveItems([]);
           setGenreFilter('Tümü');
           setStatusFilter('Tümü');
@@ -532,7 +546,17 @@ export default function SinemaScreen() {
   const handleDelete = async (id: string) => {
     Alert.alert(tx('Sil', 'Delete'), tx('Bu kaydı silmek istiyor musun?', 'Do you want to delete this record?'), [
       { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
-      { text: tx('Sil', 'Delete'), style: 'destructive', onPress: async () => saveItems(items.filter((item) => item.id !== id)) },
+      {
+        text: tx('Sil', 'Delete'),
+        style: 'destructive',
+        onPress: async () => {
+          const target = items.find((item) => item.id === id);
+          if (target) {
+            await archiveDeletedItems([target]);
+          }
+          await saveItems(items.filter((item) => item.id !== id));
+        },
+      },
     ]);
   };
 

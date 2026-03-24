@@ -14,12 +14,13 @@ import { useLanguage } from '@/context/LanguageContext';
 // "Araçlar" için tip tanımı
 interface ToolItem {
   name: string;
-  path: '/tools/tts' | '/tools/ortalama' | '/tools/metinanaliz' | '/tools/cekilis' | '/tools/krediKartiAsgari' | '/tools/krediKartiGecikme' | '/tools/taksitliNakitAvans' | '/tools/kitaplik' | '/tools/sinema';
+  path: '/tools/tts' | '/tools/ortalama' | '/tools/metinanaliz' | '/tools/cekilis' | '/tools/krediKartiAsgari' | '/tools/krediKartiGecikme' | '/tools/taksitliNakitAvans' | '/tools/kitaplik' | '/tools/sinema' | '/tools/arsiv';
   icon: keyof typeof Ionicons.glyphMap;
 }
 
 // "Araçlar" sekmesine taşınan ekranların listesi
 const tools: ToolItem[] = [
+  { name: 'Arşiv', path: '/tools/arsiv', icon: 'archive-outline' },
   { name: 'Sinema', path: '/tools/sinema', icon: 'film-outline' },
   { name: 'Çekiliş', path: '/tools/cekilis', icon: 'shuffle-outline' },
   { name: 'Kitaplık', path: '/tools/kitaplik', icon: 'library-outline' },

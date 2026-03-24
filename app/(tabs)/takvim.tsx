@@ -9,6 +9,7 @@ import { AppIconButton } from '@/components/ui/AppIconButton';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { firebaseEnabled } from '@/firebaseConfig';
+import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import {
   addDaysToDateKey,
@@ -153,6 +154,7 @@ const CUSTOM_RECURRENCE_WEEKDAY_OPTIONS = [
 
 const DEFAULT_TIMED_NOTIFICATION: Extract<EventNotification, { offsetMinutes: number }> = { type: 'notification', offsetMinutes: -10 };
 const DEFAULT_ALL_DAY_NOTIFICATION: Extract<EventNotification, { daysBefore: number; atTime: string }> = { type: 'notification', daysBefore: 1, atTime: '17:00' };
+const UNTITLED_EVENT_LABEL = 'Başlıksız';
 
 const getCalendarWeekdayLabel = (dateKey: string, language: 'tr' | 'en') => {
   const parsed = parseDateKey(dateKey);
@@ -363,6 +365,7 @@ export default function TakvimScreen() {
   const [tempEventTitle, setTempEventTitle] = useState('');
   const [tempEventDescription, setTempEventDescription] = useState('');
   const [tempEventDateInput, setTempEventDateInput] = useState('');
+  const [tempEventEndDateInput, setTempEventEndDateInput] = useState('');
   const [tempEventAllDay, setTempEventAllDay] = useState(true);
   const [tempEventStartTime, setTempEventStartTime] = useState('');
   const [tempEventEndTime, setTempEventEndTime] = useState('');
@@ -448,6 +451,7 @@ export default function TakvimScreen() {
     return isValidTime(trimmed) ? trimmed.replace('.', ':') : null;
   };
   const parsedEventDate = useMemo(() => parseCalendarDateInput(tempEventDateInput), [tempEventDateInput]);
+  const parsedEventEndDate = useMemo(() => parseCalendarDateInput(tempEventEndDateInput), [tempEventEndDateInput]);
   const parsedCustomRecurrenceUntil = useMemo(() => parseCalendarDateInput(customRecurrenceUntilInput), [customRecurrenceUntilInput]);
 
   const getNotificationSummaryLabel = useCallback((notification: EventNotification) => {
@@ -580,6 +584,10 @@ export default function TakvimScreen() {
     () => (parsedEventDate ? getCalendarWeekdayLabel(parsedEventDate, language) : ''),
     [language, parsedEventDate]
   );
+  const tempEventEndDateWeekday = useMemo(
+    () => (parsedEventEndDate ? getCalendarWeekdayLabel(parsedEventEndDate, language) : ''),
+    [language, parsedEventEndDate]
+  );
   const customMonthlyDayLabel = useMemo(() => {
     if (!parsedEventDate) return tx('Her ayın seçilen günü', 'Every selected day of month');
     const dayNumber = parseDateKey(parsedEventDate)?.getDate() || 1;
@@ -623,6 +631,7 @@ export default function TakvimScreen() {
     setTempEventTitle('');
     setTempEventDescription('');
     setTempEventDateInput(baseDate ? formatCalendarDateInput(baseDate) : '');
+    setTempEventEndDateInput('');
     setTempEventAllDay(true);
     setTempEventStartTime('');
     setTempEventEndTime('');
@@ -653,6 +662,7 @@ export default function TakvimScreen() {
     setTempEventTitle(normalized.title || '');
     setTempEventDescription(normalized.description || '');
     setTempEventDateInput(formatCalendarDateInput(normalized.date));
+    setTempEventEndDateInput(normalized.endDate ? formatCalendarDateInput(normalized.endDate) : '');
     setTempEventAllDay(Boolean(normalized.allDay));
     setTempEventStartTime(normalized.allDay ? '' : startTime);
     setTempEventEndTime(normalized.allDay ? '' : endTime);
@@ -1319,6 +1329,18 @@ export default function TakvimScreen() {
     }
 
     if (scope === 'all') {
+      await appendArchiveItems(createArchiveItem({
+        source: 'calendar',
+        reason: 'deleted',
+        title: sourceEvent.title || 'Başlıksız',
+        description: sourceEvent.description,
+        originalId: sourceEvent.id,
+        date: sourceEvent.date,
+        endDate: sourceEvent.endDate,
+        time: sourceEvent.time,
+        endTime: sourceEvent.endTime,
+        payload: sourceEvent,
+      }));
       await persistCustomEvents((prev) => prev.filter((event) => event.id !== sourceEvent.id));
       closeSeriesActionDialog();
       return;
@@ -2065,8 +2087,13 @@ export default function TakvimScreen() {
     }
 
     const title = tempEventTitle.trim();
-    if (!title) {
-      Alert.alert(tx('Hata', 'Error'), tx('Lütfen bir başlık girin.', 'Please enter a title.'));
+    const normalizedTitle = title || UNTITLED_EVENT_LABEL;
+    const normalizedEndDate = tempEventAllDay
+      ? (parsedEventEndDate && parsedEventEndDate >= targetDate ? parsedEventEndDate : targetDate)
+      : undefined;
+
+    if (tempEventAllDay && parsedEventEndDate && parsedEventEndDate < targetDate) {
+      Alert.alert(tx('Hata', 'Error'), tx('Bitiş tarihi başlangıç tarihinden önce olamaz.', 'End date cannot be earlier than start date.'));
       return;
     }
 
@@ -2095,7 +2122,8 @@ export default function TakvimScreen() {
     const nextEvent: CustomEvent = {
       id: editingCustomEventId || Date.now().toString(),
       date: targetDate,
-      title,
+      endDate: tempEventAllDay && normalizedEndDate && normalizedEndDate > targetDate ? normalizedEndDate : undefined,
+      title: normalizedTitle,
       description: tempEventDescription.trim() || undefined,
       allDay: tempEventAllDay,
       time: tempEventAllDay ? undefined : normalizedStartTime || undefined,
@@ -2122,7 +2150,7 @@ export default function TakvimScreen() {
       syncCalendarViewDate(targetDate);
       resetCustomEventModal(targetDate);
     }
-  }, [currentEventRecurrence, editingCustomEventId, eventNotifications, notificationCustomOpen, persistCustomEvents, resetCustomEventModal, runCalendarMutation, selectedDate, syncCalendarViewDate, tempEventAllDay, tempEventCollectionId, tempEventDateInput, tempEventDescription, tempEventEndTime, tempEventStartTime, tempEventTitle, tx]);
+  }, [currentEventRecurrence, editingCustomEventId, eventNotifications, notificationCustomOpen, parsedEventEndDate, persistCustomEvents, resetCustomEventModal, runCalendarMutation, selectedDate, syncCalendarViewDate, tempEventAllDay, tempEventCollectionId, tempEventDateInput, tempEventDescription, tempEventEndDateInput, tempEventEndTime, tempEventStartTime, tempEventTitle, tx]);
 
   const handleDeleteEventManaged = useCallback((idToDelete: string) => {
     Alert.alert('Etkinliği Sil', 'Bu etkinliği silmek istediğinizden emin misiniz?',
@@ -2132,8 +2160,23 @@ export default function TakvimScreen() {
       }, {
         text: 'Sil',
         onPress: async () => {
+          const target = customEvents.find((event) => event.id === idToDelete);
           await runCalendarMutation(
             async () => {
+              if (target) {
+                await appendArchiveItems(createArchiveItem({
+                  source: 'calendar',
+                  reason: 'deleted',
+                  title: target.title || 'Başlıksız',
+                  description: target.description,
+                  originalId: target.id,
+                  date: target.date,
+                  endDate: target.endDate,
+                  time: target.time,
+                  endTime: target.endTime,
+                  payload: target,
+                }));
+              }
               await persistCustomEvents((prev) => prev.filter((event) => event.id !== idToDelete));
             },
             tx('Etkinlik silindi.', 'Event deleted.'),
@@ -2230,8 +2273,19 @@ export default function TakvimScreen() {
       }, {
         text: 'Sil',
         onPress: async () => {
+          const target = fixedAnnualEvents.find((event) => event.id === idToDelete);
           await runCalendarMutation(
             async () => {
+              if (target) {
+                await appendArchiveItems(createArchiveItem({
+                  source: 'calendar',
+                  reason: 'deleted',
+                  title: target.title || 'Başlıksız',
+                  originalId: target.id,
+                  date: `****-${target.month}-${target.day}`,
+                  payload: target,
+                }));
+              }
               await persistFixedAnnualEvents((prev) => prev.filter((event) => event.id !== idToDelete));
             },
             tx('Sabit tarih silindi.', 'Fixed date deleted.'),
@@ -2427,7 +2481,7 @@ export default function TakvimScreen() {
           {item.type === 'custom' ? (
             <View style={[styles.collectionChip, { borderColor: getCollectionColor(item.collectionId) }]}>
               <View style={[styles.collectionChipDot, { backgroundColor: getCollectionColor(item.collectionId) }]} />
-              <Text style={styles.collectionChipText}>{getCollectionLabel(item.collectionId)}</Text>
+              <Text style={[styles.collectionChipText, { color: getCollectionColor(item.collectionId) }]}>{getCollectionLabel(item.collectionId)}</Text>
             </View>
           ) : null}
           <View style={styles.eventTimeChip}>
@@ -2447,6 +2501,7 @@ export default function TakvimScreen() {
         <Text style={styles.eventItemMeta}>
           {item.type === 'custom'
             ? [
+              item.allDay && item.endDate ? `${tx('Tarih', 'Date')}: ${formatShortCalendarDate(item.date, language)} - ${formatShortCalendarDate(item.endDate, language)}` : '',
               `${tx('Kategori', 'Collection')}: ${getCollectionLabel(item.collectionId)}`,
               item.recurrence?.label ? `${tx('Yineleme', 'Recurrence')}: ${item.recurrence.label}` : '',
               item.notifications?.length ? `${tx('Hatırlatma', 'Reminder')}: ${formatNotificationSummary(item.notifications)}` : item.reminders?.length ? `${tx('Hatırlatma', 'Reminder')}: ${formatReminderSummary(item.reminders)}` : '',
@@ -2703,6 +2758,7 @@ export default function TakvimScreen() {
         setTempEventAllDay,
         setTempEventCollectionId,
         setTempEventDateInput,
+        setTempEventEndDateInput,
         setTempEventDescription,
         setTempEventEndTime,
         setTempEventStartTime,
@@ -2718,6 +2774,8 @@ export default function TakvimScreen() {
         tempEventDateInput,
         tempEventDateWeekday,
         tempEventDescription,
+        tempEventEndDateInput,
+        tempEventEndDateWeekday,
         tempEventEndTime,
         tempEventStartTime,
         tempEventTitle,
