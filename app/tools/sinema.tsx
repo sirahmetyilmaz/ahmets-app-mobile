@@ -31,6 +31,7 @@ const OMDB_API_KEY = String(process.env.EXPO_PUBLIC_OMDB_API_KEY || 'thewdb').tr
 type CinemaType = 'Film' | 'Dizi';
 type CinemaStatus = 'İzleyeceğim' | 'İzliyorum' | 'İzledim';
 type StatusFilter = 'Tümü' | CinemaStatus;
+type EntryFormMode = 'quick' | 'detail' | 'bulk';
 type DatePickerMode = 'start' | 'finish' | null;
 
 type OmdbSearchItem = {
@@ -197,6 +198,7 @@ export default function SinemaScreen() {
 
   const [bulkInput, setBulkInput] = useState('');
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [suggestionApplied, setSuggestionApplied] = useState(false);
   const [isFetchingSuggestions, setIsFetchingSuggestions] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [datePickerMode, setDatePickerMode] = useState<DatePickerMode>(null);
@@ -204,6 +206,7 @@ export default function SinemaScreen() {
   const [isEditModalVisible, setEditModalVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<CinemaItem | null>(null);
   const [isCreatePanelVisible, setIsCreatePanelVisible] = useState(false);
+  const [entryFormMode, setEntryFormMode] = useState<EntryFormMode>('quick');
 
   const translateGenreToken = (token: string) => {
     if (language !== 'tr') return token;
@@ -394,7 +397,7 @@ export default function SinemaScreen() {
   }, [items]);
   const { genreFilters, statusCounts, categoryCounts, genreCounts } = filterStats;
 
-  const resetForm = () => {
+  const clearEntryForm = () => {
     setTitle('');
     setCategory('Film');
     setYear('');
@@ -404,6 +407,12 @@ export default function SinemaScreen() {
     setCoverUrl('');
     setStatusInput('İzleyeceğim');
     setSuggestions([]);
+    setSuggestionApplied(false);
+  };
+
+  const resetForm = () => {
+    clearEntryForm();
+    setEntryFormMode('quick');
   };
 
   const handleAdd = async () => {
@@ -473,6 +482,8 @@ export default function SinemaScreen() {
     setCategory(suggestion.category);
     setYear(suggestion.year || '');
     if (suggestion.poster) setCoverUrl(suggestion.poster);
+    setEntryFormMode('detail');
+    setSuggestionApplied(true);
     try {
       const detailUrl = `https://www.omdbapi.com/?apikey=${encodeURIComponent(OMDB_API_KEY)}&i=${encodeURIComponent(suggestion.imdbId)}`;
       const response = await fetch(detailUrl);
@@ -603,7 +614,15 @@ export default function SinemaScreen() {
               <AppButton
                 title={isCreatePanelVisible ? tx('Yeni Kayıt Bölümünü Kapat', 'Close New Entry Section') : tx('Yeni Kayıt', 'New Entry')}
                 variant="secondary"
-                onPress={() => setIsCreatePanelVisible((prev) => !prev)}
+                onPress={() => {
+                  if (isCreatePanelVisible) {
+                    resetForm();
+                    setIsCreatePanelVisible(false);
+                    return;
+                  }
+                  setEntryFormMode('quick');
+                  setIsCreatePanelVisible(true);
+                }}
                 leftIcon={<Ionicons name={isCreatePanelVisible ? 'chevron-up-outline' : 'add-circle-outline'} size={18} color="#FFFFFF" />}
               />
             </View>
@@ -612,80 +631,137 @@ export default function SinemaScreen() {
           {isCreatePanelVisible ? (
           <AppCard style={styles.section}>
             <Text style={styles.sectionTitle}>{tx('Yeni Kayıt', 'New Entry')}</Text>
-            <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
-            <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
-            <View style={styles.row}>
-              <AppButton
-                title={tx('Film', 'Movie')}
-                variant={category === 'Film' ? 'primary' : 'secondary'}
-                onPress={() => setCategory('Film')}
-                style={styles.half}
-              />
-              <AppButton
-                title={tx('Dizi', 'Series')}
-                variant={category === 'Dizi' ? 'primary' : 'secondary'}
-                onPress={() => setCategory('Dizi')}
-                style={styles.half}
-              />
+            <View style={styles.entryModeRow}>
+              <AppButton title={tx('Hızlı Ekle', 'Quick Add')} size="sm" variant={entryFormMode === 'quick' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('quick')} style={styles.entryModeButton} />
+              <AppButton title={tx('Detaylı', 'Detailed')} size="sm" variant={entryFormMode === 'detail' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('detail')} style={styles.entryModeButton} />
+              <AppButton title={tx('Toplu', 'Bulk')} size="sm" variant={entryFormMode === 'bulk' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('bulk')} style={styles.entryModeButton} />
             </View>
-            <View style={styles.row}>
-              <AppInput
-                style={[styles.input, styles.half]}
-                placeholder={category === 'Dizi' ? tx('Yayın aralığı (2017-2020)', 'Release range (2017-2020)') : tx('Yıl', 'Year')}
-                value={year}
-                onChangeText={setYear}
-              />
-              <AppInput
-                style={[styles.input, styles.half]}
-                placeholder={category === 'Dizi' ? tx('Sezon (3 sezon)', 'Season (3 seasons)') : tx('Süre (1h 30min)', 'Duration (1h 30m)')}
-                value={duration}
-                onChangeText={setDuration}
-              />
-            </View>
-            <Text style={styles.subLabel}>{tx('Tür Kategorisi', 'Genre Category')}</Text>
-            <View style={styles.row}>
-              <AppInput style={[styles.input, styles.half]} placeholder={tx('Tür (Komedi, Aksiyon)', 'Genre (Comedy, Action)')} value={genre} onChangeText={setGenre} />
-              <AppInput style={[styles.input, styles.half]} placeholder="IMDb (8.5)" value={imdbRating} onChangeText={setImdbRating} />
-            </View>
-            <AppInput style={styles.input} placeholder={tx('Kapak URL (opsiyonel)', 'Cover URL (optional)')} value={coverUrl} onChangeText={setCoverUrl} />
-            <View style={styles.row}>
-              <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Kapak/Detay Öner', 'Suggest Cover/Details')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
-              <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} style={styles.half} />
-            </View>
-            <View style={styles.row}>
-              {STATUSES.map((status) => (
-                <AppButton
-                  key={status}
-                  title={status}
-                  size="sm"
-                  variant={statusInput === status ? 'primary' : 'secondary'}
-                  onPress={() => setStatusInput(status)}
-                  style={styles.statusBtn}
-                />
-              ))}
-            </View>
-
-            {suggestions.length > 0 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
-                {suggestions.map((suggestion, index) => (
-                  <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
-                    {suggestion.poster ? (
-                      <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
-                    ) : (
-                      <View style={[styles.suggestionImage, styles.suggestionFallback]}>
-                        <Ionicons name="film-outline" size={22} color="#A0A0A0" />
-                      </View>
-                    )}
-                    <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
-                    <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
+            {entryFormMode === 'quick' ? (
+              <>
+                <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
+                <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
+                <View style={styles.row}>
+                  <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
+                  <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
+                </View>
+                <View style={styles.row}>
+                  {STATUSES.map((status) => (
+                    <AppButton
+                      key={status}
+                      title={status}
+                      size="sm"
+                      variant={statusInput === status ? 'primary' : 'secondary'}
+                      onPress={() => setStatusInput(status)}
+                      style={styles.statusBtn}
+                    />
+                  ))}
+                </View>
+                <View style={styles.row}>
+                  <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
+                </View>
+                {suggestionApplied ? (
+                  <View style={styles.suggestionAppliedRow}>
+                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                    <TouchableOpacity onPress={clearEntryForm}>
+                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {suggestions.length > 0 ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
+                    {suggestions.map((suggestion, index) => (
+                      <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
+                        {suggestion.poster ? (
+                          <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
+                        ) : (
+                          <View style={[styles.suggestionImage, styles.suggestionFallback]}>
+                            <Ionicons name="film-outline" size={22} color="#A0A0A0" />
+                          </View>
+                        )}
+                        <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
+                        <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : null}
+                <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
+              </>
+            ) : null}
+            {entryFormMode === 'detail' ? (
+              <>
+                <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
+                <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
+                <View style={styles.row}>
+                  <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
+                  <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
+                </View>
+                <View style={styles.row}>
+                  <AppInput
+                    style={[styles.input, styles.half]}
+                    placeholder={category === 'Dizi' ? tx('Yayın aralığı (2017-2020)', 'Release range (2017-2020)') : tx('Yıl', 'Year')}
+                    value={year}
+                    onChangeText={setYear}
+                  />
+                  <AppInput
+                    style={[styles.input, styles.half]}
+                    placeholder={category === 'Dizi' ? tx('Sezon (3 sezon)', 'Season (3 seasons)') : tx('Süre (1h 30min)', 'Duration (1h 30m)')}
+                    value={duration}
+                    onChangeText={setDuration}
+                  />
+                </View>
+                <Text style={styles.subLabel}>{tx('Tür Kategorisi', 'Genre Category')}</Text>
+                <View style={styles.row}>
+                  <AppInput style={[styles.input, styles.half]} placeholder={tx('Tür (Komedi, Aksiyon)', 'Genre (Comedy, Action)')} value={genre} onChangeText={setGenre} />
+                  <AppInput style={[styles.input, styles.half]} placeholder="IMDb (8.5)" value={imdbRating} onChangeText={setImdbRating} />
+                </View>
+                <AppInput style={styles.input} placeholder={tx('Kapak URL (opsiyonel)', 'Cover URL (optional)')} value={coverUrl} onChangeText={setCoverUrl} />
+                <View style={styles.row}>
+                  <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
+                </View>
+                {suggestionApplied ? (
+                  <View style={styles.suggestionAppliedRow}>
+                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                    <TouchableOpacity onPress={clearEntryForm}>
+                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                <View style={styles.row}>
+                  {STATUSES.map((status) => (
+                    <AppButton
+                      key={status}
+                      title={status}
+                      size="sm"
+                      variant={statusInput === status ? 'primary' : 'secondary'}
+                      onPress={() => setStatusInput(status)}
+                      style={styles.statusBtn}
+                    />
+                  ))}
+                </View>
+                <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
+                {suggestions.length > 0 ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
+                    {suggestions.map((suggestion, index) => (
+                      <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
+                        {suggestion.poster ? (
+                          <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
+                        ) : (
+                          <View style={[styles.suggestionImage, styles.suggestionFallback]}>
+                            <Ionicons name="film-outline" size={22} color="#A0A0A0" />
+                          </View>
+                        )}
+                        <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
+                        <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : null}
+              </>
             ) : null}
           </AppCard>
           ) : null}
 
-          {isCreatePanelVisible ? (
+          {isCreatePanelVisible && entryFormMode === 'bulk' ? (
           <AppCard style={styles.section}>
             <Text style={styles.sectionTitle}>{tx('PC’den Toplu Ekle', 'Bulk Import from PC')}</Text>
             <Text style={styles.hint}>{tx('Satır formatı: Ad | Film/Dizi | Yıl veya Aralık | Süre/Sezon | Tür | IMDb | Durum | KapakURL', 'Line format: Name | Movie/Series | Year or Range | Duration/Season | Genre | IMDb | Status | CoverURL')}</Text>
@@ -887,6 +963,8 @@ const styles = StyleSheet.create({
   inner: { paddingBottom: 36 },
   section: { marginBottom: 16 },
   quickActionRow: { flexDirection: 'row', justifyContent: 'flex-start' },
+  entryModeRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  entryModeButton: { flex: 1 },
   sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginBottom: 10 },
   subLabel: { color: '#9DC3FF', fontSize: 12, marginBottom: 6, marginTop: 2, fontWeight: '700' },
   input: { backgroundColor: '#2C2C2E', color: '#FFFFFF', borderRadius: 10, marginBottom: 10 },
@@ -896,6 +974,9 @@ const styles = StyleSheet.create({
   hint: { color: '#A0A0A0', fontSize: 12, marginBottom: 8 },
   bulkInput: { minHeight: 130, textAlignVertical: 'top' },
   suggestionRow: { marginTop: 6 },
+  suggestionAppliedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
+  suggestionAppliedText: { color: '#AEB9C9', fontSize: 13 },
+  suggestionAppliedLink: { color: '#8FB9FF', fontSize: 13, fontWeight: '700' },
   suggestionCard: { width: 130, marginRight: 10, backgroundColor: '#262628', borderRadius: 10, padding: 8 },
   suggestionImage: { width: '100%', height: 120, borderRadius: 8, backgroundColor: '#1F1F21' },
   suggestionFallback: { justifyContent: 'center', alignItems: 'center' },

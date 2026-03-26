@@ -32,6 +32,7 @@ type BookStatus = 'Okuyacağım' | 'Okuyorum' | 'Okudum';
 type StatusFilter = 'Tümü' | BookStatus;
 type DatePickerMode = 'manualStart' | 'manualEnd' | 'bookStart' | 'bookEnd' | null;
 type CoverLanguageFilter = 'all' | 'tur' | 'eng';
+type EntryFormMode = 'quick' | 'detail' | 'bulk';
 type CoverSuggestion = {
   id: string;
   url: string;
@@ -407,6 +408,8 @@ export default function KitaplikScreen() {
   const [coverSuggestions, setCoverSuggestions] = useState<CoverSuggestion[]>([]);
   const [isCreatePanelVisible, setIsCreatePanelVisible] = useState(false);
   const [coverLanguageFilter, setCoverLanguageFilter] = useState<CoverLanguageFilter>('all');
+  const [entryFormMode, setEntryFormMode] = useState<EntryFormMode>('quick');
+  const [suggestionApplied, setSuggestionApplied] = useState(false);
 
   useEffect(() => {
     const loadBooks = async () => {
@@ -591,6 +594,19 @@ export default function KitaplikScreen() {
     });
   };
 
+  const clearCreateForm = () => {
+    setTitleInput('');
+    setAuthorInput('');
+    setCategoryInput('');
+    setPublisherInput('');
+    setCoverUrlInput('');
+    setManualStartedAt(undefined);
+    setManualFinishedAt(undefined);
+    setSelectedStatus('Okuyacağım');
+    setCoverSuggestions([]);
+    setSuggestionApplied(false);
+  };
+
   const handleFindCoverSuggestions = async () => {
     const trimmedTitle = titleInput.trim();
     const trimmedAuthor = authorInput.trim();
@@ -654,6 +670,8 @@ export default function KitaplikScreen() {
   };
 
   const handleApplyCoverSuggestion = (suggestion: CoverSuggestion) => {
+    setEntryFormMode('detail');
+    setSuggestionApplied(true);
     setTitleInput(suggestion.title || titleInput);
     if (suggestion.author && authorInput.trim().length === 0) {
       setAuthorInput(suggestion.author);
@@ -1019,7 +1037,16 @@ export default function KitaplikScreen() {
               <AppButton
                 title={isCreatePanelVisible ? tx('Yeni Kayıt Bölümünü Kapat', 'Close New Entry Section') : tx('Yeni Kayıt', 'New Entry')}
                 variant="secondary"
-                onPress={() => setIsCreatePanelVisible((prev) => !prev)}
+                onPress={() => {
+                  if (isCreatePanelVisible) {
+                    clearCreateForm();
+                    setIsCreatePanelVisible(false);
+                    setEntryFormMode('quick');
+                    return;
+                  }
+                  setEntryFormMode('quick');
+                  setIsCreatePanelVisible(true);
+                }}
                 leftIcon={<Ionicons name={isCreatePanelVisible ? 'chevron-up-outline' : 'add-circle-outline'} size={18} color="#FFFFFF" />}
               />
             </View>
@@ -1027,138 +1054,198 @@ export default function KitaplikScreen() {
 
           {isCreatePanelVisible ? (
           <AppCard style={styles.section}>
-            <Text style={styles.sectionTitle}>{tx('Manuel Kitap Ekle', 'Add Book Manually')}</Text>
-            <AppInput
-              style={styles.input}
-              placeholder="Kitap adı"
-              value={titleInput}
-              onChangeText={setTitleInput}
-            />
-            <AppInput
-              style={styles.input}
-              placeholder="Yazar (opsiyonel)"
-              value={authorInput}
-              onChangeText={setAuthorInput}
-            />
-            <AppInput
-              style={styles.input}
-              placeholder="Kategori (ör. Roman)"
-              value={categoryInput}
-              onChangeText={setCategoryInput}
-            />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              {PRESET_BOOK_CATEGORIES.map((category) => (
-                <TouchableOpacity
-                  key={`manual-category-${category}`}
-                  style={[styles.filterButton, categoryInput === category ? styles.filterButtonActive : null]}
-                  onPress={() => setCategoryInput(category)}
-                >
-                  <Text style={[styles.filterButtonText, categoryInput === category ? styles.filterButtonTextActive : null]}>
-                    {translateText(category)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <AppInput
-              style={styles.input}
-              placeholder="Yayınevi (opsiyonel)"
-              value={publisherInput}
-              onChangeText={setPublisherInput}
-            />
-            <AppInput
-              style={styles.input}
-              placeholder="Kapak görseli URL (opsiyonel)"
-              value={coverUrlInput}
-              onChangeText={(value) => {
-                setCoverUrlInput(value);
-              }}
-              autoCapitalize="none"
-            />
-            <AppButton
-              title={isFindingCovers ? 'Kapak Aranıyor...' : 'Kapak Öner'}
-              variant="secondary"
-              style={styles.coverSuggestButton}
-              onPress={handleFindCoverSuggestions}
-              disabled={isFindingCovers}
-            />
-            <View style={styles.coverLanguageRow}>
-              <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'all' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('all')}>
-                <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'all' ? styles.coverLanguageChipTextActive : null]}>{tx('Tümü', 'All')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'tur' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('tur')}>
-                <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'tur' ? styles.coverLanguageChipTextActive : null]}>{tx('Türkçe', 'Turkish')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'eng' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('eng')}>
-                <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'eng' ? styles.coverLanguageChipTextActive : null]}>{tx('İngilizce', 'English')}</Text>
-              </TouchableOpacity>
-            </View>
-            {coverSuggestions.length > 0 ? (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.coverSuggestionsRow}>
-                {coverSuggestions.map((suggestion) => (
-                  <TouchableOpacity
-                    key={suggestion.id}
-                    style={styles.coverSuggestionCard}
-                    onPress={() => handleApplyCoverSuggestion(suggestion)}
-                  >
-                    <ExpoImage source={{ uri: suggestion.url }} style={styles.coverSuggestionImage} contentFit="cover" />
-                    <Text style={styles.coverSuggestionTitle} numberOfLines={2}>
-                      {suggestion.title}
-                    </Text>
-                    {suggestion.subtitle ? (
-                      <Text style={styles.coverSuggestionSubtitle} numberOfLines={2}>
-                        {suggestion.subtitle}
-                      </Text>
-                    ) : null}
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            ) : null}
+            <Text style={styles.sectionTitle}>{tx('Yeni Kayıt', 'New Entry')}</Text>
             <View style={styles.chipsContainer}>
-              {BOOK_STATUSES.map((status) => (
-                <TouchableOpacity
-                  key={status}
-                  style={[styles.chipButton, selectedStatus === status ? styles.chipButtonActive : null]}
-                  onPress={() => setSelectedStatus(status)}
-                >
-                  <Text style={[styles.chipButtonText, selectedStatus === status ? styles.chipButtonTextActive : null]}>
-                    {getBookStatusLabel(status, tx)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
+              <TouchableOpacity style={[styles.chipButton, entryFormMode === 'quick' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('quick')}>
+                <Text style={[styles.chipButtonText, entryFormMode === 'quick' ? styles.chipButtonTextActive : null]}>{tx('Hızlı Ekle', 'Quick Add')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.chipButton, entryFormMode === 'detail' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('detail')}>
+                <Text style={[styles.chipButtonText, entryFormMode === 'detail' ? styles.chipButtonTextActive : null]}>{tx('Detaylı', 'Detailed')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.chipButton, entryFormMode === 'bulk' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('bulk')}>
+                <Text style={[styles.chipButtonText, entryFormMode === 'bulk' ? styles.chipButtonTextActive : null]}>{tx('Toplu', 'Bulk')}</Text>
+              </TouchableOpacity>
             </View>
-            <View style={styles.dateActionsRow}>
-              <AppButton
-                title={`${tx('Başlama', 'Start')}: ${formatDateTime(manualStartedAt)}`}
-                variant="secondary"
-                style={styles.dateActionButton}
-                onPress={() => openDatePicker('manualStart')}
-              />
-              <AppButton
-                title={`${tx('Bitiş', 'Finish')}: ${formatDateTime(manualFinishedAt)}`}
-                variant="secondary"
-                style={styles.dateActionButton}
-                onPress={() => openDatePicker('manualEnd')}
-              />
-            </View>
-            <AppButton
-              title={tx('Başlama/Bitiş Tarihini Temizle', 'Clear Start/Finish Dates')}
-              variant="secondary"
-              style={styles.secondaryButton}
-              onPress={() => {
-                setManualStartedAt(undefined);
-                setManualFinishedAt(undefined);
-              }}
-            />
-            <AppButton
-              title={tx('Kitap Ekle', 'Add Book')}
-              style={styles.primaryButton}
-              leftIcon={<Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />}
-              onPress={handleManualAdd}
-            />
+            {entryFormMode === 'quick' ? (
+              <>
+                <AppInput style={styles.input} placeholder="Kitap adı" value={titleInput} onChangeText={setTitleInput} />
+                <AppInput style={styles.input} placeholder="Yazar (opsiyonel)" value={authorInput} onChangeText={setAuthorInput} />
+                <View style={styles.chipsContainer}>
+                  {BOOK_STATUSES.map((status) => (
+                    <TouchableOpacity
+                      key={status}
+                      style={[styles.chipButton, selectedStatus === status ? styles.chipButtonActive : null]}
+                      onPress={() => setSelectedStatus(status)}
+                    >
+                      <Text style={[styles.chipButtonText, selectedStatus === status ? styles.chipButtonTextActive : null]}>
+                        {getBookStatusLabel(status, tx)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <View style={styles.dateActionsRow}>
+                  <AppButton title={isFindingCovers ? 'Aranıyor...' : tx('Kitap Bul', 'Find Book')} variant="secondary" style={styles.dateActionButton} onPress={handleFindCoverSuggestions} disabled={isFindingCovers} />
+                </View>
+                {suggestionApplied ? (
+                  <View style={styles.suggestionAppliedRow}>
+                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                    <TouchableOpacity onPress={clearCreateForm}>
+                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                {coverSuggestions.length > 0 ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.coverSuggestionsRow}>
+                    {coverSuggestions.map((suggestion) => (
+                      <TouchableOpacity
+                        key={suggestion.id}
+                        style={styles.coverSuggestionCard}
+                        onPress={() => handleApplyCoverSuggestion(suggestion)}
+                      >
+                        <ExpoImage source={{ uri: suggestion.url }} style={styles.coverSuggestionImage} contentFit="cover" />
+                        <Text style={styles.coverSuggestionTitle} numberOfLines={2}>
+                          {suggestion.title}
+                        </Text>
+                        {suggestion.subtitle ? (
+                          <Text style={styles.coverSuggestionSubtitle} numberOfLines={2}>
+                            {suggestion.subtitle}
+                          </Text>
+                        ) : null}
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : null}
+                <AppButton
+                  title={tx('Kitap Ekle', 'Add Book')}
+                  style={styles.primaryButton}
+                  leftIcon={<Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />}
+                  onPress={handleManualAdd}
+                />
+              </>
+            ) : null}
+            {entryFormMode === 'detail' ? (
+              <>
+                <AppInput style={styles.input} placeholder="Kitap adı" value={titleInput} onChangeText={setTitleInput} />
+                <AppInput style={styles.input} placeholder="Yazar (opsiyonel)" value={authorInput} onChangeText={setAuthorInput} />
+                <AppInput style={styles.input} placeholder="Kategori (ör. Roman)" value={categoryInput} onChangeText={setCategoryInput} />
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+                  {PRESET_BOOK_CATEGORIES.map((category) => (
+                    <TouchableOpacity
+                      key={`manual-category-${category}`}
+                      style={[styles.filterButton, categoryInput === category ? styles.filterButtonActive : null]}
+                      onPress={() => setCategoryInput(category)}
+                    >
+                      <Text style={[styles.filterButtonText, categoryInput === category ? styles.filterButtonTextActive : null]}>
+                        {translateText(category)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+                <AppInput style={styles.input} placeholder="Yayınevi (opsiyonel)" value={publisherInput} onChangeText={setPublisherInput} />
+                <AppInput
+                  style={styles.input}
+                  placeholder="Kapak görseli URL (opsiyonel)"
+                  value={coverUrlInput}
+                  onChangeText={(value) => {
+                    setCoverUrlInput(value);
+                  }}
+                  autoCapitalize="none"
+                />
+                <AppButton
+                  title={isFindingCovers ? 'Aranıyor...' : tx('Kitap Bul', 'Find Book')}
+                  variant="secondary"
+                  style={styles.coverSuggestButton}
+                  onPress={handleFindCoverSuggestions}
+                  disabled={isFindingCovers}
+                />
+                {suggestionApplied ? (
+                  <View style={styles.suggestionAppliedRow}>
+                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                    <TouchableOpacity onPress={clearCreateForm}>
+                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null}
+                <View style={styles.coverLanguageRow}>
+                  <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'all' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('all')}>
+                    <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'all' ? styles.coverLanguageChipTextActive : null]}>{tx('Tümü', 'All')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'tur' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('tur')}>
+                    <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'tur' ? styles.coverLanguageChipTextActive : null]}>{tx('Türkçe', 'Turkish')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'eng' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('eng')}>
+                    <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'eng' ? styles.coverLanguageChipTextActive : null]}>{tx('İngilizce', 'English')}</Text>
+                  </TouchableOpacity>
+                </View>
+                {coverSuggestions.length > 0 ? (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.coverSuggestionsRow}>
+                    {coverSuggestions.map((suggestion) => (
+                      <TouchableOpacity
+                        key={suggestion.id}
+                        style={styles.coverSuggestionCard}
+                        onPress={() => handleApplyCoverSuggestion(suggestion)}
+                      >
+                        <ExpoImage source={{ uri: suggestion.url }} style={styles.coverSuggestionImage} contentFit="cover" />
+                        <Text style={styles.coverSuggestionTitle} numberOfLines={2}>
+                          {suggestion.title}
+                        </Text>
+                        {suggestion.subtitle ? (
+                          <Text style={styles.coverSuggestionSubtitle} numberOfLines={2}>
+                            {suggestion.subtitle}
+                          </Text>
+                        ) : null}
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                ) : null}
+                <View style={styles.chipsContainer}>
+                  {BOOK_STATUSES.map((status) => (
+                    <TouchableOpacity
+                      key={status}
+                      style={[styles.chipButton, selectedStatus === status ? styles.chipButtonActive : null]}
+                      onPress={() => setSelectedStatus(status)}
+                    >
+                      <Text style={[styles.chipButtonText, selectedStatus === status ? styles.chipButtonTextActive : null]}>
+                        {getBookStatusLabel(status, tx)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                <View style={styles.dateActionsRow}>
+                  <AppButton
+                    title={`${tx('Başlama', 'Start')}: ${formatDateTime(manualStartedAt)}`}
+                    variant="secondary"
+                    style={styles.dateActionButton}
+                    onPress={() => openDatePicker('manualStart')}
+                  />
+                  <AppButton
+                    title={`${tx('Bitiş', 'Finish')}: ${formatDateTime(manualFinishedAt)}`}
+                    variant="secondary"
+                    style={styles.dateActionButton}
+                    onPress={() => openDatePicker('manualEnd')}
+                  />
+                </View>
+                <AppButton
+                  title={tx('Başlama/Bitiş Tarihini Temizle', 'Clear Start/Finish Dates')}
+                  variant="secondary"
+                  style={styles.secondaryButton}
+                  onPress={() => {
+                    setManualStartedAt(undefined);
+                    setManualFinishedAt(undefined);
+                  }}
+                />
+                <AppButton
+                  title={tx('Kitap Ekle', 'Add Book')}
+                  style={styles.primaryButton}
+                  leftIcon={<Ionicons name="add-circle-outline" size={20} color="#FFFFFF" />}
+                  onPress={handleManualAdd}
+                />
+              </>
+            ) : null}
           </AppCard>
           ) : null}
 
-          {isCreatePanelVisible ? (
+          {isCreatePanelVisible && entryFormMode === 'bulk' ? (
           <AppCard style={styles.section}>
             <Text style={styles.sectionTitle}>{tx('PC’den Toplu Ekle', 'Bulk Import from PC')}</Text>
             <Text style={styles.bulkHint}>{tx('Her satır: Kitap Adı | Yazar | Tür | Yayınevi | URL (Birden çok tür için "/" kullanın)', 'Each line: Book Title | Author | Genre | Publisher | URL (Use "/" for multiple genres)')}</Text>
@@ -1514,6 +1601,23 @@ const styles = StyleSheet.create({
   },
   coverSuggestionsRow: {
     marginBottom: 10,
+  },
+  suggestionAppliedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  suggestionAppliedText: {
+    color: '#B7C0CE',
+    fontSize: 13,
+    flex: 1,
+  },
+  suggestionAppliedLink: {
+    color: '#8FB9FF',
+    fontSize: 13,
+    fontWeight: '700',
   },
   coverSuggestionCard: {
     width: 112,
