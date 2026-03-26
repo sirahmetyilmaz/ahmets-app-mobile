@@ -3,7 +3,7 @@ import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { isRunningInExpoGo } from 'expo';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
 
 import { AppButton } from '@/components/ui/AppButton';
@@ -21,6 +21,7 @@ import { getStorageItem, setStorageJson } from '@/utils/storage';
 // AsyncStorage Anahtarları
 const GOAL_KEY = '@HomeScreen:goal';
 const WEEKLY_CHECKLIST_KEY = '@HomeScreen:weeklyChecklist';
+const CHECKLIST_EXPANDED_KEY = '@HomeScreen:checklistExpanded';
 const COUNTDOWNS_ARRAY_KEY = '@HomeScreen:countdownsArray';
 const CUSTOM_EVENTS_KEY = '@TakvimScreen:customEvents';
 const FIXED_ANNUAL_EVENTS_KEY = '@TakvimScreen:fixedAnnualEvents';
@@ -43,6 +44,11 @@ interface WeeklyChecklistItem {
   id: string;
   text: string;
   done: boolean;
+  category?: string;
+  durationMinutes?: number | null;
+  createdAt?: number;
+  completedAt?: number;
+  migratedFromGoalId?: string;
 }
 
 interface FixedAnnualEvent {
@@ -125,6 +131,146 @@ const formatDateTime = (timestamp?: number) => {
     hour: '2-digit',
     minute: '2-digit',
   });
+};
+
+const normalizeChecklistCategory = (value?: string | null) => {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ');
+};
+
+const normalizeChecklistDurationMinutes = (value: unknown) => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const normalized = Math.round(value);
+  return normalized > 0 ? normalized : null;
+};
+
+const CHECKLIST_DURATION_PRESETS = [
+  { id: '1-day', labelTr: '1 gün', labelEn: '1 day', minutes: 24 * 60 },
+  { id: '2-day', labelTr: '2 gün', labelEn: '2 days', minutes: 2 * 24 * 60 },
+  { id: '3-day', labelTr: '3 gün', labelEn: '3 days', minutes: 3 * 24 * 60 },
+  { id: '1-week', labelTr: '1 hafta', labelEn: '1 week', minutes: 7 * 24 * 60 },
+  { id: '2-week', labelTr: '2 hafta', labelEn: '2 weeks', minutes: 14 * 24 * 60 },
+  { id: '1-month', labelTr: '1 ay', labelEn: '1 month', minutes: 30 * 24 * 60 },
+] as const;
+
+const getChecklistDurationPresetMinutes = (presetId?: string | null) =>
+  CHECKLIST_DURATION_PRESETS.find((preset) => preset.id === presetId)?.minutes ?? null;
+
+const getChecklistDurationPresetId = (durationMinutes?: number | null) =>
+  CHECKLIST_DURATION_PRESETS.find((preset) => preset.minutes === durationMinutes)?.id ?? '';
+
+const formatChecklistDuration = (durationMinutes?: number | null) => {
+  if (!durationMinutes || durationMinutes <= 0) return '';
+  const preset = CHECKLIST_DURATION_PRESETS.find((item) => item.minutes === durationMinutes);
+  if (preset) return preset.labelTr;
+  const days = Math.floor(durationMinutes / (24 * 60));
+  if (days > 0) return `${days} gün`;
+  const hours = Math.floor(durationMinutes / 60);
+  if (hours > 0) return `${hours} saat`;
+  return `${durationMinutes} dk`;
+};
+
+const formatChecklistRemainingTime = (item: WeeklyChecklistItem, language: 'tr' | 'en') => {
+  if (!item.durationMinutes || !item.createdAt) return '';
+  const dueAt = item.createdAt + item.durationMinutes * 60 * 1000;
+  const diff = dueAt - Date.now();
+  const absMinutes = Math.max(1, Math.ceil(Math.abs(diff) / (60 * 1000)));
+  const dayMinutes = 24 * 60;
+  const weekMinutes = 7 * dayMinutes;
+  const monthMinutes = 30 * dayMinutes;
+  const hourMinutes = 60;
+  const units = language === 'en'
+    ? [
+        { size: monthMinutes, singular: 'month', plural: 'months' },
+        { size: weekMinutes, singular: 'week', plural: 'weeks' },
+        { size: dayMinutes, singular: 'day', plural: 'days' },
+        { size: hourMinutes, singular: 'hour', plural: 'hours' },
+        { size: 1, singular: 'minute', plural: 'minutes' },
+      ]
+    : [
+        { size: monthMinutes, singular: 'ay', plural: 'ay' },
+        { size: weekMinutes, singular: 'hafta', plural: 'hafta' },
+        { size: dayMinutes, singular: 'gün', plural: 'gün' },
+        { size: hourMinutes, singular: 'saat', plural: 'saat' },
+        { size: 1, singular: 'dk', plural: 'dk' },
+      ];
+
+  let remaining = absMinutes;
+  const parts: string[] = [];
+  for (const unit of units) {
+    if (remaining < unit.size) continue;
+    const value = Math.floor(remaining / unit.size);
+    remaining -= value * unit.size;
+    parts.push(`${value} ${value === 1 ? unit.singular : unit.plural}`);
+    if (parts.length === 3) break;
+  }
+
+  const label = parts.join(' ') || `1 ${language === 'en' ? 'minute' : 'dk'}`;
+
+  if (diff >= 0) {
+    return language === 'en' ? `${label} left` : `${label} kaldı`;
+  }
+  return language === 'en' ? `${label} overdue` : `${label} gecikti`;
+};
+
+const normalizeGoalItem = (goal: unknown, index: number): GoalItem | null => {
+  if (typeof goal === 'string') {
+    const text = goal.trim();
+    if (!text) return null;
+    return {
+      id: `goal-migrated-${index}-${text}`,
+      text,
+      isPinned: false,
+      createdAt: Date.now() - index * 1000,
+    };
+  }
+  const typed = goal as Partial<GoalItem> | null;
+  if (!typed || typeof typed.text !== 'string' || !typed.text.trim()) return null;
+  return {
+    id: String(typed.id || `goal-${index}-${typed.text.trim()}`),
+    text: typed.text.trim(),
+    isPinned: Boolean(typed.isPinned),
+    createdAt: typeof typed.createdAt === 'number' ? typed.createdAt : Date.now() - index * 1000,
+  };
+};
+
+const normalizeChecklistItem = (item: Partial<WeeklyChecklistItem> | null | undefined, index: number): WeeklyChecklistItem | null => {
+  if (typeof item?.text !== 'string' || !item.text.trim()) return null;
+  return {
+    id: String(item.id || `checklist-${index}-${item.text.trim()}`),
+    text: item.text.trim(),
+    done: Boolean(item.done),
+    category: normalizeChecklistCategory(item.category),
+    durationMinutes: normalizeChecklistDurationMinutes(item.durationMinutes),
+    createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() - index * 1000,
+    completedAt: typeof item.completedAt === 'number' ? item.completedAt : undefined,
+    migratedFromGoalId: typeof item.migratedFromGoalId === 'string' ? item.migratedFromGoalId : undefined,
+  };
+};
+
+const mergeGoalsIntoChecklist = (checklist: WeeklyChecklistItem[], goals: GoalItem[]) => {
+  if (goals.length === 0) return checklist;
+  const existingIds = new Set(checklist.map((item) => item.id));
+  return [
+    ...checklist,
+    ...goals
+      .map((goal) => ({
+        id: `goal-migrated-${goal.id}`,
+        text: goal.text.trim(),
+        done: false,
+        category: '',
+        durationMinutes: null,
+        createdAt: goal.createdAt,
+        migratedFromGoalId: goal.id,
+      }))
+      .filter((item) => item.text && !existingIds.has(item.id)),
+  ];
+};
+
+const isChecklistItemOverdue = (item: WeeklyChecklistItem, now = Date.now()) => {
+  if (item.done) return false;
+  if (!item.durationMinutes || !item.createdAt) return false;
+  return item.createdAt + item.durationMinutes * 60 * 1000 < now;
 };
 
 const getSeasonInfo = (language: 'tr' | 'en', date = new Date()) => {
@@ -225,6 +371,11 @@ export default function HomeScreen() {
   const [tempGoal, setTempGoal] = useState('');
   const [weeklyChecklist, setWeeklyChecklist] = useState<WeeklyChecklistItem[]>([]);
   const [tempChecklistItem, setTempChecklistItem] = useState('');
+  const [tempChecklistCategory, setTempChecklistCategory] = useState('');
+  const [tempChecklistDurationPreset, setTempChecklistDurationPreset] = useState('1-week');
+  const [editingChecklistId, setEditingChecklistId] = useState<string | null>(null);
+  const [activeChecklistCategoryFilter, setActiveChecklistCategoryFilter] = useState<'all' | string>('all');
+  const [isChecklistExpanded, setIsChecklistExpanded] = useState(true);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [outingStartTime, setOutingStartTime] = useState('16:00');
@@ -240,6 +391,21 @@ export default function HomeScreen() {
   const [upcomingMonthlyEvents, setUpcomingMonthlyEvents] = useState<UpcomingMonthlyEvent[]>([]);
   const [activeUpcomingFilter, setActiveUpcomingFilter] = useState<UpcomingEventFilter>('Hepsi');
   const getOutfitSuggestionRef = useRef<(temp?: string, description?: string, feelsLike?: number, windSpeed?: number, humidity?: number, rainProbability?: number) => string>(() => '');
+
+  useEffect(() => {
+    const loadChecklistExpandedState = async () => {
+      const storedValue = await getStorageItem(CHECKLIST_EXPANDED_KEY);
+      if (storedValue === 'false') {
+        setIsChecklistExpanded(false);
+        return;
+      }
+      if (storedValue === 'true') {
+        setIsChecklistExpanded(true);
+      }
+    };
+
+    void loadChecklistExpandedState();
+  }, []);
 
   const availableUpcomingFilters = useMemo<UpcomingEventFilter[]>(() => {
     const available = new Set<UpcomingEventFilter>(['Hepsi']);
@@ -339,22 +505,9 @@ export default function HomeScreen() {
           const parsedGoals = JSON.parse(storedGoalsString);
           if (Array.isArray(parsedGoals)) {
             // Eski string[] formatından GoalItem[] formatına geçiş
-            const migratedGoals: GoalItem[] = parsedGoals.map((goal, index) => {
-              if (typeof goal === 'string') {
-                return {
-                  id: `migrated-${Date.now()}-${index}`,
-                  text: goal,
-                  isPinned: false,
-                  createdAt: Date.now() - (parsedGoals.length - index) * 1000 // Eski sıralamayı korumak için basit bir zaman farkı
-                };
-              }
-              // Eğer zaten GoalItem formatındaysa ve createdAt yoksa ekle
-              return {
-                ...goal,
-                isPinned: goal.isPinned || false,
-                createdAt: goal.createdAt || Date.now() - (parsedGoals.length - index) * 1000
-              };
-            });
+            const migratedGoals: GoalItem[] = parsedGoals
+              .map((goal, index) => normalizeGoalItem(goal, index))
+              .filter((item): item is GoalItem => item !== null);
             setGoals(migratedGoals);
             // Eğer migrasyon yapıldıysa, yeni formatı kaydet
             if (migratedGoals.some(g => typeof g.text === 'string' && !g.createdAt)) {
@@ -387,14 +540,7 @@ export default function HomeScreen() {
         const parsed = JSON.parse(storedChecklistString);
         if (Array.isArray(parsed)) {
           const normalized = parsed
-            .map((item) => {
-              if (typeof item?.text !== 'string') return null;
-              return {
-                id: String(item?.id || `weekly-${Date.now()}-${Math.random()}`),
-                text: item.text.trim(),
-                done: Boolean(item?.done),
-              } as WeeklyChecklistItem;
-            })
+            .map((item, index) => normalizeChecklistItem(item, index))
             .filter((item): item is WeeklyChecklistItem => item !== null && item.text.length > 0);
           setWeeklyChecklist(normalized);
         }
@@ -404,6 +550,16 @@ export default function HomeScreen() {
     };
     loadWeeklyChecklist();
   }, [isFocused]);
+
+  useEffect(() => {
+    if (goals.length === 0) return;
+    const merged = mergeGoalsIntoChecklist(weeklyChecklist, goals);
+    if (merged.length === weeklyChecklist.length) return;
+    setWeeklyChecklist(merged);
+    setGoals([]);
+    void setStorageJson(WEEKLY_CHECKLIST_KEY, merged);
+    void setStorageJson(GOAL_KEY, []);
+  }, [goals, weeklyChecklist]);
 
   const handleAddGoal = async () => {
     if (tempGoal.trim() === '') {
@@ -442,14 +598,44 @@ export default function HomeScreen() {
   const handleAddChecklistItem = async () => {
     const text = tempChecklistItem.trim();
     if (!text) return;
-    const updated = [{ id: `weekly-${Date.now()}`, text, done: false }, ...weeklyChecklist];
+    const durationMinutes = getChecklistDurationPresetMinutes(tempChecklistDurationPreset);
+    const updated = editingChecklistId
+      ? weeklyChecklist.map((item) => (
+        item.id === editingChecklistId
+          ? {
+            ...item,
+            text,
+            category: normalizeChecklistCategory(tempChecklistCategory),
+            durationMinutes,
+          }
+          : item
+      ))
+      : [{
+        id: `checklist-${Date.now()}`,
+        text,
+        done: false,
+        category: normalizeChecklistCategory(tempChecklistCategory),
+        durationMinutes,
+        createdAt: Date.now(),
+      }, ...weeklyChecklist];
     setWeeklyChecklist(updated);
     setTempChecklistItem('');
+    setTempChecklistCategory('');
+    setTempChecklistDurationPreset('1-week');
+    setEditingChecklistId(null);
     await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
   };
 
   const handleToggleChecklistItem = async (id: string) => {
-    const updated = weeklyChecklist.map((item) => (item.id === id ? { ...item, done: !item.done } : item));
+    const updated = weeklyChecklist.map((item) => {
+      if (item.id !== id) return item;
+      const nextDone = !item.done;
+      return {
+        ...item,
+        done: nextDone,
+        completedAt: nextDone ? Date.now() : undefined,
+      };
+    });
     setWeeklyChecklist(updated);
     await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
   };
@@ -468,6 +654,44 @@ export default function HomeScreen() {
         payload: targetItem,
       }));
     }
+    if (editingChecklistId === id) {
+      setEditingChecklistId(null);
+      setTempChecklistItem('');
+      setTempChecklistCategory('');
+      setTempChecklistDurationPreset('1-week');
+    }
+  };
+
+  const handleStartEditChecklistItem = (item: WeeklyChecklistItem) => {
+    setEditingChecklistId(item.id);
+    setTempChecklistItem(item.text);
+    setTempChecklistCategory(item.category || '');
+    setTempChecklistDurationPreset(getChecklistDurationPresetId(item.durationMinutes) || '1-week');
+  };
+
+  const handleCancelEditChecklistItem = () => {
+    setEditingChecklistId(null);
+    setTempChecklistItem('');
+    setTempChecklistCategory('');
+    setTempChecklistDurationPreset('1-week');
+  };
+
+  const handleDeleteChecklistCategory = async (category: string) => {
+    const normalized = normalizeChecklistCategory(category);
+    if (!normalized) return;
+    const updated = weeklyChecklist.map((item) => (
+      normalizeChecklistCategory(item.category) === normalized
+        ? { ...item, category: '' }
+        : item
+    ));
+    setWeeklyChecklist(updated);
+    if (normalizeChecklistCategory(tempChecklistCategory) === normalized) {
+      setTempChecklistCategory('');
+    }
+    if (activeChecklistCategoryFilter === normalized) {
+      setActiveChecklistCategoryFilter('all');
+    }
+    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
   };
 
   useEffect(() => {
@@ -1141,6 +1365,46 @@ export default function HomeScreen() {
       return 0;
     });
   }, [goals]);
+  const checklistCategories = React.useMemo(
+    () => Array.from(new Set(weeklyChecklist.map((item) => normalizeChecklistCategory(item.category)).filter(Boolean))),
+    [weeklyChecklist]
+  );
+  const filteredChecklist = React.useMemo(
+    () => activeChecklistCategoryFilter === 'all'
+      ? weeklyChecklist
+      : weeklyChecklist.filter((item) => normalizeChecklistCategory(item.category) === activeChecklistCategoryFilter),
+    [activeChecklistCategoryFilter, weeklyChecklist]
+  );
+  const collapsedChecklistPreview = React.useMemo(
+    () => filteredChecklist.slice(0, 4),
+    [filteredChecklist]
+  );
+  const visibleChecklist = isChecklistExpanded ? filteredChecklist : collapsedChecklistPreview;
+  const hiddenChecklistCount = Math.max(filteredChecklist.length - visibleChecklist.length, 0);
+  const totalChecklistDuration = React.useMemo(
+    () => weeklyChecklist.reduce((total, item) => total + (item.durationMinutes || 0), 0),
+    [weeklyChecklist]
+  );
+  const pendingChecklistDuration = React.useMemo(
+    () => weeklyChecklist.filter((item) => !item.done).reduce((total, item) => total + (item.durationMinutes || 0), 0),
+    [weeklyChecklist]
+  );
+  const handleMoveChecklistItem = async (itemId: string, direction: 'up' | 'down') => {
+    const currentIndex = weeklyChecklist.findIndex((item) => item.id === itemId);
+    if (currentIndex < 0) return;
+    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= weeklyChecklist.length) return;
+    const updated = [...weeklyChecklist];
+    const [moved] = updated.splice(currentIndex, 1);
+    updated.splice(targetIndex, 0, moved);
+    setWeeklyChecklist(updated);
+    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
+  };
+  const handleChecklistExpandedToggle = async () => {
+    const nextValue = !isChecklistExpanded;
+    setIsChecklistExpanded(nextValue);
+    await setStorageJson(CHECKLIST_EXPANDED_KEY, nextValue);
+  };
   return (
     <AppScreen contentStyle={styles.screenContent}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -1262,7 +1526,8 @@ export default function HomeScreen() {
             )}
           </AppCard>
 
-          <AppCard style={styles.sectionContainer}>
+          <View style={styles.hiddenLegacySection}>
+            <AppCard style={styles.sectionContainer}>
             <Text style={styles.sectionTitle}>{tx("Bugünün/Bu Haftanın Hedefi", "Today's/This Week's Goal")}</Text>
             <AppInput style={styles.goalInput} placeholder={tx('Yeni bir hedef yaz...', 'Write a new goal...')} value={tempGoal} onChangeText={setTempGoal} />
             <AppButton title={tx('Hedef Ekle', 'Add Goal')} onPress={handleAddGoal} style={styles.saveGoalButton} />
@@ -1324,6 +1589,120 @@ export default function HomeScreen() {
             ) : (
               <Text style={styles.infoText}>{tx('Henüz checklist maddesi yok.', 'No checklist items yet.')}</Text>
             )}
+            </AppCard>
+          </View>
+
+          <AppCard style={styles.sectionContainer}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={[styles.sectionTitle, styles.sectionHeaderTitle]}>{tx('Checklist', 'Checklist')}</Text>
+              <Pressable style={styles.sectionToggleButton} onPress={() => { void handleChecklistExpandedToggle(); }}>
+                <Text style={styles.sectionToggleButtonText}>{isChecklistExpanded ? tx('Daralt', 'Collapse') : tx('Aç', 'Open')}</Text>
+              </Pressable>
+            </View>
+            {isChecklistExpanded ? (
+              <>
+                <View style={styles.checklistComposerCard}>
+                  <AppInput style={[styles.goalInput, styles.checklistPrimaryInput]} placeholder={tx('Checklist maddesi...', 'Checklist item...')} value={tempChecklistItem} onChangeText={setTempChecklistItem} />
+                  <View style={styles.checklistComposerRow}>
+                    <AppInput style={[styles.goalInput, styles.checklistCategoryInput]} placeholder={tx('Kategori', 'Category')} value={tempChecklistCategory} onChangeText={setTempChecklistCategory} />
+                    <AppButton title={editingChecklistId ? tx('Kaydet', 'Save') : tx('Ekle', 'Add')} onPress={handleAddChecklistItem} style={styles.checklistQuickAddButton} />
+                  </View>
+                </View>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.checklistDurationScroll} contentContainerStyle={styles.checklistDurationRow}>
+                  {CHECKLIST_DURATION_PRESETS.map((preset) => {
+                    const isActive = tempChecklistDurationPreset === preset.id;
+                    return (
+                      <Pressable key={preset.id} style={[styles.checklistDurationPresetChip, isActive ? styles.checklistDurationPresetChipActive : null]} onPress={() => setTempChecklistDurationPreset((current) => current === preset.id ? '' : preset.id)}>
+                        <Text style={[styles.checklistDurationPresetText, isActive ? styles.checklistDurationPresetTextActive : null]}>{language === 'en' ? preset.labelEn : preset.labelTr}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+                {editingChecklistId ? (
+                  <AppButton title={tx('Düzenlemeyi İptal Et', 'Cancel Editing')} variant="secondary" onPress={handleCancelEditChecklistItem} style={styles.checklistCancelButton} />
+                ) : null}
+              </>
+            ) : null}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.checklistCategoriesScroll} contentContainerStyle={styles.checklistCategoriesRow}>
+              <Pressable style={[styles.checklistFilterChip, activeChecklistCategoryFilter === 'all' ? styles.checklistFilterChipActive : null]} onPress={() => setActiveChecklistCategoryFilter('all')}>
+                <Text style={[styles.checklistFilterChipText, activeChecklistCategoryFilter === 'all' ? styles.checklistFilterChipTextActive : null]}>{tx('Tümü', 'All')}</Text>
+              </Pressable>
+              {checklistCategories.map((category) => {
+                const isActive = activeChecklistCategoryFilter === category;
+                return (
+                  <View key={`filter-${category}`} style={[styles.checklistCategoryChip, isActive ? styles.checklistCategoryChipActive : null]}>
+                    <Pressable style={styles.checklistCategoryLabelButton} onPress={() => setActiveChecklistCategoryFilter((current) => current === category ? 'all' : category)}>
+                      <Text style={[styles.checklistCategoryChipText, isActive ? styles.checklistCategoryChipTextActive : null]}>{category}</Text>
+                    </Pressable>
+                    <Pressable style={styles.checklistCategoryDeleteButton} onPress={() => { void handleDeleteChecklistCategory(category); }}>
+                      <Ionicons name="close" size={14} color={isActive ? '#E4F0FF' : '#B7C2D6'} />
+                    </Pressable>
+                  </View>
+                );
+              })}
+            </ScrollView>
+            {visibleChecklist.length > 0 ? (
+              <View style={styles.checklistListContainer}>
+                {visibleChecklist.map((item) => {
+                  const absoluteIndex = weeklyChecklist.findIndex((entry) => entry.id === item.id);
+                  const isFirst = absoluteIndex === 0;
+                  const isLast = absoluteIndex === weeklyChecklist.length - 1;
+                  return (
+                  <View key={item.id} style={[styles.checklistDraggableItem, isChecklistItemOverdue(item) ? styles.checklistOverdueItem : null]}>
+                    <View style={styles.checklistMoveButtons}>
+                      <Pressable onPress={() => { void handleMoveChecklistItem(item.id, 'up'); }} disabled={isFirst} style={[styles.checklistMoveButton, isFirst ? styles.checklistMoveButtonDisabled : null]}>
+                        <Ionicons name="chevron-up" size={18} color={isFirst ? '#5B6472' : '#8FB9FF'} />
+                      </Pressable>
+                      <Pressable onPress={() => { void handleMoveChecklistItem(item.id, 'down'); }} disabled={isLast} style={[styles.checklistMoveButton, isLast ? styles.checklistMoveButtonDisabled : null]}>
+                        <Ionicons name="chevron-down" size={18} color={isLast ? '#5B6472' : '#8FB9FF'} />
+                      </Pressable>
+                    </View>
+                    <AppIconButton
+                      onPress={() => handleToggleChecklistItem(item.id)}
+                      style={styles.checklistToggleButton}
+                      icon={<Ionicons name={item.done ? "checkmark-circle" : "ellipse-outline"} size={20} color={item.done ? "#34C759" : "#A0A0A0"} />}
+                    />
+                    <View style={styles.goalTextContainer}>
+                      <Text style={[styles.checklistText, item.done ? styles.checklistDoneText : null]}>{item.text}</Text>
+                      <View style={styles.checklistMetaRow}>
+                        {item.category ? <Text style={styles.checklistMetaChip}>{item.category}</Text> : null}
+                        {item.durationMinutes ? <Text style={[styles.checklistMetaChip, styles.checklistDurationChip]}>{formatChecklistDuration(item.durationMinutes)}</Text> : null}
+                        {item.durationMinutes ? <Text style={[styles.checklistMetaChip, styles.checklistRemainingChip]}>{formatChecklistRemainingTime(item, language)}</Text> : null}
+                        {isChecklistItemOverdue(item) ? <Text style={[styles.checklistMetaChip, styles.checklistOverdueChip]}>{tx('Süre aşıldı', 'Overdue')}</Text> : null}
+                      </View>
+                    </View>
+                    <AppIconButton
+                      onPress={() => handleStartEditChecklistItem(item)}
+                      style={styles.checklistEditButton}
+                      icon={<Ionicons name="create-outline" size={20} color="#8FB9FF" />}
+                    />
+                    <AppIconButton
+                      onPress={() => handleDeleteChecklistItem(item.id)}
+                      style={styles.deleteGoalButton}
+                      icon={<Ionicons name="trash-outline" size={22} color="#ff3b30" />}
+                    />
+                  </View>
+                  );
+                })}
+              </View>
+            ) : (
+              <Text style={styles.infoText}>{activeChecklistCategoryFilter === 'all' ? tx('Henüz checklist maddesi yok.', 'No checklist items yet.') : tx('Bu kategoride checklist maddesi yok.', 'No checklist items in this category.')}</Text>
+            )}
+            {hiddenChecklistCount > 0 ? (
+              <Text style={styles.checklistCollapsedHintText}>
+                {tx(`+${hiddenChecklistCount} madde daha gizli`, `+${hiddenChecklistCount} more items hidden`)}
+              </Text>
+            ) : null}
+            {isChecklistExpanded ? (
+              <>
+                <Text style={styles.checklistHintText}>{tx('Kategorilere dokunarak filtreleyebilir, hızlıca madde ekleyip düzenleyebilirsin.', 'Tap categories to filter, and quickly add or edit items.')}</Text>
+                <View style={styles.checklistSummaryRow}>
+                  <Text style={styles.checklistSummaryText}>{tx('Kategori', 'Categories')}: {checklistCategories.length}</Text>
+                  <Text style={styles.checklistSummaryText}>{tx('Toplam süre', 'Total duration')}: {totalChecklistDuration > 0 ? formatChecklistDuration(totalChecklistDuration) : '--'}</Text>
+                  <Text style={styles.checklistSummaryText}>{tx('Kalan süre', 'Remaining duration')}: {pendingChecklistDuration > 0 ? formatChecklistDuration(pendingChecklistDuration) : '--'}</Text>
+                </View>
+              </>
+            ) : null}
           </AppCard>
 
           <AppCard style={styles.sectionContainer}>
@@ -1437,8 +1816,35 @@ const styles = StyleSheet.create({
     resizeMode: 'contain',
   },
   greetingText: { fontSize: 26, fontWeight: '600', color: '#FFFFFF', textAlign: 'center', marginBottom: 30 },
+  hiddenLegacySection: { display: 'none' },
   sectionContainer: { width: '100%', backgroundColor: '#1C1C1E', borderRadius: 10, padding: 20, marginBottom: 25 },
   sectionTitle: { fontSize: 20, fontWeight: 'bold', color: '#007AFF', marginBottom: 15 },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 12,
+  },
+  sectionHeaderTitle: {
+    marginBottom: 0,
+  },
+  sectionToggleButton: {
+    minHeight: 32,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#343844',
+    backgroundColor: '#252528',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sectionToggleButtonText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B7C2D6',
+  },
   goalInput: { backgroundColor: '#2C2C2E', color: '#FFFFFF', paddingHorizontal: 15, paddingVertical: 12, borderRadius: 8, fontSize: 16, marginBottom: 10 },
   saveGoalButton: { backgroundColor: '#007AFF', paddingVertical: 10, borderRadius: 8, alignItems: 'center', marginTop: 5, marginBottom: 10 },
   infoBox: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
@@ -1659,6 +2065,62 @@ const styles = StyleSheet.create({
   goalsListContainer: {
     marginTop: 15,
   },
+  checklistListContainer: {
+    marginTop: 10,
+  },
+  checklistComposerCard: {
+    backgroundColor: '#18191C',
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 10,
+  },
+  checklistComposerRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  checklistPrimaryInput: {
+    marginBottom: 8,
+    paddingVertical: 10,
+  },
+  checklistCategoryInput: {
+    flex: 1,
+    marginBottom: 0,
+    paddingVertical: 10,
+  },
+  checklistQuickAddButton: {
+    minWidth: 88,
+    paddingVertical: 10,
+    marginTop: 0,
+    marginBottom: 0,
+  },
+  checklistCategoryPresetScroll: {
+    marginBottom: 10,
+  },
+  checklistCategoryPresetRow: {
+    paddingRight: 8,
+  },
+  checklistPresetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: '#252528',
+    borderWidth: 1,
+    borderColor: '#343844',
+    marginRight: 8,
+  },
+  checklistPresetChipActive: {
+    backgroundColor: '#1D324D',
+    borderColor: '#5A92D6',
+  },
+  checklistPresetChipText: {
+    color: '#B7C2D6',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  checklistPresetChipTextActive: {
+    color: '#E4F0FF',
+  },
   goalListItem: {
     flexDirection: 'row',
     alignItems: 'flex-start', // Uzun metinler için daha iyi
@@ -1692,6 +2154,188 @@ const styles = StyleSheet.create({
   checklistToggleButton: {
     marginRight: 8,
     padding: 0,
+  },
+  checklistCategoriesScroll: {
+    marginBottom: 10,
+  },
+  checklistDurationScroll: {
+    marginBottom: 10,
+  },
+  checklistCategoriesRow: {
+    paddingRight: 8,
+  },
+  checklistDurationRow: {
+    paddingRight: 8,
+  },
+  checklistDurationPresetChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: '#252528',
+    borderWidth: 1,
+    borderColor: '#343844',
+    marginRight: 8,
+  },
+  checklistDurationPresetChipActive: {
+    backgroundColor: '#193526',
+    borderColor: '#3FA767',
+  },
+  checklistDurationPresetText: {
+    color: '#B7C2D6',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  checklistDurationPresetTextActive: {
+    color: '#DDFBE8',
+  },
+  checklistCategoryChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: '#252528',
+    borderWidth: 1,
+    borderColor: '#343844',
+    marginRight: 8,
+  },
+  checklistCategoryChipActive: {
+    backgroundColor: '#1D324D',
+    borderColor: '#5A92D6',
+  },
+  checklistCategoryLabelButton: {
+    paddingRight: 6,
+  },
+  checklistCategoryDeleteButton: {
+    width: 20,
+    height: 20,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#30343C',
+  },
+  checklistCategoryChipText: {
+    color: '#B7C2D6',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  checklistCategoryChipTextActive: {
+    color: '#E4F0FF',
+  },
+  checklistFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: '#252528',
+    borderWidth: 1,
+    borderColor: '#343844',
+    marginRight: 8,
+  },
+  checklistFilterChipActive: {
+    backgroundColor: '#213047',
+    borderColor: '#6AA4F8',
+  },
+  checklistFilterChipText: {
+    color: '#B7C2D6',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  checklistFilterChipTextActive: {
+    color: '#E6F0FF',
+  },
+  checklistCancelButton: {
+    marginTop: -2,
+    marginBottom: 10,
+  },
+  checklistDraggableItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#232427',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    marginBottom: 7,
+  },
+  checklistDraggableItemActive: {
+    backgroundColor: '#323238',
+    shadowColor: '#000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
+  },
+  checklistOverdueItem: {
+    borderWidth: 1,
+    borderColor: '#8F3A3A',
+    backgroundColor: '#3A2326',
+  },
+  checklistMoveButtons: {
+    marginRight: 4,
+    gap: 4,
+  },
+  checklistMoveButton: {
+    width: 28,
+    height: 22,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#252A33',
+  },
+  checklistMoveButtonDisabled: {
+    backgroundColor: '#1A1E24',
+  },
+  checklistEditButton: {
+    padding: 0,
+    marginLeft: 4,
+  },
+  checklistMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  checklistMetaChip: {
+    backgroundColor: '#1D324D',
+    color: '#D9E9FF',
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  checklistDurationChip: {
+    backgroundColor: '#1C3A2A',
+    color: '#B8F5D0',
+  },
+  checklistRemainingChip: {
+    backgroundColor: '#1D324D',
+    color: '#D9E9FF',
+  },
+  checklistOverdueChip: {
+    backgroundColor: '#6A1E24',
+    color: '#FFD5D8',
+  },
+  checklistHintText: {
+    fontSize: 13,
+    color: '#9AA7BD',
+    lineHeight: 19,
+    marginTop: 10,
+  },
+  checklistCollapsedHintText: {
+    fontSize: 12,
+    color: '#7F8CA3',
+    lineHeight: 18,
+    marginTop: 10,
+  },
+  checklistSummaryRow: {
+    marginTop: 12,
+    gap: 6,
+  },
+  checklistSummaryText: {
+    color: '#D7E1F1',
+    fontSize: 13,
+    fontWeight: '600',
   },
   goalTextContainer: {
     flex: 1,

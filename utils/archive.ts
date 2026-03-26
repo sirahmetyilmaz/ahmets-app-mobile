@@ -38,6 +38,11 @@ type WeeklyChecklistItem = {
   id: string;
   text: string;
   done: boolean;
+  category?: string;
+  durationMinutes?: number | null;
+  createdAt?: number;
+  completedAt?: number;
+  migratedFromGoalId?: string;
 };
 
 type CustomEvent = {
@@ -145,7 +150,7 @@ export const buildDynamicArchiveItems = async () => {
       source: 'checklist',
       reason: 'completed',
       title: item.text,
-      archivedAt: Date.now(),
+      archivedAt: item.completedAt || item.createdAt || now,
       originalId: item.id,
       payload: item,
     }));
