@@ -1375,12 +1375,16 @@ export default function HomeScreen() {
       : weeklyChecklist.filter((item) => normalizeChecklistCategory(item.category) === activeChecklistCategoryFilter),
     [activeChecklistCategoryFilter, weeklyChecklist]
   );
-  const collapsedChecklistPreview = React.useMemo(
-    () => filteredChecklist.slice(0, 4),
+  const collapsedChecklistSource = React.useMemo(
+    () => filteredChecklist.filter((item) => !item.done),
     [filteredChecklist]
   );
+  const collapsedChecklistPreview = React.useMemo(
+    () => collapsedChecklistSource.slice(0, 4),
+    [collapsedChecklistSource]
+  );
   const visibleChecklist = isChecklistExpanded ? filteredChecklist : collapsedChecklistPreview;
-  const hiddenChecklistCount = Math.max(filteredChecklist.length - visibleChecklist.length, 0);
+  const hiddenChecklistCount = Math.max(collapsedChecklistSource.length - visibleChecklist.length, 0);
   const totalChecklistDuration = React.useMemo(
     () => weeklyChecklist.reduce((total, item) => total + (item.durationMinutes || 0), 0),
     [weeklyChecklist]
@@ -1686,7 +1690,11 @@ export default function HomeScreen() {
                 })}
               </View>
             ) : (
-              <Text style={styles.infoText}>{activeChecklistCategoryFilter === 'all' ? tx('Henüz checklist maddesi yok.', 'No checklist items yet.') : tx('Bu kategoride checklist maddesi yok.', 'No checklist items in this category.')}</Text>
+              <Text style={styles.infoText}>
+                {isChecklistExpanded
+                  ? (activeChecklistCategoryFilter === 'all' ? tx('Henüz checklist maddesi yok.', 'No checklist items yet.') : tx('Bu kategoride checklist maddesi yok.', 'No checklist items in this category.'))
+                  : tx('Tamamlanmamış checklist maddesi yok.', 'No incomplete checklist items.')}
+              </Text>
             )}
             {hiddenChecklistCount > 0 ? (
               <Text style={styles.checklistCollapsedHintText}>
