@@ -1,10 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
+  InteractionManager,
   Modal,
   ScrollView,
   Share,
@@ -26,6 +27,8 @@ import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { getStorageJson, setStorageJson } from '@/utils/storage';
 
 const CINEMA_STORAGE_KEY = '@Sinema:list';
+const CINEMA_PAGE_SIZE = 16;
+const STORAGE_WRITE_DELAY_MS = 120;
 const OMDB_API_KEY = String(process.env.EXPO_PUBLIC_OMDB_API_KEY || 'thewdb').trim();
 
 type CinemaType = 'Film' | 'Dizi';
@@ -69,6 +72,25 @@ interface CinemaItem {
   startedAt?: number;
   finishedAt?: number;
 }
+
+type CinemaCardProps = {
+  item: CinemaItem;
+  translatedGenreText?: string;
+  ratingDraft: string;
+  onRatingDraftChange: (id: string, value: string) => void;
+  onCommitInlineRating: (id: string) => void;
+  onToggleFavorite: (id: string) => void;
+  onToggleRevisit: (id: string) => void;
+  onCycleStatus: (id: string) => void;
+  onOpenDatePicker: (mode: DatePickerMode, id: string) => void;
+  onOpenEditModal: (item: CinemaItem) => void;
+  onDeleteItem: (id: string) => void;
+};
+
+type CinemaChipOption = {
+  key: string;
+  label: string;
+};
 
 const STATUSES: CinemaStatus[] = ['İzleyeceğim', 'İzliyorum', 'İzledim'];
 const STATUS_FILTERS: StatusFilter[] = ['Tümü', ...STATUSES];
@@ -201,8 +223,126 @@ const nextStatus = (status: CinemaStatus): CinemaStatus => {
   return STATUSES[(index + 1) % STATUSES.length];
 };
 
+const CinemaCard = React.memo(function CinemaCard({
+  item,
+  translatedGenreText,
+  ratingDraft,
+  onRatingDraftChange,
+  onCommitInlineRating,
+  onToggleFavorite,
+  onToggleRevisit,
+  onCycleStatus,
+  onOpenDatePicker,
+  onOpenEditModal,
+  onDeleteItem,
+}: CinemaCardProps) {
+  const { tx } = useLanguage();
+  const canRate = item.status !== STATUSES[0];
+
+  return (
+    <View style={styles.itemCard}>
+      {item.coverUrl ? (
+        <ExpoImage source={{ uri: item.coverUrl }} style={styles.cover} contentFit="cover" transition={0} cachePolicy="memory-disk" />
+      ) : (
+        <View style={[styles.cover, styles.coverFallback]}>
+          <Ionicons name={item.category === 'Dizi' ? 'tv-outline' : 'film-outline'} size={24} color="#8E8E93" />
+        </View>
+      )}
+      <View style={styles.itemInfo}>
+        <Text style={styles.itemTitle}>{item.title}</Text>
+        <Text style={styles.itemMeta}>{tx(item.category, item.category === 'Film' ? 'Movie' : 'Series')} {item.year ? `• ${item.year}` : ''} {item.duration ? `• ${item.duration}` : ''}</Text>
+        {item.personalRating || item.isFavorite || item.wouldRevisit ? (
+          <View style={styles.preferenceBadgeRow}>
+            {item.personalRating ? <Text style={styles.preferenceBadge}>{item.personalRating}/10</Text> : null}
+            {item.isFavorite ? <Text style={styles.preferenceBadge}>{tx('Favori', 'Favorite')}</Text> : null}
+            {canRate && item.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar İzlerim', 'Rewatch')}</Text> : null}
+          </View>
+        ) : null}
+        <View style={styles.inlinePreferenceRow}>
+          {canRate ? (
+            <AppInput
+              style={styles.inlineRatingInput}
+              placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
+              value={ratingDraft}
+              onChangeText={(value) => onRatingDraftChange(item.id, value)}
+              onBlur={() => onCommitInlineRating(item.id)}
+              onSubmitEditing={() => onCommitInlineRating(item.id)}
+              keyboardType="decimal-pad"
+              returnKeyType="done"
+            />
+          ) : (
+            <Text style={styles.inlinePreferenceHint}>{tx('Puan için durum: İzliyorum / İzledim', 'Rating only for Watching / Watched')}</Text>
+          )}
+          <TouchableOpacity style={[styles.preferenceChip, item.isFavorite ? styles.preferenceChipActive : null]} onPress={() => onToggleFavorite(item.id)}>
+            <Text style={[styles.preferenceChipText, item.isFavorite ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+          </TouchableOpacity>
+          {canRate ? (
+            <TouchableOpacity style={[styles.preferenceChip, item.wouldRevisit ? styles.preferenceChipActive : null]} onPress={() => onToggleRevisit(item.id)}>
+              <Text style={[styles.preferenceChipText, item.wouldRevisit ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+        <Text style={styles.itemMeta}>{translatedGenreText || tx('Tür yok', 'No genre')} {item.imdbRating ? `• IMDb ${item.imdbRating}` : ''}</Text>
+        <Text style={styles.itemDate}>{tx('Eklenme', 'Added')}: {formatDate(item.createdAt)}</Text>
+        <Text style={styles.itemDate}>{tx('Başlama', 'Start')}: {formatDate(item.startedAt)}</Text>
+        <Text style={styles.itemDate}>{tx('Bitiş', 'Finish')}: {formatDate(item.finishedAt)}</Text>
+      </View>
+      <View style={styles.itemActions}>
+        <AppButton title={item.status} size="sm" style={styles.actionBtn} onPress={() => onCycleStatus(item.id)} />
+        <AppButton title={tx('Başlama', 'Start')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => onOpenDatePicker('start', item.id)} />
+        <AppButton title={tx('Bitiş', 'Finish')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => onOpenDatePicker('finish', item.id)} />
+        <AppButton title={tx('Düzenle', 'Edit')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => onOpenEditModal(item)} />
+        <TouchableOpacity onPress={() => onDeleteItem(item.id)} style={styles.deleteBtn}>
+          <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}, (prevProps, nextProps) =>
+  prevProps.item === nextProps.item &&
+  prevProps.ratingDraft === nextProps.ratingDraft &&
+  prevProps.translatedGenreText === nextProps.translatedGenreText
+);
+
+const CinemaChipRow = React.memo(function CinemaChipRow({
+  options,
+  selectedKey,
+  onSelect,
+}: {
+  options: CinemaChipOption[];
+  selectedKey: string;
+  onSelect: (key: string) => void;
+}) {
+  return (
+    <FlatList
+      data={options}
+      keyExtractor={(item) => item.key}
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      removeClippedSubviews
+      initialNumToRender={10}
+      maxToRenderPerBatch={12}
+      windowSize={7}
+      renderItem={({ item }) => (
+        <TouchableOpacity
+          style={[styles.genreChip, selectedKey === item.key ? styles.genreChipActive : null]}
+          onPress={() => onSelect(item.key)}
+        >
+          <Text style={[styles.genreChipText, selectedKey === item.key ? styles.genreChipTextActive : null]}>
+            {item.label}
+          </Text>
+        </TouchableOpacity>
+      )}
+    />
+  );
+}, (prevProps, nextProps) =>
+  prevProps.options === nextProps.options &&
+  prevProps.selectedKey === nextProps.selectedKey
+);
+
 export default function SinemaScreen() {
   const { tx, language } = useLanguage();
+  const [, startFilterTransition] = useTransition();
   const [items, setItems] = useState<CinemaItem[]>([]);
   const [isLoadingItems, setIsLoadingItems] = useState(true);
   const [search, setSearch] = useState('');
@@ -236,6 +376,10 @@ export default function SinemaScreen() {
   const [editingItem, setEditingItem] = useState<CinemaItem | null>(null);
   const [isCreatePanelVisible, setIsCreatePanelVisible] = useState(false);
   const [entryFormMode, setEntryFormMode] = useState<EntryFormMode>('quick');
+  const [visibleItemCount, setVisibleItemCount] = useState(CINEMA_PAGE_SIZE);
+  const pendingItemsRef = useRef<CinemaItem[] | null>(null);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const translateGenreToken = (token: string) => {
     if (language !== 'tr') return token;
@@ -277,21 +421,61 @@ export default function SinemaScreen() {
   };
 
   useEffect(() => {
-    const load = async () => {
-      try {
-        const stored = await getStorageJson<Partial<CinemaItem>[]>(CINEMA_STORAGE_KEY, []);
-        setItems((stored || []).map(normalizeItem).filter((item): item is CinemaItem => item !== null));
-      } finally {
-        setIsLoadingItems(false);
-      }
+    let isMounted = true;
+    const task = InteractionManager.runAfterInteractions(() => {
+      void (async () => {
+        try {
+          const stored = await getStorageJson<Partial<CinemaItem>[]>(CINEMA_STORAGE_KEY, []);
+          if (!isMounted) return;
+          setItems((stored || []).map(normalizeItem).filter((item): item is CinemaItem => item !== null));
+        } finally {
+          if (isMounted) setIsLoadingItems(false);
+        }
+      })();
+    });
+    return () => {
+      isMounted = false;
+      task.cancel();
     };
-    load();
   }, []);
 
-  const saveItems = async (nextItems: CinemaItem[]) => {
+  const flushPendingItems = useCallback(() => {
+    const snapshot = pendingItemsRef.current;
+    if (!snapshot) return;
+    pendingItemsRef.current = null;
+    saveQueueRef.current = saveQueueRef.current
+      .catch(() => undefined)
+      .then(() => setStorageJson(CINEMA_STORAGE_KEY, snapshot));
+  }, []);
+
+  const scheduleItemsPersist = useCallback((nextItems: CinemaItem[]) => {
+    pendingItemsRef.current = nextItems;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+    }
+    saveTimeoutRef.current = setTimeout(() => {
+      saveTimeoutRef.current = null;
+      flushPendingItems();
+    }, STORAGE_WRITE_DELAY_MS);
+  }, [flushPendingItems]);
+
+  const saveItems = useCallback((nextItems: CinemaItem[]) => {
     setItems(nextItems);
-    await setStorageJson(CINEMA_STORAGE_KEY, nextItems);
-  };
+    scheduleItemsPersist(nextItems);
+  }, [scheduleItemsPersist]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      if (pendingItemsRef.current) {
+        void setStorageJson(CINEMA_STORAGE_KEY, pendingItemsRef.current);
+        pendingItemsRef.current = null;
+      }
+    };
+  }, []);
 
   const archiveDeletedItems = async (entries: CinemaItem[]) => {
     await appendArchiveItems(...entries.map((item) => createArchiveItem({
@@ -435,6 +619,71 @@ export default function SinemaScreen() {
     return { genreFilters, statusCounts, categoryCounts, genreCounts };
   }, [items]);
   const { genreFilters, statusCounts, categoryCounts, genreCounts } = filterStats;
+
+  useEffect(() => {
+    setVisibleItemCount(CINEMA_PAGE_SIZE);
+  }, [search, statusFilter, categoryFilter, genreFilter, sortBy, items.length]);
+
+  const visibleFilteredItems = useMemo(
+    () => filteredItems.slice(0, visibleItemCount),
+    [filteredItems, visibleItemCount]
+  );
+  const hasMoreItems = visibleItemCount < filteredItems.length;
+
+  const handleStatusFilterChange = useCallback((value: string) => {
+    startFilterTransition(() => setStatusFilter(value as StatusFilter));
+  }, [startFilterTransition]);
+
+  const handleCategoryFilterChange = useCallback((value: string) => {
+    startFilterTransition(() => setCategoryFilter(value as 'Tümü' | CinemaType));
+  }, [startFilterTransition]);
+
+  const handleGenreFilterChange = useCallback((value: string) => {
+    startFilterTransition(() => setGenreFilter(value));
+  }, [startFilterTransition]);
+
+  const handleSortChange = useCallback((value: string) => {
+    startFilterTransition(() => setSortBy(value as SortMode));
+  }, [startFilterTransition]);
+
+  const statusFilterOptions = useMemo<CinemaChipOption[]>(
+    () => STATUS_FILTERS.map((filter) => ({
+      key: filter,
+      label: `${tx(filter, filter === 'Tümü' ? 'All' : filter === 'İzleyeceğim' ? 'Watchlist' : filter === 'İzliyorum' ? 'Watching' : 'Watched')} • ${statusCounts[filter] ?? 0}`,
+    })),
+    [statusCounts, tx]
+  );
+
+  const categoryFilterOptions = useMemo<CinemaChipOption[]>(
+    () => CATEGORY_FILTERS.map((filter) => ({
+      key: filter,
+      label: `${tx(filter, filter === 'Tümü' ? 'All' : filter === 'Film' ? 'Movie' : 'Series')} • ${categoryCounts[filter] ?? 0}`,
+    })),
+    [categoryCounts, tx]
+  );
+
+  const genreFilterOptions = useMemo<CinemaChipOption[]>(
+    () => genreFilters.map((filter) => ({
+      key: filter,
+      label: `${filter === 'Tümü' ? tx('Tümü', 'All') : translateGenreToken(filter)} • ${genreCounts[filter] ?? 0}`,
+    })),
+    [genreCounts, genreFilters, tx]
+  );
+
+  const sortOptions = useMemo<CinemaChipOption[]>(
+    () => ([
+      { key: 'newest', tr: 'Yeni', en: 'Newest' },
+      { key: 'oldest', tr: 'Eski', en: 'Oldest' },
+      { key: 'yearDesc', tr: 'Yıl Yeni→Eski', en: 'Year Newest' },
+      { key: 'yearAsc', tr: 'Yıl Eski→Yeni', en: 'Year Oldest' },
+      { key: 'title', tr: 'Ada Göre', en: 'By Title' },
+      { key: 'imdbDesc', tr: 'IMDb Yüksek', en: 'IMDb High' },
+      { key: 'imdbAsc', tr: 'IMDb Düşük', en: 'IMDb Low' },
+      { key: 'favoriteFirst', tr: 'Favori Önce', en: 'Favorites First' },
+      { key: 'rewatchFirst', tr: 'Tekrar İzlerim Önce', en: 'Rewatch First' },
+    ] as const).map((option) => ({ key: option.key, label: tx(option.tr, option.en) })),
+    [tx]
+  );
 
   const clearEntryForm = () => {
     setTitle('');
@@ -676,387 +925,307 @@ export default function SinemaScreen() {
     setEditModalVisible(false);
   };
 
+  const listHeader = (
+    <>
+      <AppHeader title={tx('Sinema', 'Cinema')} icon="film-outline" subtitle={tx('Film ve dizi listeni düzenli takip et.', 'Track your movie and series list easily.')} />
+
+      <AppCard style={styles.section}>
+        <View style={styles.quickActionRow}>
+          <AppButton
+            title={isCreatePanelVisible ? tx('Yeni Kayıt Bölümünü Kapat', 'Close New Entry Section') : tx('Yeni Kayıt', 'New Entry')}
+            variant="secondary"
+            onPress={() => {
+              if (isCreatePanelVisible) {
+                resetForm();
+                setIsCreatePanelVisible(false);
+                return;
+              }
+              setEntryFormMode('quick');
+              setIsCreatePanelVisible(true);
+            }}
+            leftIcon={<Ionicons name={isCreatePanelVisible ? 'chevron-up-outline' : 'add-circle-outline'} size={18} color="#FFFFFF" />}
+          />
+        </View>
+      </AppCard>
+
+      {isCreatePanelVisible ? (
+        <AppCard style={styles.section}>
+          <Text style={styles.sectionTitle}>{tx('Yeni Kayıt', 'New Entry')}</Text>
+          <View style={styles.entryModeRow}>
+            <AppButton title={tx('Hızlı Ekle', 'Quick Add')} size="sm" variant={entryFormMode === 'quick' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('quick')} style={styles.entryModeButton} />
+            <AppButton title={tx('Detaylı', 'Detailed')} size="sm" variant={entryFormMode === 'detail' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('detail')} style={styles.entryModeButton} />
+            <AppButton title={tx('Toplu', 'Bulk')} size="sm" variant={entryFormMode === 'bulk' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('bulk')} style={styles.entryModeButton} />
+          </View>
+          {entryFormMode === 'quick' ? (
+            <>
+              <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
+              <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
+              <View style={styles.row}>
+                <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
+                <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
+              </View>
+              <View style={styles.row}>
+                {STATUSES.map((status) => (
+                  <AppButton
+                    key={status}
+                    title={status}
+                    size="sm"
+                    variant={statusInput === status ? 'primary' : 'secondary'}
+                    onPress={() => setStatusInput(status)}
+                    style={styles.statusBtn}
+                  />
+                ))}
+              </View>
+              <View style={styles.row}>
+                <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
+              </View>
+              {statusInput !== 'İzleyeceğim' ? (
+                <>
+                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                </>
+              ) : null}
+              <View style={styles.preferenceRow}>
+                <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                  <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                </TouchableOpacity>
+                {statusInput !== 'İzleyeceğim' ? (
+                  <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                    <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {suggestionApplied ? (
+                <View style={styles.suggestionAppliedRow}>
+                  <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                  <TouchableOpacity onPress={clearEntryForm}>
+                    <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              {suggestions.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
+                  {suggestions.map((suggestion, index) => (
+                    <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
+                      {suggestion.poster ? (
+                        <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
+                      ) : (
+                        <View style={[styles.suggestionImage, styles.suggestionFallback]}>
+                          <Ionicons name="film-outline" size={22} color="#A0A0A0" />
+                        </View>
+                      )}
+                      <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
+                      <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : null}
+              <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
+            </>
+          ) : null}
+          {entryFormMode === 'detail' ? (
+            <>
+              <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
+              <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
+              <View style={styles.row}>
+                <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
+                <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
+              </View>
+              <View style={styles.row}>
+                <AppInput
+                  style={[styles.input, styles.half]}
+                  placeholder={category === 'Dizi' ? tx('Yayın aralığı (2017-2020)', 'Release range (2017-2020)') : tx('Yıl', 'Year')}
+                  value={year}
+                  onChangeText={setYear}
+                />
+                <AppInput
+                  style={[styles.input, styles.half]}
+                  placeholder={category === 'Dizi' ? tx('Sezon (3 sezon)', 'Season (3 seasons)') : tx('Süre (1h 30min)', 'Duration (1h 30m)')}
+                  value={duration}
+                  onChangeText={setDuration}
+                />
+              </View>
+              <Text style={styles.subLabel}>{tx('Tür Kategorisi', 'Genre Category')}</Text>
+              <View style={styles.row}>
+                <AppInput style={[styles.input, styles.half]} placeholder={tx('Tür (Komedi, Aksiyon)', 'Genre (Comedy, Action)')} value={genre} onChangeText={setGenre} />
+                <AppInput style={[styles.input, styles.half]} placeholder="IMDb (8.5)" value={imdbRating} onChangeText={setImdbRating} />
+              </View>
+              <AppInput style={styles.input} placeholder={tx('Kapak URL (opsiyonel)', 'Cover URL (optional)')} value={coverUrl} onChangeText={setCoverUrl} />
+              <View style={styles.row}>
+                <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
+              </View>
+              {statusInput !== 'İzleyeceğim' ? (
+                <>
+                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                </>
+              ) : null}
+              <View style={styles.preferenceRow}>
+                <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                  <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                </TouchableOpacity>
+                {statusInput !== 'İzleyeceğim' ? (
+                  <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                    <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+              {suggestionApplied ? (
+                <View style={styles.suggestionAppliedRow}>
+                  <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                  <TouchableOpacity onPress={clearEntryForm}>
+                    <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              <View style={styles.row}>
+                {STATUSES.map((status) => (
+                  <AppButton
+                    key={status}
+                    title={status}
+                    size="sm"
+                    variant={statusInput === status ? 'primary' : 'secondary'}
+                    onPress={() => setStatusInput(status)}
+                    style={styles.statusBtn}
+                  />
+                ))}
+              </View>
+              <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
+              {suggestions.length > 0 ? (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
+                  {suggestions.map((suggestion, index) => (
+                    <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
+                      {suggestion.poster ? (
+                        <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
+                      ) : (
+                        <View style={[styles.suggestionImage, styles.suggestionFallback]}>
+                          <Ionicons name="film-outline" size={22} color="#A0A0A0" />
+                        </View>
+                      )}
+                      <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
+                      <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : null}
+            </>
+          ) : null}
+        </AppCard>
+      ) : null}
+
+      {isCreatePanelVisible && entryFormMode === 'bulk' ? (
+        <AppCard style={styles.section}>
+          <Text style={styles.sectionTitle}>{tx('PC’den Toplu Ekle', 'Bulk Import from PC')}</Text>
+          <Text style={styles.hint}>{tx('Satır formatı: Ad | Film/Dizi | Yıl veya Aralık | Süre/Sezon | Tür | IMDb | Durum | KapakURL', 'Line format: Name | Movie/Series | Year or Range | Duration/Season | Genre | IMDb | Status | CoverURL')}</Text>
+          <AppInput
+            style={[styles.input, styles.bulkInput]}
+            multiline
+            value={bulkInput}
+            onChangeText={setBulkInput}
+            placeholder={tx('Interstellar | Film | 2014 | 169 min | Bilim Kurgu | 8.7 | İzledim |\nDark | Dizi | 2017-2020 | 3 sezon | Gerilim | 8.7 | İzliyorum |', 'Interstellar | Movie | 2014 | 169 min | Sci-Fi | 8.7 | Watched |\nDark | Series | 2017-2020 | 3 seasons | Thriller | 8.7 | Watching |')}
+          />
+          <AppButton title={tx('Toplu Ekle', 'Bulk Add')} onPress={handleBulkAdd} />
+        </AppCard>
+      ) : null}
+
+      <AppCard style={styles.section}>
+        <Text style={styles.sectionTitle}>{tx('Liste', 'List')}</Text>
+        <AppInput style={styles.input} placeholder={tx('Ara...', 'Search...')} value={search} onChangeText={setSearch} />
+        <View style={styles.filterRow}>
+          <CinemaChipRow options={statusFilterOptions} selectedKey={statusFilter} onSelect={handleStatusFilterChange} />
+        </View>
+        <View style={styles.filterRow}>
+          <CinemaChipRow options={categoryFilterOptions} selectedKey={categoryFilter} onSelect={handleCategoryFilterChange} />
+        </View>
+        <View style={styles.filterRow}>
+          <CinemaChipRow options={genreFilterOptions} selectedKey={genreFilter} onSelect={handleGenreFilterChange} />
+        </View>
+        <View style={styles.filterRow}>
+          <CinemaChipRow options={sortOptions} selectedKey={sortBy} onSelect={handleSortChange} />
+        </View>
+        <View style={styles.bulkDeleteRow}>
+          <AppButton
+            title={tx('Dışa Aktar', 'Export')}
+            variant="secondary"
+            size="sm"
+            style={styles.bulkDeleteButton}
+            onPress={handleExportFiltered}
+            leftIcon={<Ionicons name="share-social-outline" size={16} color="#FFFFFF" />}
+          />
+          <AppButton
+            title="Filtredekileri Sil"
+            variant="secondary"
+            size="sm"
+            style={styles.bulkDeleteButton}
+            onPress={handleBulkDeleteFiltered}
+            leftIcon={<Ionicons name="trash-outline" size={16} color="#FFFFFF" />}
+          />
+          <AppButton
+            title="Tümünü Sil"
+            variant="danger"
+            size="sm"
+            style={styles.bulkDeleteButton}
+            onPress={handleBulkDeleteAll}
+            leftIcon={<Ionicons name="alert-circle-outline" size={16} color="#FFFFFF" />}
+          />
+        </View>
+        {isLoadingItems ? (
+          <View style={styles.loadingRow}>
+            <ActivityIndicator size="small" color="#0A84FF" />
+          </View>
+        ) : null}
+      </AppCard>
+    </>
+  );
+
+  const listFooter = hasMoreItems ? (
+    <AppButton
+      title={`${tx('Daha Fazla Yükle', 'Load More')} (${filteredItems.length - visibleFilteredItems.length})`}
+      variant="secondary"
+      style={styles.loadMoreButton}
+      onPress={() => setVisibleItemCount((prev) => prev + CINEMA_PAGE_SIZE)}
+    />
+  ) : (
+    <View style={styles.listEndSpacer} />
+  );
+
+  const listEmpty = !isLoadingItems ? (
+    <AppCard style={styles.section}>
+      <Text style={styles.emptyText}>{tx('Henüz bu filtreye uygun kayıt yok.', 'No entries match this filter yet.')}</Text>
+    </AppCard>
+  ) : null;
+
   return (
     <AppScreen>
       <TouchableWithoutFeedback>
-        <ScrollView contentContainerStyle={styles.inner}>
-          <AppHeader title={tx('Sinema', 'Cinema')} icon="film-outline" subtitle={tx('Film ve dizi listeni düzenli takip et.', 'Track your movie and series list easily.')} />
-
-          <AppCard style={styles.section}>
-            <View style={styles.quickActionRow}>
-              <AppButton
-                title={isCreatePanelVisible ? tx('Yeni Kayıt Bölümünü Kapat', 'Close New Entry Section') : tx('Yeni Kayıt', 'New Entry')}
-                variant="secondary"
-                onPress={() => {
-                  if (isCreatePanelVisible) {
-                    resetForm();
-                    setIsCreatePanelVisible(false);
-                    return;
-                  }
-                  setEntryFormMode('quick');
-                  setIsCreatePanelVisible(true);
-                }}
-                leftIcon={<Ionicons name={isCreatePanelVisible ? 'chevron-up-outline' : 'add-circle-outline'} size={18} color="#FFFFFF" />}
-              />
-            </View>
-          </AppCard>
-
-          {isCreatePanelVisible ? (
-          <AppCard style={styles.section}>
-            <Text style={styles.sectionTitle}>{tx('Yeni Kayıt', 'New Entry')}</Text>
-            <View style={styles.entryModeRow}>
-              <AppButton title={tx('Hızlı Ekle', 'Quick Add')} size="sm" variant={entryFormMode === 'quick' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('quick')} style={styles.entryModeButton} />
-              <AppButton title={tx('Detaylı', 'Detailed')} size="sm" variant={entryFormMode === 'detail' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('detail')} style={styles.entryModeButton} />
-              <AppButton title={tx('Toplu', 'Bulk')} size="sm" variant={entryFormMode === 'bulk' ? 'primary' : 'secondary'} onPress={() => setEntryFormMode('bulk')} style={styles.entryModeButton} />
-            </View>
-            {entryFormMode === 'quick' ? (
-              <>
-                <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
-                <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
-                <View style={styles.row}>
-                  <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
-                  <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
-                </View>
-                <View style={styles.row}>
-                  {STATUSES.map((status) => (
-                    <AppButton
-                      key={status}
-                      title={status}
-                      size="sm"
-                      variant={statusInput === status ? 'primary' : 'secondary'}
-                      onPress={() => setStatusInput(status)}
-                      style={styles.statusBtn}
-                    />
-                  ))}
-                </View>
-                <View style={styles.row}>
-                  <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
-                </View>
-                {statusInput !== 'İzleyeceğim' ? (
-                  <>
-                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
-                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
-                  </>
-                ) : null}
-                <View style={styles.preferenceRow}>
-                  <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
-                    <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
-                  </TouchableOpacity>
-                  {statusInput !== 'İzleyeceğim' ? (
-                    <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
-                      <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-                {suggestionApplied ? (
-                  <View style={styles.suggestionAppliedRow}>
-                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
-                    <TouchableOpacity onPress={clearEntryForm}>
-                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : null}
-                {suggestions.length > 0 ? (
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
-                    {suggestions.map((suggestion, index) => (
-                      <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
-                        {suggestion.poster ? (
-                          <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
-                        ) : (
-                          <View style={[styles.suggestionImage, styles.suggestionFallback]}>
-                            <Ionicons name="film-outline" size={22} color="#A0A0A0" />
-                          </View>
-                        )}
-                        <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
-                        <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                ) : null}
-                <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
-              </>
-            ) : null}
-            {entryFormMode === 'detail' ? (
-              <>
-                <AppInput style={styles.input} placeholder={tx('Film/Dizi adı', 'Movie/Series name')} value={title} onChangeText={setTitle} />
-                <Text style={styles.subLabel}>{tx('İçerik Tipi', 'Content Type')}</Text>
-                <View style={styles.row}>
-                  <AppButton title={tx('Film', 'Movie')} variant={category === 'Film' ? 'primary' : 'secondary'} onPress={() => setCategory('Film')} style={styles.half} />
-                  <AppButton title={tx('Dizi', 'Series')} variant={category === 'Dizi' ? 'primary' : 'secondary'} onPress={() => setCategory('Dizi')} style={styles.half} />
-                </View>
-                <View style={styles.row}>
-                  <AppInput
-                    style={[styles.input, styles.half]}
-                    placeholder={category === 'Dizi' ? tx('Yayın aralığı (2017-2020)', 'Release range (2017-2020)') : tx('Yıl', 'Year')}
-                    value={year}
-                    onChangeText={setYear}
-                  />
-                  <AppInput
-                    style={[styles.input, styles.half]}
-                    placeholder={category === 'Dizi' ? tx('Sezon (3 sezon)', 'Season (3 seasons)') : tx('Süre (1h 30min)', 'Duration (1h 30m)')}
-                    value={duration}
-                    onChangeText={setDuration}
-                  />
-                </View>
-                <Text style={styles.subLabel}>{tx('Tür Kategorisi', 'Genre Category')}</Text>
-                <View style={styles.row}>
-                  <AppInput style={[styles.input, styles.half]} placeholder={tx('Tür (Komedi, Aksiyon)', 'Genre (Comedy, Action)')} value={genre} onChangeText={setGenre} />
-                  <AppInput style={[styles.input, styles.half]} placeholder="IMDb (8.5)" value={imdbRating} onChangeText={setImdbRating} />
-                </View>
-                <AppInput style={styles.input} placeholder={tx('Kapak URL (opsiyonel)', 'Cover URL (optional)')} value={coverUrl} onChangeText={setCoverUrl} />
-                <View style={styles.row}>
-                  <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
-                </View>
-                {statusInput !== 'İzleyeceğim' ? (
-                  <>
-                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
-                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
-                  </>
-                ) : null}
-                <View style={styles.preferenceRow}>
-                  <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
-                    <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
-                  </TouchableOpacity>
-                  {statusInput !== 'İzleyeceğim' ? (
-                    <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
-                      <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-                {suggestionApplied ? (
-                  <View style={styles.suggestionAppliedRow}>
-                    <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
-                    <TouchableOpacity onPress={clearEntryForm}>
-                      <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
-                    </TouchableOpacity>
-                  </View>
-                ) : null}
-                <View style={styles.row}>
-                  {STATUSES.map((status) => (
-                    <AppButton
-                      key={status}
-                      title={status}
-                      size="sm"
-                      variant={statusInput === status ? 'primary' : 'secondary'}
-                      onPress={() => setStatusInput(status)}
-                      style={styles.statusBtn}
-                    />
-                  ))}
-                </View>
-                <AppButton title={tx('Ekle', 'Add')} onPress={handleAdd} />
-                {suggestions.length > 0 ? (
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
-                    {suggestions.map((suggestion, index) => (
-                      <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
-                        {suggestion.poster ? (
-                          <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
-                        ) : (
-                          <View style={[styles.suggestionImage, styles.suggestionFallback]}>
-                            <Ionicons name="film-outline" size={22} color="#A0A0A0" />
-                          </View>
-                        )}
-                        <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
-                        <Text style={styles.suggestionMeta}>{suggestion.category} {suggestion.year ? `• ${suggestion.year}` : ''}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </ScrollView>
-                ) : null}
-              </>
-            ) : null}
-          </AppCard>
-          ) : null}
-
-          {isCreatePanelVisible && entryFormMode === 'bulk' ? (
-          <AppCard style={styles.section}>
-            <Text style={styles.sectionTitle}>{tx('PC’den Toplu Ekle', 'Bulk Import from PC')}</Text>
-            <Text style={styles.hint}>{tx('Satır formatı: Ad | Film/Dizi | Yıl veya Aralık | Süre/Sezon | Tür | IMDb | Durum | KapakURL', 'Line format: Name | Movie/Series | Year or Range | Duration/Season | Genre | IMDb | Status | CoverURL')}</Text>
-            <AppInput
-              style={[styles.input, styles.bulkInput]}
-              multiline
-              value={bulkInput}
-              onChangeText={setBulkInput}
-              placeholder={tx('Interstellar | Film | 2014 | 169 min | Bilim Kurgu | 8.7 | İzledim |\nDark | Dizi | 2017-2020 | 3 sezon | Gerilim | 8.7 | İzliyorum |', 'Interstellar | Movie | 2014 | 169 min | Sci-Fi | 8.7 | Watched |\nDark | Series | 2017-2020 | 3 seasons | Thriller | 8.7 | Watching |')}
+        <FlatList
+          data={visibleFilteredItems}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.inner}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          removeClippedSubviews
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={listEmpty}
+          ListFooterComponent={listFooter}
+          renderItem={({ item }) => (
+            <CinemaCard
+              item={item}
+              translatedGenreText={translateGenreText(item.genre)}
+              ratingDraft={getInlineRatingValue(item)}
+              onRatingDraftChange={(id, value) => setListRatingDrafts((prev) => ({ ...prev, [id]: value }))}
+              onCommitInlineRating={(id) => void commitInlineRating(id)}
+              onToggleFavorite={() => void updateItemPreferences(item.id, { isFavorite: !item.isFavorite })}
+              onToggleRevisit={() => void updateItemPreferences(item.id, { wouldRevisit: !item.wouldRevisit })}
+              onCycleStatus={(id) => void handleCycleStatus(id)}
+              onOpenDatePicker={openDatePicker}
+              onOpenEditModal={openEditModal}
+              onDeleteItem={(id) => void handleDelete(id)}
             />
-            <AppButton title={tx('Toplu Ekle', 'Bulk Add')} onPress={handleBulkAdd} />
-          </AppCard>
-          ) : null}
-
-          <AppCard style={styles.section}>
-            <Text style={styles.sectionTitle}>{tx('Liste', 'List')}</Text>
-            <AppInput style={styles.input} placeholder={tx('Ara...', 'Search...')} value={search} onChangeText={setSearch} />
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              {STATUS_FILTERS.map((filter) => (
-                <TouchableOpacity
-                  key={filter}
-                  style={[styles.genreChip, statusFilter === filter ? styles.genreChipActive : null]}
-                  onPress={() => setStatusFilter(filter)}
-                >
-                  <Text style={[styles.genreChipText, statusFilter === filter ? styles.genreChipTextActive : null]}>
-                    {tx(filter, filter === 'Tümü' ? 'All' : filter === 'İzleyeceğim' ? 'Watchlist' : filter === 'İzliyorum' ? 'Watching' : 'Watched')} · {statusCounts[filter] ?? 0}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              {CATEGORY_FILTERS.map((filter) => (
-                <TouchableOpacity
-                  key={filter}
-                  style={[styles.genreChip, categoryFilter === filter ? styles.genreChipActive : null]}
-                  onPress={() => setCategoryFilter(filter)}
-                >
-                  <Text style={[styles.genreChipText, categoryFilter === filter ? styles.genreChipTextActive : null]}>
-                    {tx(filter, filter === 'Tümü' ? 'All' : filter === 'Film' ? 'Movie' : 'Series')} · {categoryCounts[filter] ?? 0}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <View style={styles.filterRow}>
-              <FlatList
-                data={genreFilters}
-                keyExtractor={(item) => item}
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                removeClippedSubviews
-                initialNumToRender={10}
-                maxToRenderPerBatch={12}
-                windowSize={7}
-                renderItem={({ item: filter }) => (
-                  <TouchableOpacity
-                    style={[styles.genreChip, genreFilter === filter ? styles.genreChipActive : null]}
-                    onPress={() => setGenreFilter(filter)}
-                  >
-                    <Text style={[styles.genreChipText, genreFilter === filter ? styles.genreChipTextActive : null]}>
-                      {filter === 'Tümü' ? tx('Tümü', 'All') : translateGenreToken(filter)} · {genreCounts[filter] ?? 0}
-                    </Text>
-                  </TouchableOpacity>
-                )}
-              />
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-              {([
-                { key: 'newest', tr: 'Yeni', en: 'Newest' },
-                { key: 'oldest', tr: 'Eski', en: 'Oldest' },
-                { key: 'yearDesc', tr: 'Yıl Yeni→Eski', en: 'Year Newest' },
-                { key: 'yearAsc', tr: 'Yıl Eski→Yeni', en: 'Year Oldest' },
-                { key: 'title', tr: 'Ada Göre', en: 'By Title' },
-                { key: 'imdbDesc', tr: 'IMDb Yüksek', en: 'IMDb High' },
-                { key: 'imdbAsc', tr: 'IMDb Düşük', en: 'IMDb Low' },
-                { key: 'favoriteFirst', tr: 'Favori Önce', en: 'Favorites First' },
-                { key: 'rewatchFirst', tr: 'Tekrar İzlerim Önce', en: 'Rewatch First' },
-              ] as const).map((option) => (
-                <TouchableOpacity
-                  key={option.key}
-                  style={[styles.genreChip, sortBy === option.key ? styles.genreChipActive : null]}
-                  onPress={() => setSortBy(option.key)}
-                >
-                  <Text style={[styles.genreChipText, sortBy === option.key ? styles.genreChipTextActive : null]}>
-                    {tx(option.tr, option.en)}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <View style={styles.bulkDeleteRow}>
-              <AppButton
-                title={tx('Dışa Aktar', 'Export')}
-                variant="secondary"
-                size="sm"
-                style={styles.bulkDeleteButton}
-                onPress={handleExportFiltered}
-                leftIcon={<Ionicons name="share-social-outline" size={16} color="#FFFFFF" />}
-              />
-              <AppButton
-                title="Filtredekileri Sil"
-                variant="secondary"
-                size="sm"
-                style={styles.bulkDeleteButton}
-                onPress={handleBulkDeleteFiltered}
-                leftIcon={<Ionicons name="trash-outline" size={16} color="#FFFFFF" />}
-              />
-              <AppButton
-                title="Tümünü Sil"
-                variant="danger"
-                size="sm"
-                style={styles.bulkDeleteButton}
-                onPress={handleBulkDeleteAll}
-                leftIcon={<Ionicons name="alert-circle-outline" size={16} color="#FFFFFF" />}
-              />
-            </View>
-
-            {isLoadingItems ? (
-              <View style={styles.loadingRow}>
-                <ActivityIndicator size="small" color="#0A84FF" />
-              </View>
-            ) : null}
-            <FlatList
-              data={filteredItems}
-              keyExtractor={(item) => item.id}
-              scrollEnabled={false}
-              initialNumToRender={12}
-              maxToRenderPerBatch={10}
-              windowSize={9}
-              removeClippedSubviews
-              renderItem={({ item }) => (
-                <View style={styles.itemCard}>
-                  {item.coverUrl ? (
-                    <ExpoImage source={{ uri: item.coverUrl }} style={styles.cover} contentFit="cover" />
-                  ) : (
-                    <View style={[styles.cover, styles.coverFallback]}>
-                      <Ionicons name={item.category === 'Dizi' ? 'tv-outline' : 'film-outline'} size={24} color="#8E8E93" />
-                    </View>
-                  )}
-                  <View style={styles.itemInfo}>
-                    <Text style={styles.itemTitle}>{item.title}</Text>
-                    <Text style={styles.itemMeta}>{tx(item.category, item.category === 'Film' ? 'Movie' : 'Series')} {item.year ? `• ${item.year}` : ''} {item.duration ? `• ${item.duration}` : ''}</Text>
-                    {item.personalRating || item.isFavorite || item.wouldRevisit ? (
-                      <View style={styles.preferenceBadgeRow}>
-                        {item.personalRating ? <Text style={styles.preferenceBadge}>{item.personalRating}/10</Text> : null}
-                        {item.isFavorite ? <Text style={styles.preferenceBadge}>{tx('Favori', 'Favorite')}</Text> : null}
-                        {item.status !== 'İzleyeceğim' && item.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar İzlerim', 'Rewatch')}</Text> : null}
-                      </View>
-                    ) : null}
-                    <View style={styles.inlinePreferenceRow}>
-                      {item.status === 'İzleyeceğim' ? (
-                        <Text style={styles.inlinePreferenceHint}>{tx('Puan için durum: İzliyorum / İzledim', 'Rating only for Watching / Watched')}</Text>
-                      ) : (
-                        <AppInput
-                          style={styles.inlineRatingInput}
-                          placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
-                          value={getInlineRatingValue(item)}
-                          onChangeText={(value) => setListRatingDrafts((prev) => ({ ...prev, [item.id]: value }))}
-                          onBlur={() => void commitInlineRating(item.id)}
-                          onSubmitEditing={() => void commitInlineRating(item.id)}
-                          keyboardType="decimal-pad"
-                          returnKeyType="done"
-                        />
-                      )}
-                      <TouchableOpacity style={[styles.preferenceChip, item.isFavorite ? styles.preferenceChipActive : null]} onPress={() => void updateItemPreferences(item.id, { isFavorite: !item.isFavorite })}>
-                        <Text style={[styles.preferenceChipText, item.isFavorite ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
-                      </TouchableOpacity>
-                      {item.status !== 'İzleyeceğim' ? (
-                        <TouchableOpacity style={[styles.preferenceChip, item.wouldRevisit ? styles.preferenceChipActive : null]} onPress={() => void updateItemPreferences(item.id, { wouldRevisit: !item.wouldRevisit })}>
-                          <Text style={[styles.preferenceChipText, item.wouldRevisit ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
-                        </TouchableOpacity>
-                      ) : null}
-                    </View>
-                    <Text style={styles.itemMeta}>{translateGenreText(item.genre) || tx('Tür yok', 'No genre')} {item.imdbRating ? `• IMDb ${item.imdbRating}` : ''}</Text>
-                    <Text style={styles.itemDate}>{tx('Eklenme', 'Added')}: {formatDate(item.createdAt)}</Text>
-                    <Text style={styles.itemDate}>{tx('Başlama', 'Start')}: {formatDate(item.startedAt)}</Text>
-                    <Text style={styles.itemDate}>{tx('Bitiş', 'Finish')}: {formatDate(item.finishedAt)}</Text>
-                  </View>
-                  <View style={styles.itemActions}>
-                    <AppButton title={item.status} size="sm" style={styles.actionBtn} onPress={() => handleCycleStatus(item.id)} />
-                    <AppButton title={tx('Başlama', 'Start')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => openDatePicker('start', item.id)} />
-                    <AppButton title={tx('Bitiş', 'Finish')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => openDatePicker('finish', item.id)} />
-                    <AppButton title={tx('Düzenle', 'Edit')} size="sm" variant="secondary" style={styles.actionBtn} onPress={() => openEditModal(item)} />
-                    <TouchableOpacity onPress={() => handleDelete(item.id)} style={styles.deleteBtn}>
-                      <Ionicons name="trash-outline" size={18} color="#FFFFFF" />
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-            />
-          </AppCard>
-        </ScrollView>
+          )}
+        />
       </TouchableWithoutFeedback>
 
       <DateTimePickerModal
@@ -1213,6 +1382,9 @@ const styles = StyleSheet.create({
   loadingText: { color: '#9A9AA0', fontSize: 12 },
   bulkDeleteRow: { flexDirection: 'row', gap: 8, marginBottom: 10, justifyContent: 'flex-end' },
   bulkDeleteButton: { flex: 1 },
+  emptyText: { color: '#9A9AA0', fontSize: 13 },
+  loadMoreButton: { marginTop: 6 },
+  listEndSpacer: { height: 4 },
   itemCard: { flexDirection: 'row', backgroundColor: '#2C2C2E', borderRadius: 10, padding: 10, marginBottom: 10 },
   cover: { width: 72, height: 104, borderRadius: 8, backgroundColor: '#1F1F21' },
   coverFallback: { justifyContent: 'center', alignItems: 'center' },

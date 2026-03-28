@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity } from 'react-native';
 
 import { AppButton } from '@/components/ui/AppButton';
@@ -37,6 +37,11 @@ export default function AraclarScreen() {
   const { logout, syncNow, isSyncing, user, isGuest, changePassword } = useAuth();
   const { language, setLanguage, t, tx, translateText } = useLanguage();
   const [isAccountMenuVisible, setAccountMenuVisible] = useState(false);
+
+  useEffect(() => {
+    router.prefetch('/tools/sinema');
+    router.prefetch('/tools/kitaplik');
+  }, [router]);
 
   const handleLogout = () => {
     Alert.alert(tx('Çıkış Yap', 'Sign Out'), tx('Hesabından çıkmak istiyor musun?', 'Do you want to sign out of your account?'), [
