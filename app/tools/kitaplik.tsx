@@ -30,6 +30,7 @@ const BOOKS_PAGE_SIZE = 24;
 
 type BookStatus = 'Okuyacağım' | 'Okuyorum' | 'Okudum';
 type StatusFilter = 'Tümü' | BookStatus;
+type SortMode = 'newest' | 'oldest' | 'title' | 'author' | 'favoriteFirst' | 'rereadFirst';
 type DatePickerMode = 'manualStart' | 'manualEnd' | 'bookStart' | 'bookEnd' | null;
 type CoverLanguageFilter = 'all' | 'tur' | 'eng';
 type EntryFormMode = 'quick' | 'detail' | 'bulk';
@@ -59,6 +60,9 @@ interface BookItem {
   publisher?: string;
   status: BookStatus;
   coverUrl?: string;
+  personalRating?: number;
+  isFavorite?: boolean;
+  wouldRevisit?: boolean;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -97,6 +101,22 @@ const formatDateTime = (timestamp?: number) => {
     hour: '2-digit',
     minute: '2-digit',
   });
+};
+
+const normalizePersonalRating = (value: unknown) => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const normalized = Math.round(value);
+    return normalized >= 1 && normalized <= 10 ? normalized : undefined;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const numeric = Number(trimmed.replace(',', '.'));
+    if (!Number.isFinite(numeric)) return undefined;
+    const normalized = Math.round(numeric);
+    return normalized >= 1 && normalized <= 10 ? normalized : undefined;
+  }
+  return undefined;
 };
 
 const getNextStatus = (status: BookStatus): BookStatus => {
@@ -293,6 +313,9 @@ const normalizeBook = (book: Partial<BookItem>): BookItem | null => {
     publisher: publisher || undefined,
     status: normalizeStatus(book.status),
     coverUrl: normalizeCoverUrl(book.coverUrl),
+    personalRating: normalizeStatus(book.status) === 'Okuyacağım' ? undefined : normalizePersonalRating(book.personalRating),
+    isFavorite: Boolean(book.isFavorite),
+    wouldRevisit: normalizeStatus(book.status) === 'Okuyacağım' ? false : Boolean(book.wouldRevisit),
     createdAt,
     startedAt: inferredDates.startedAt,
     finishedAt: inferredDates.finishedAt,
@@ -302,21 +325,31 @@ const normalizeBook = (book: Partial<BookItem>): BookItem | null => {
 type BookCardProps = {
   book: BookItem;
   hasCoverError: boolean;
+  ratingDraft: string;
   onCoverError: (bookId: string) => void;
   onCycleStatus: (bookId: string) => void;
   onOpenDatePicker: (mode: DatePickerMode, bookId?: string) => void;
   onOpenEditModal: (book: BookItem) => void;
   onDeleteBook: (bookId: string) => void;
+  onRatingDraftChange: (bookId: string, value: string) => void;
+  onCommitInlineRating: (bookId: string) => void;
+  onToggleFavorite: (bookId: string) => void;
+  onToggleRevisit: (bookId: string) => void;
 };
 
 function BookCard({
   book,
   hasCoverError,
+  ratingDraft,
   onCoverError,
   onCycleStatus,
   onOpenDatePicker,
   onOpenEditModal,
   onDeleteBook,
+  onRatingDraftChange,
+  onCommitInlineRating,
+  onToggleFavorite,
+  onToggleRevisit,
 }: BookCardProps) {
   const { tx, language, translateText } = useLanguage();
   return (
@@ -338,6 +371,37 @@ function BookCard({
       <View style={styles.bookTextContainer}>
         <Text style={styles.bookTitle}>{book.title}</Text>
         {book.author ? <Text style={styles.bookAuthor}>{book.author}</Text> : null}
+        {book.personalRating || book.isFavorite || book.wouldRevisit ? (
+          <View style={styles.preferenceBadgeRow}>
+            {book.personalRating ? <Text style={styles.preferenceBadge}>{book.personalRating}/10</Text> : null}
+            {book.isFavorite ? <Text style={styles.preferenceBadge}>{tx('Favori', 'Favorite')}</Text> : null}
+            {book.status !== 'Okuyacağım' && book.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar Okurum', 'Read Again')}</Text> : null}
+          </View>
+        ) : null}
+        <View style={styles.inlinePreferenceRow}>
+          {book.status === 'Okuyacağım' ? (
+            <Text style={styles.inlinePreferenceHint}>{tx('Puan için durum: Okuyorum / Okudum', 'Rating only for Reading / Read')}</Text>
+          ) : (
+            <AppInput
+              style={styles.inlineRatingInput}
+              placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
+              value={ratingDraft}
+              onChangeText={(value) => onRatingDraftChange(book.id, value)}
+              onBlur={() => onCommitInlineRating(book.id)}
+              onSubmitEditing={() => onCommitInlineRating(book.id)}
+              keyboardType="decimal-pad"
+              returnKeyType="done"
+            />
+          )}
+          <TouchableOpacity style={[styles.chipButton, book.isFavorite ? styles.chipButtonActive : null]} onPress={() => onToggleFavorite(book.id)}>
+            <Text style={[styles.chipButtonText, book.isFavorite ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+          </TouchableOpacity>
+          {book.status !== 'Okuyacağım' ? (
+            <TouchableOpacity style={[styles.chipButton, book.wouldRevisit ? styles.chipButtonActive : null]} onPress={() => onToggleRevisit(book.id)}>
+              <Text style={[styles.chipButtonText, book.wouldRevisit ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
         {book.publisher ? <Text style={styles.bookMeta}>{tx('Yayınevi', 'Publisher')}: {book.publisher}</Text> : null}
         <Text style={styles.categoryBadge}>{splitCategoryTokens(book.category).map((token) => translateText(token)).join(' / ') || translateText(book.category)}</Text>
         <Text style={styles.bookDate}>{tx('Eklenme', 'Added')}: {new Date(book.createdAt).toLocaleString(language === 'en' ? 'en-US' : 'tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
@@ -387,10 +451,15 @@ export default function KitaplikScreen() {
   const [manualStartedAt, setManualStartedAt] = useState<number | undefined>(undefined);
   const [manualFinishedAt, setManualFinishedAt] = useState<number | undefined>(undefined);
   const [bulkInput, setBulkInput] = useState('');
+  const [personalRatingInput, setPersonalRatingInput] = useState('');
+  const [isFavoriteInput, setIsFavoriteInput] = useState(false);
+  const [wouldRevisitInput, setWouldRevisitInput] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<BookStatus>('Okuyacağım');
   const [localSearchQuery, setLocalSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('Tümü');
   const [categoryFilter, setCategoryFilter] = useState('Tümü');
+  const [sortBy, setSortBy] = useState<SortMode>('newest');
+  const [listRatingDrafts, setListRatingDrafts] = useState<Record<string, string>>({});
   const [isDatePickerVisible, setIsDatePickerVisible] = useState(false);
   const [datePickerMode, setDatePickerMode] = useState<DatePickerMode>(null);
   const [datePickerBookId, setDatePickerBookId] = useState<string | null>(null);
@@ -402,6 +471,9 @@ export default function KitaplikScreen() {
   const [editPublisherInput, setEditPublisherInput] = useState('');
   const [editCoverUrlInput, setEditCoverUrlInput] = useState('');
   const [editStatus, setEditStatus] = useState<BookStatus>('Okuyacağım');
+  const [editPersonalRatingInput, setEditPersonalRatingInput] = useState('');
+  const [editIsFavorite, setEditIsFavorite] = useState(false);
+  const [editWouldRevisit, setEditWouldRevisit] = useState(false);
   const [visibleBookCount, setVisibleBookCount] = useState(BOOKS_PAGE_SIZE);
   const [coverLoadErrors, setCoverLoadErrors] = useState<Record<string, true>>({});
   const [isFindingCovers, setIsFindingCovers] = useState(false);
@@ -560,6 +632,9 @@ export default function KitaplikScreen() {
         publisher: normalizedPublisher || undefined,
         status,
         coverUrl: normalizedCoverUrl,
+        personalRating: normalizePersonalRating(personalRatingInput),
+        isFavorite: isFavoriteInput,
+        wouldRevisit: wouldRevisitInput,
         createdAt: Date.now(),
         startedAt: inferredDates.startedAt,
         finishedAt: inferredDates.finishedAt,
@@ -575,6 +650,9 @@ export default function KitaplikScreen() {
       setCoverUrlInput('');
       setManualStartedAt(undefined);
       setManualFinishedAt(undefined);
+      setPersonalRatingInput('');
+      setIsFavoriteInput(false);
+      setWouldRevisitInput(false);
       Keyboard.dismiss();
     } catch {
       Alert.alert(tx('Hata', 'Error'), tx('Kitap kaydedilemedi.', 'Book could not be saved.'));
@@ -603,6 +681,9 @@ export default function KitaplikScreen() {
     setManualStartedAt(undefined);
     setManualFinishedAt(undefined);
     setSelectedStatus('Okuyacağım');
+    setPersonalRatingInput('');
+    setIsFavoriteInput(false);
+    setWouldRevisitInput(false);
     setCoverSuggestions([]);
     setSuggestionApplied(false);
   };
@@ -794,6 +875,9 @@ export default function KitaplikScreen() {
     setEditPublisherInput(book.publisher || '');
     setEditCoverUrlInput(book.coverUrl || '');
     setEditStatus(book.status);
+    setEditPersonalRatingInput(book.personalRating ? String(book.personalRating) : '');
+    setEditIsFavorite(Boolean(book.isFavorite));
+    setEditWouldRevisit(Boolean(book.wouldRevisit));
     setIsEditModalVisible(true);
   };
 
@@ -838,6 +922,9 @@ export default function KitaplikScreen() {
           publisher: trimmedPublisher,
           coverUrl: normalizedCoverUrl,
           status: editStatus,
+          personalRating: normalizePersonalRating(editPersonalRatingInput),
+          isFavorite: editIsFavorite,
+          wouldRevisit: editWouldRevisit,
           startedAt: inferredDates.startedAt,
           finishedAt: inferredDates.finishedAt,
         };
@@ -848,6 +935,33 @@ export default function KitaplikScreen() {
       Alert.alert('Hata', 'Kitap güncellenemedi.');
     }
   };
+
+  const updateBookPreferences = async (bookId: string, patch: Omit<Partial<BookItem>, 'personalRating'> & { personalRating?: string | number }) => {
+    const nextBooks = books.map((book) => (book.id === bookId ? normalizeBook({ ...book, ...patch } as Partial<BookItem>) || book : book));
+    await saveBooks(nextBooks);
+  };
+
+  const commitInlineRating = async (bookId: string) => {
+    const target = books.find((book) => book.id === bookId);
+    if (!target) return;
+    if (target.status === 'Okuyacağım') {
+      setListRatingDrafts((prev) => {
+        const next = { ...prev };
+        delete next[bookId];
+        return next;
+      });
+      return;
+    }
+    const nextValue = listRatingDrafts[bookId] ?? (target.personalRating ? String(target.personalRating) : '');
+    await updateBookPreferences(bookId, { personalRating: nextValue });
+    setListRatingDrafts((prev) => {
+      const next = { ...prev };
+      delete next[bookId];
+      return next;
+    });
+  };
+
+  const getInlineRatingValue = (book: BookItem) => listRatingDrafts[book.id] ?? (book.personalRating ? String(book.personalRating) : '');
 
   const handleDeleteBook = (bookId: string) => {
     Alert.alert('Kitabı Sil', 'Bu kitabı kitaplıktan kaldırmak istiyor musun?', [
@@ -1002,19 +1116,28 @@ export default function KitaplikScreen() {
 
   const filteredBooks = useMemo(() => {
     const normalizedQuery = localSearchQuery.trim().toLocaleLowerCase('tr-TR');
-    return books.filter((book) => {
-      const matchStatus = statusFilter === 'Tümü' || book.status === statusFilter;
-      const matchCategory = categoryFilter === 'Tümü' || splitCategoryTokens(book.category).includes(categoryFilter);
-      if (!matchStatus || !matchCategory) return false;
-      if (!normalizedQuery) return true;
-      return (
-        book.title.toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
-        (book.author || '').toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
-        book.category.toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
-        (book.publisher || '').toLocaleLowerCase('tr-TR').includes(normalizedQuery)
-      );
-    });
-  }, [books, localSearchQuery, statusFilter, categoryFilter]);
+    return books
+      .filter((book) => {
+        const matchStatus = statusFilter === 'Tümü' || book.status === statusFilter;
+        const matchCategory = categoryFilter === 'Tümü' || splitCategoryTokens(book.category).includes(categoryFilter);
+        if (!matchStatus || !matchCategory) return false;
+        if (!normalizedQuery) return true;
+        return (
+          book.title.toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
+          (book.author || '').toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
+          book.category.toLocaleLowerCase('tr-TR').includes(normalizedQuery) ||
+          (book.publisher || '').toLocaleLowerCase('tr-TR').includes(normalizedQuery)
+        );
+      })
+      .sort((a, b) => {
+        if (sortBy === 'oldest') return a.createdAt - b.createdAt;
+        if (sortBy === 'title') return a.title.localeCompare(b.title, 'tr');
+        if (sortBy === 'author') return (a.author || '').localeCompare(b.author || '', 'tr');
+        if (sortBy === 'favoriteFirst') return Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || (b.createdAt - a.createdAt);
+        if (sortBy === 'rereadFirst') return Number(Boolean(b.wouldRevisit)) - Number(Boolean(a.wouldRevisit)) || (b.createdAt - a.createdAt);
+        return b.createdAt - a.createdAt;
+      });
+  }, [books, categoryFilter, localSearchQuery, sortBy, statusFilter]);
 
   useEffect(() => {
     setVisibleBookCount(BOOKS_PAGE_SIZE);
@@ -1082,6 +1205,22 @@ export default function KitaplikScreen() {
                       </Text>
                     </TouchableOpacity>
                   ))}
+                </View>
+                {selectedStatus !== 'Okuyacağım' ? (
+                  <>
+                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                  </>
+                ) : null}
+                <View style={styles.chipsContainer}>
+                  <TouchableOpacity style={[styles.chipButton, isFavoriteInput ? styles.chipButtonActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                    <Text style={[styles.chipButtonText, isFavoriteInput ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                  </TouchableOpacity>
+                  {selectedStatus !== 'Okuyacağım' ? (
+                    <TouchableOpacity style={[styles.chipButton, wouldRevisitInput ? styles.chipButtonActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                      <Text style={[styles.chipButtonText, wouldRevisitInput ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
                 <View style={styles.dateActionsRow}>
                   <AppButton title={isFindingCovers ? 'Aranıyor...' : tx('Kitap Bul', 'Find Book')} variant="secondary" style={styles.dateActionButton} onPress={handleFindCoverSuggestions} disabled={isFindingCovers} />
@@ -1211,6 +1350,22 @@ export default function KitaplikScreen() {
                     </TouchableOpacity>
                   ))}
                 </View>
+                {selectedStatus !== 'Okuyacağım' ? (
+                  <>
+                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                  </>
+                ) : null}
+                <View style={styles.chipsContainer}>
+                  <TouchableOpacity style={[styles.chipButton, isFavoriteInput ? styles.chipButtonActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                    <Text style={[styles.chipButtonText, isFavoriteInput ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                  </TouchableOpacity>
+                  {selectedStatus !== 'Okuyacağım' ? (
+                    <TouchableOpacity style={[styles.chipButton, wouldRevisitInput ? styles.chipButtonActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                      <Text style={[styles.chipButtonText, wouldRevisitInput ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
                 <View style={styles.dateActionsRow}>
                   <AppButton
                     title={`${tx('Başlama', 'Start')}: ${formatDateTime(manualStartedAt)}`}
@@ -1303,6 +1458,26 @@ export default function KitaplikScreen() {
                 </TouchableOpacity>
               ))}
             </ScrollView>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+              {([
+                { key: 'newest', tr: 'Yeni', en: 'Newest' },
+                { key: 'oldest', tr: 'Eski', en: 'Oldest' },
+                { key: 'title', tr: 'Ada Göre', en: 'By Title' },
+                { key: 'author', tr: 'Yazara Göre', en: 'By Author' },
+                { key: 'favoriteFirst', tr: 'Favori Önce', en: 'Favorites First' },
+                { key: 'rereadFirst', tr: 'Tekrar Okurum Önce', en: 'Read Again First' },
+              ] as const).map((option) => (
+                <TouchableOpacity
+                  key={option.key}
+                  style={[styles.filterButton, sortBy === option.key ? styles.filterButtonActive : null]}
+                  onPress={() => setSortBy(option.key)}
+                >
+                  <Text style={[styles.filterButtonText, sortBy === option.key ? styles.filterButtonTextActive : null]}>
+                    {tx(option.tr, option.en)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
 
             <View style={styles.bulkDeleteRow}>
               <AppButton
@@ -1339,6 +1514,7 @@ export default function KitaplikScreen() {
                 <BookCard
                   book={book}
                   hasCoverError={Boolean(coverLoadErrors[book.id])}
+                  ratingDraft={getInlineRatingValue(book)}
                   onCoverError={(bookId) => {
                     setCoverLoadErrors((prev) => ({ ...prev, [bookId]: true }));
                   }}
@@ -1346,6 +1522,18 @@ export default function KitaplikScreen() {
                   onOpenDatePicker={openDatePicker}
                   onOpenEditModal={openEditBookModal}
                   onDeleteBook={handleDeleteBook}
+                  onRatingDraftChange={(bookId, value) => setListRatingDrafts((prev) => ({ ...prev, [bookId]: value }))}
+                  onCommitInlineRating={(bookId) => void commitInlineRating(bookId)}
+                  onToggleFavorite={(bookId) => {
+                    const target = books.find((item) => item.id === bookId);
+                    if (!target) return;
+                    void updateBookPreferences(bookId, { isFavorite: !target.isFavorite });
+                  }}
+                  onToggleRevisit={(bookId) => {
+                    const target = books.find((item) => item.id === bookId);
+                    if (!target) return;
+                    void updateBookPreferences(bookId, { wouldRevisit: !target.wouldRevisit });
+                  }}
                 />
               </View>
             ))}
@@ -1414,6 +1602,28 @@ export default function KitaplikScreen() {
                 onChangeText={setEditCoverUrlInput}
                 autoCapitalize="none"
               />
+              {editStatus !== 'Okuyacağım' ? (
+                <>
+                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <AppInput
+                    style={styles.input}
+                    placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
+                    value={editPersonalRatingInput}
+                    onChangeText={setEditPersonalRatingInput}
+                    keyboardType="decimal-pad"
+                  />
+                </>
+              ) : null}
+              <View style={styles.chipsContainer}>
+                <TouchableOpacity style={[styles.chipButton, editIsFavorite ? styles.chipButtonActive : null]} onPress={() => setEditIsFavorite((current) => !current)}>
+                  <Text style={[styles.chipButtonText, editIsFavorite ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                </TouchableOpacity>
+                {editStatus !== 'Okuyacağım' ? (
+                  <TouchableOpacity style={[styles.chipButton, editWouldRevisit ? styles.chipButtonActive : null]} onPress={() => setEditWouldRevisit((current) => !current)}>
+                    <Text style={[styles.chipButtonText, editWouldRevisit ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
               <View style={styles.chipsContainer}>
                 {BOOK_STATUSES.map((status) => (
                   <TouchableOpacity
@@ -1750,6 +1960,50 @@ const styles = StyleSheet.create({
     color: '#C7C7CC',
     fontSize: 13,
     marginTop: 3,
+  },
+  subtleLabel: {
+    color: '#9DC3FF',
+    fontSize: 12,
+    marginTop: 2,
+    marginBottom: 6,
+    fontWeight: '700',
+  },
+  preferenceBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+    marginBottom: 2,
+  },
+  preferenceBadge: {
+    color: '#DDE9FF',
+    fontSize: 11,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#223652',
+    overflow: 'hidden',
+  },
+  inlinePreferenceRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 2,
+  },
+  inlineRatingInput: {
+    width: 104,
+    marginBottom: 0,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  inlinePreferenceHint: {
+    color: '#8E8E93',
+    fontSize: 11,
+    fontWeight: '600',
   },
   bookDate: {
     color: '#8E8E93',

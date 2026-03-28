@@ -39,9 +39,15 @@ type WeeklyChecklistItem = {
   text: string;
   done: boolean;
   category?: string;
+  note?: string;
+  focusToday?: boolean;
   durationMinutes?: number | null;
   createdAt?: number;
   completedAt?: number;
+  deferredUntil?: number;
+  dateOverrideOriginalCreatedAt?: number;
+  dateOverrideMode?: 'today' | 'tomorrow';
+  restorePendingIndex?: number;
   migratedFromGoalId?: string;
 };
 

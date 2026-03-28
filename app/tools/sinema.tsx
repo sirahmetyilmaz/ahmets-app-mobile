@@ -33,6 +33,7 @@ type CinemaStatus = 'İzleyeceğim' | 'İzliyorum' | 'İzledim';
 type StatusFilter = 'Tümü' | CinemaStatus;
 type EntryFormMode = 'quick' | 'detail' | 'bulk';
 type DatePickerMode = 'start' | 'finish' | null;
+type SortMode = 'newest' | 'oldest' | 'title' | 'imdbDesc' | 'imdbAsc' | 'yearDesc' | 'yearAsc' | 'favoriteFirst' | 'rewatchFirst';
 
 type OmdbSearchItem = {
   imdbID: string;
@@ -61,6 +62,9 @@ interface CinemaItem {
   imdbRating?: string;
   coverUrl?: string;
   status: CinemaStatus;
+  personalRating?: number;
+  isFavorite?: boolean;
+  wouldRevisit?: boolean;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -69,6 +73,22 @@ interface CinemaItem {
 const STATUSES: CinemaStatus[] = ['İzleyeceğim', 'İzliyorum', 'İzledim'];
 const STATUS_FILTERS: StatusFilter[] = ['Tümü', ...STATUSES];
 const CATEGORY_FILTERS: ('Tümü' | CinemaType)[] = ['Tümü', 'Film', 'Dizi'];
+
+const normalizePersonalRating = (value: unknown) => {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const rounded = Math.round(value * 10) / 10;
+    return rounded >= 0 && rounded <= 10 ? rounded : undefined;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.replace(',', '.').trim();
+    if (!normalized) return undefined;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed)) return undefined;
+    const rounded = Math.round(parsed * 10) / 10;
+    return rounded >= 0 && rounded <= 10 ? rounded : undefined;
+  }
+  return undefined;
+};
 
 const normalizeUrl = (url?: string) => {
   if (typeof url !== 'string') return undefined;
@@ -167,6 +187,9 @@ const normalizeItem = (item: Partial<CinemaItem>): CinemaItem | null => {
     imdbRating: typeof item.imdbRating === 'string' ? item.imdbRating.trim() || undefined : undefined,
     coverUrl: normalizeUrl(item.coverUrl),
     status,
+    personalRating: status === 'İzleyeceğim' ? undefined : normalizePersonalRating(item.personalRating),
+    isFavorite: Boolean(item.isFavorite),
+    wouldRevisit: Boolean(item.wouldRevisit),
     createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
     startedAt: status === 'İzleyeceğim' ? undefined : startedAt || Date.now(),
     finishedAt: status === 'İzledim' ? finishedAt || Date.now() : undefined,
@@ -186,6 +209,7 @@ export default function SinemaScreen() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('Tümü');
   const [categoryFilter, setCategoryFilter] = useState<'Tümü' | CinemaType>('Tümü');
   const [genreFilter, setGenreFilter] = useState('Tümü');
+  const [sortBy, setSortBy] = useState<SortMode>('newest');
 
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<CinemaType>('Film');
@@ -195,6 +219,11 @@ export default function SinemaScreen() {
   const [imdbRating, setImdbRating] = useState('');
   const [coverUrl, setCoverUrl] = useState('');
   const [statusInput, setStatusInput] = useState<CinemaStatus>('İzleyeceğim');
+  const [personalRatingInput, setPersonalRatingInput] = useState('');
+  const [isFavoriteInput, setIsFavoriteInput] = useState(false);
+  const [wouldRevisitInput, setWouldRevisitInput] = useState(false);
+  const [listRatingDrafts, setListRatingDrafts] = useState<Record<string, string>>({});
+  const [editPersonalRatingInput, setEditPersonalRatingInput] = useState('');
 
   const [bulkInput, setBulkInput] = useState('');
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
@@ -363,8 +392,18 @@ export default function SinemaScreen() {
           .toLocaleLowerCase('tr-TR')
           .includes(q);
       })
-      .sort((a, b) => b.createdAt - a.createdAt);
-  }, [categoryFilter, genreFilter, items, search, statusFilter]);
+      .sort((a, b) => {
+        if (sortBy === 'oldest') return a.createdAt - b.createdAt;
+        if (sortBy === 'title') return a.title.localeCompare(b.title, 'tr');
+        if (sortBy === 'imdbDesc') return Number(b.imdbRating || 0) - Number(a.imdbRating || 0);
+        if (sortBy === 'imdbAsc') return Number(a.imdbRating || 0) - Number(b.imdbRating || 0);
+        if (sortBy === 'yearDesc') return Number((b.year || '').match(/\d{4}/)?.[0] || 0) - Number((a.year || '').match(/\d{4}/)?.[0] || 0);
+        if (sortBy === 'yearAsc') return Number((a.year || '').match(/\d{4}/)?.[0] || 0) - Number((b.year || '').match(/\d{4}/)?.[0] || 0);
+        if (sortBy === 'favoriteFirst') return Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || (b.createdAt - a.createdAt);
+        if (sortBy === 'rewatchFirst') return Number(Boolean(b.wouldRevisit)) - Number(Boolean(a.wouldRevisit)) || (b.createdAt - a.createdAt);
+        return b.createdAt - a.createdAt;
+      });
+  }, [categoryFilter, genreFilter, items, search, sortBy, statusFilter]);
 
   const filterStats = useMemo(() => {
     const uniqueGenres = new Set<string>();
@@ -406,6 +445,9 @@ export default function SinemaScreen() {
     setImdbRating('');
     setCoverUrl('');
     setStatusInput('İzleyeceğim');
+    setPersonalRatingInput('');
+    setIsFavoriteInput(false);
+    setWouldRevisitInput(false);
     setSuggestions([]);
     setSuggestionApplied(false);
   };
@@ -426,6 +468,9 @@ export default function SinemaScreen() {
       imdbRating,
       coverUrl,
       status: statusInput,
+      personalRating: normalizePersonalRating(personalRatingInput),
+      isFavorite: isFavoriteInput,
+      wouldRevisit: wouldRevisitInput,
       createdAt: Date.now(),
     });
     if (!normalized) {
@@ -439,6 +484,33 @@ export default function SinemaScreen() {
     await saveItems([normalized, ...items]);
     resetForm();
   };
+
+  const updateItemPreferences = async (id: string, patch: Omit<Partial<CinemaItem>, 'personalRating'> & { personalRating?: string | number }) => {
+    const nextItems = items.map((item) => (item.id === id ? normalizeItem({ ...item, ...patch } as Partial<CinemaItem>) || item : item));
+    await saveItems(nextItems);
+  };
+
+  const commitInlineRating = async (id: string) => {
+    const target = items.find((item) => item.id === id);
+    if (!target) return;
+    if (target.status === 'İzleyeceğim') {
+      setListRatingDrafts((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    const nextValue = listRatingDrafts[id] ?? (target.personalRating ? String(target.personalRating) : '');
+    await updateItemPreferences(id, { personalRating: nextValue });
+    setListRatingDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const getInlineRatingValue = (item: CinemaItem) => listRatingDrafts[item.id] ?? (item.personalRating ? String(item.personalRating) : '');
 
   const fetchSuggestions = async () => {
     const q = title.trim();
@@ -591,12 +663,13 @@ export default function SinemaScreen() {
 
   const openEditModal = (item: CinemaItem) => {
     setEditingItem(item);
+    setEditPersonalRatingInput(item.personalRating ? String(item.personalRating) : '');
     setEditModalVisible(true);
   };
 
   const saveEdit = async () => {
     if (!editingItem) return;
-    const normalized = normalizeItem(editingItem);
+    const normalized = normalizeItem({ ...editingItem, personalRating: normalizePersonalRating(editPersonalRatingInput) });
     if (!normalized) return;
     const next = items.map((item) => (item.id === normalized.id ? normalized : item));
     await saveItems(next);
@@ -659,6 +732,22 @@ export default function SinemaScreen() {
                 <View style={styles.row}>
                   <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
                 </View>
+                {statusInput !== 'İzleyeceğim' ? (
+                  <>
+                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                  </>
+                ) : null}
+                <View style={styles.preferenceRow}>
+                  <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                    <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                  </TouchableOpacity>
+                  {statusInput !== 'İzleyeceğim' ? (
+                    <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                      <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
                 {suggestionApplied ? (
                   <View style={styles.suggestionAppliedRow}>
                     <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
@@ -717,6 +806,22 @@ export default function SinemaScreen() {
                 <AppInput style={styles.input} placeholder={tx('Kapak URL (opsiyonel)', 'Cover URL (optional)')} value={coverUrl} onChangeText={setCoverUrl} />
                 <View style={styles.row}>
                   <AppButton title={isFetchingSuggestions ? tx('Aranıyor...', 'Searching...') : tx('Film Bul', 'Find Movie')} onPress={fetchSuggestions} variant="secondary" style={styles.half} />
+                </View>
+                {statusInput !== 'İzleyeceğim' ? (
+                  <>
+                    <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                    <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
+                  </>
+                ) : null}
+                <View style={styles.preferenceRow}>
+                  <TouchableOpacity style={[styles.preferenceChip, isFavoriteInput ? styles.preferenceChipActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
+                    <Text style={[styles.preferenceChipText, isFavoriteInput ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                  </TouchableOpacity>
+                  {statusInput !== 'İzleyeceğim' ? (
+                    <TouchableOpacity style={[styles.preferenceChip, wouldRevisitInput ? styles.preferenceChipActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
+                      <Text style={[styles.preferenceChipText, wouldRevisitInput ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
                 {suggestionApplied ? (
                   <View style={styles.suggestionAppliedRow}>
@@ -827,6 +932,29 @@ export default function SinemaScreen() {
                 )}
               />
             </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+              {([
+                { key: 'newest', tr: 'Yeni', en: 'Newest' },
+                { key: 'oldest', tr: 'Eski', en: 'Oldest' },
+                { key: 'yearDesc', tr: 'Yıl Yeni→Eski', en: 'Year Newest' },
+                { key: 'yearAsc', tr: 'Yıl Eski→Yeni', en: 'Year Oldest' },
+                { key: 'title', tr: 'Ada Göre', en: 'By Title' },
+                { key: 'imdbDesc', tr: 'IMDb Yüksek', en: 'IMDb High' },
+                { key: 'imdbAsc', tr: 'IMDb Düşük', en: 'IMDb Low' },
+                { key: 'favoriteFirst', tr: 'Favori Önce', en: 'Favorites First' },
+                { key: 'rewatchFirst', tr: 'Tekrar İzlerim Önce', en: 'Rewatch First' },
+              ] as const).map((option) => (
+                <TouchableOpacity
+                  key={option.key}
+                  style={[styles.genreChip, sortBy === option.key ? styles.genreChipActive : null]}
+                  onPress={() => setSortBy(option.key)}
+                >
+                  <Text style={[styles.genreChipText, sortBy === option.key ? styles.genreChipTextActive : null]}>
+                    {tx(option.tr, option.en)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
             <View style={styles.bulkDeleteRow}>
               <AppButton
                 title={tx('Dışa Aktar', 'Export')}
@@ -879,6 +1007,37 @@ export default function SinemaScreen() {
                   <View style={styles.itemInfo}>
                     <Text style={styles.itemTitle}>{item.title}</Text>
                     <Text style={styles.itemMeta}>{tx(item.category, item.category === 'Film' ? 'Movie' : 'Series')} {item.year ? `• ${item.year}` : ''} {item.duration ? `• ${item.duration}` : ''}</Text>
+                    {item.personalRating || item.isFavorite || item.wouldRevisit ? (
+                      <View style={styles.preferenceBadgeRow}>
+                        {item.personalRating ? <Text style={styles.preferenceBadge}>{item.personalRating}/10</Text> : null}
+                        {item.isFavorite ? <Text style={styles.preferenceBadge}>{tx('Favori', 'Favorite')}</Text> : null}
+                        {item.status !== 'İzleyeceğim' && item.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar İzlerim', 'Rewatch')}</Text> : null}
+                      </View>
+                    ) : null}
+                    <View style={styles.inlinePreferenceRow}>
+                      {item.status === 'İzleyeceğim' ? (
+                        <Text style={styles.inlinePreferenceHint}>{tx('Puan için durum: İzliyorum / İzledim', 'Rating only for Watching / Watched')}</Text>
+                      ) : (
+                        <AppInput
+                          style={styles.inlineRatingInput}
+                          placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
+                          value={getInlineRatingValue(item)}
+                          onChangeText={(value) => setListRatingDrafts((prev) => ({ ...prev, [item.id]: value }))}
+                          onBlur={() => void commitInlineRating(item.id)}
+                          onSubmitEditing={() => void commitInlineRating(item.id)}
+                          keyboardType="decimal-pad"
+                          returnKeyType="done"
+                        />
+                      )}
+                      <TouchableOpacity style={[styles.preferenceChip, item.isFavorite ? styles.preferenceChipActive : null]} onPress={() => void updateItemPreferences(item.id, { isFavorite: !item.isFavorite })}>
+                        <Text style={[styles.preferenceChipText, item.isFavorite ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+                      </TouchableOpacity>
+                      {item.status !== 'İzleyeceğim' ? (
+                        <TouchableOpacity style={[styles.preferenceChip, item.wouldRevisit ? styles.preferenceChipActive : null]} onPress={() => void updateItemPreferences(item.id, { wouldRevisit: !item.wouldRevisit })}>
+                          <Text style={[styles.preferenceChipText, item.wouldRevisit ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
                     <Text style={styles.itemMeta}>{translateGenreText(item.genre) || tx('Tür yok', 'No genre')} {item.imdbRating ? `• IMDb ${item.imdbRating}` : ''}</Text>
                     <Text style={styles.itemDate}>{tx('Eklenme', 'Added')}: {formatDate(item.createdAt)}</Text>
                     <Text style={styles.itemDate}>{tx('Başlama', 'Start')}: {formatDate(item.startedAt)}</Text>
@@ -948,6 +1107,28 @@ export default function SinemaScreen() {
               value={editingItem?.coverUrl || ''}
               onChangeText={(value) => setEditingItem((prev) => (prev ? { ...prev, coverUrl: value } : prev))}
             />
+            {editingItem?.status !== 'İzleyeceğim' ? (
+              <>
+                <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                <AppInput
+                  style={styles.input}
+                  placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
+                  value={editPersonalRatingInput}
+                  onChangeText={setEditPersonalRatingInput}
+                  keyboardType="decimal-pad"
+                />
+              </>
+            ) : null}
+            <View style={styles.preferenceRow}>
+              <TouchableOpacity style={[styles.preferenceChip, editingItem?.isFavorite ? styles.preferenceChipActive : null]} onPress={() => setEditingItem((prev) => (prev ? { ...prev, isFavorite: !prev.isFavorite } : prev))}>
+                <Text style={[styles.preferenceChipText, editingItem?.isFavorite ? styles.preferenceChipTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
+              </TouchableOpacity>
+              {editingItem?.status !== 'İzleyeceğim' ? (
+                <TouchableOpacity style={[styles.preferenceChip, editingItem?.wouldRevisit ? styles.preferenceChipActive : null]} onPress={() => setEditingItem((prev) => (prev ? { ...prev, wouldRevisit: !prev.wouldRevisit } : prev))}>
+                  <Text style={[styles.preferenceChipText, editingItem?.wouldRevisit ? styles.preferenceChipTextActive : null]}>{tx('Tekrar İzlerim', 'Rewatch')}</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
             <View style={styles.row}>
               <AppButton title={tx('İptal', 'Cancel')} variant="danger" onPress={() => setEditModalVisible(false)} style={styles.half} />
               <AppButton title={tx('Kaydet', 'Save')} onPress={saveEdit} style={styles.half} />
@@ -967,6 +1148,7 @@ const styles = StyleSheet.create({
   entryModeButton: { flex: 1 },
   sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginBottom: 10 },
   subLabel: { color: '#9DC3FF', fontSize: 12, marginBottom: 6, marginTop: 2, fontWeight: '700' },
+  subtleLabel: { color: '#9DC3FF', fontSize: 12, marginBottom: 6, marginTop: 2, fontWeight: '700' },
   input: { backgroundColor: '#2C2C2E', color: '#FFFFFF', borderRadius: 10, marginBottom: 10 },
   row: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   half: { flex: 1 },
@@ -974,6 +1156,28 @@ const styles = StyleSheet.create({
   hint: { color: '#A0A0A0', fontSize: 12, marginBottom: 8 },
   bulkInput: { minHeight: 130, textAlignVertical: 'top' },
   suggestionRow: { marginTop: 6 },
+  preferenceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  preferenceChip: {
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    backgroundColor: '#2C2C2E',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    marginRight: 8,
+  },
+  preferenceChipActive: {
+    borderColor: '#0A84FF',
+    backgroundColor: '#0A84FF',
+  },
+  preferenceChipText: {
+    color: '#D1D1D6',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  preferenceChipTextActive: {
+    color: '#FFFFFF',
+  },
   suggestionAppliedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   suggestionAppliedText: { color: '#AEB9C9', fontSize: 13 },
   suggestionAppliedLink: { color: '#8FB9FF', fontSize: 13, fontWeight: '700' },
@@ -1015,6 +1219,11 @@ const styles = StyleSheet.create({
   itemInfo: { flex: 1, marginLeft: 10 },
   itemTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
   itemMeta: { color: '#B8B8BD', fontSize: 12, marginTop: 2 },
+  preferenceBadgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6, marginBottom: 2 },
+  preferenceBadge: { color: '#DDE9FF', fontSize: 11, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999, backgroundColor: '#223652', overflow: 'hidden' },
+  inlinePreferenceRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 8, marginBottom: 2 },
+  inlineRatingInput: { width: 104, marginBottom: 0, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
+  inlinePreferenceHint: { color: '#8E8E93', fontSize: 11, fontWeight: '600' },
   itemDate: { color: '#8E8E93', fontSize: 11, marginTop: 2 },
   itemActions: { width: 100, marginLeft: 8 },
   actionBtn: { marginBottom: 6 },
