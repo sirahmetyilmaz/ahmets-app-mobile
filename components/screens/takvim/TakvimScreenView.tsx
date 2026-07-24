@@ -361,10 +361,12 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     handleCalendarLayout,
     handleDeleteEvent,
     handleDeleteFixedAnnualEvent,
+    handleDeleteSpecialEvent,
     handleEditFixedAnnualEvent,
     handleMonthChange,
     handleRecurringSeriesScope,
     handleSaveCustomEvent,
+    handleSaveSpecialEvent,
     handleStartEditCustomEvent,
     isCalendarExpanded,
     isLoadingHolidays,
@@ -405,6 +407,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     setDatesArchiveModalVisible,
     setEditingEventId,
     setEventRecurrencePreset,
+    setExpandedSpecialManager,
     setManageFixedEventsModalVisible,
     setModalVisible,
     setNotificationCustomAllDayAmount,
@@ -428,7 +431,22 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     setTempFixedEventTitle,
     setTempFixedEventType,
     setTopCalendarMenuOpen,
+    setSpecialEditDateInput,
+    setSpecialEditEndDateInput,
+    setSpecialEditSource,
+    setSpecialEditTitle,
+    setSpecialManagerOpen,
     showDayTools,
+    specialEditDateInput,
+    specialEditEndDateInput,
+    specialEditSource,
+    specialEditSourceId,
+    specialEditTitle,
+    specialManagerEvents,
+    specialManagerOpen,
+    expandedSpecialManager,
+    startEditSpecialEvent,
+    startNewSpecialEvent,
     tempEventAllDay,
     tempEventCollectionId,
     tempEventDateInput,
@@ -945,6 +963,100 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
               />
             </View>
             <Text style={styles.modalSubTitle}>{tx('Özel günlerinizi ve etkinlik kayıtlarınızı buradan yönetebilirsiniz.', 'Manage your saved dates and events from here.')}</Text>
+
+            <View style={{
+              width: '100%',
+              borderWidth: 1,
+              borderColor: '#243044',
+              borderRadius: 16,
+              padding: 12,
+              backgroundColor: '#0B111B',
+              marginTop: 10,
+              marginBottom: 12,
+            }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: '#F4F7FB', fontSize: 16, fontWeight: '800' }}>{tx('Özel Gün ve Haftalar', 'Special Days and Weeks')}</Text>
+                  <Text style={{ color: '#8F9AAA', fontSize: 12, marginTop: 4 }}>{tx('Gömülü listeyi buradan yönet.', 'Manage the built-in list here.')}</Text>
+                </View>
+                <AppButton
+                  title={specialManagerOpen ? tx('Kapat', 'Close') : tx('Yönet', 'Manage')}
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    if (specialManagerOpen) {
+                      setSpecialManagerOpen(false);
+                      return;
+                    }
+                    startNewSpecialEvent();
+                  }}
+                  style={{ minWidth: 86 }}
+                />
+              </View>
+              {specialManagerOpen ? (
+                <View style={{ marginTop: 12 }}>
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                    {(['Özel Gün', 'Hafta'] as const).map((source) => (
+                      <Pressable
+                        key={source}
+                        onPress={() => setSpecialEditSource(source)}
+                        style={{
+                          flex: 1,
+                          borderRadius: 12,
+                          paddingVertical: 10,
+                          alignItems: 'center',
+                          borderWidth: 1,
+                          borderColor: specialEditSource === source ? '#4C91FF' : '#273244',
+                          backgroundColor: specialEditSource === source ? '#12305B' : '#121821',
+                        }}
+                      >
+                        <Text style={{ color: '#F4F7FB', fontWeight: '700' }}>{source}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <AppInput style={styles.modalInput} placeholder={tx('Başlık', 'Title')} value={specialEditTitle} onChangeText={setSpecialEditTitle} />
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <AppInput style={[styles.modalInput, { flex: 1 }]} placeholder={tx('Başlangıç gg.aa', 'Start dd.mm')} value={specialEditDateInput} onChangeText={setSpecialEditDateInput} keyboardType="number-pad" maxLength={5} />
+                    <AppInput style={[styles.modalInput, { flex: 1 }]} placeholder={tx('Bitiş', 'End')} value={specialEditEndDateInput} onChangeText={setSpecialEditEndDateInput} keyboardType="number-pad" maxLength={5} />
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <AppButton title={specialEditSourceId ? tx('Güncelle', 'Update') : tx('Yeni ekle', 'Add new')} size="sm" onPress={() => { void handleSaveSpecialEvent(); }} style={{ flex: 1 }} />
+                    <AppButton title={tx('Yeni kayıt', 'New')} size="sm" variant="secondary" onPress={startNewSpecialEvent} style={{ flex: 1 }} />
+                    {specialEditSourceId ? (
+                      <AppButton title={tx('Sil', 'Delete')} size="sm" variant="danger" onPress={() => { void handleDeleteSpecialEvent(specialEditSourceId); }} style={{ flex: 1 }} />
+                    ) : null}
+                  </View>
+                  <View style={{ marginTop: 12, gap: 8 }}>
+                    {(expandedSpecialManager ? specialManagerEvents : specialManagerEvents.slice(0, 8)).map((event: any) => (
+                      <Pressable
+                        key={`special-manager-${event.sourceId}`}
+                        onPress={() => startEditSpecialEvent(event)}
+                        style={{
+                          borderWidth: 1,
+                          borderColor: specialEditSourceId === event.sourceId ? '#4C91FF' : '#273244',
+                          backgroundColor: specialEditSourceId === event.sourceId ? '#10294F' : '#111720',
+                          borderRadius: 12,
+                          padding: 10,
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ color: '#F4F7FB', fontWeight: '800' }} numberOfLines={1}>{event.title}</Text>
+                            <Text style={{ color: '#8F9AAA', fontSize: 12, marginTop: 3 }}>
+                              {event.endDate ? `${formatShortCalendarDate(event.date, language)} - ${formatShortCalendarDate(event.endDate, language)}` : formatShortCalendarDate(event.date, language)}
+                            </Text>
+                          </View>
+                          <Text style={{ color: event.source === 'Hafta' ? '#7EE7D7' : '#FFB6DA', fontSize: 12, fontWeight: '800' }}>{event.source}</Text>
+                        </View>
+                      </Pressable>
+                    ))}
+                    {specialManagerEvents.length > 8 ? (
+                      <AppButton title={expandedSpecialManager ? tx('Listeyi kısalt', 'Show less') : tx(`${specialManagerEvents.length - 8} kayıt daha göster`, `Show ${specialManagerEvents.length - 8} more`)} size="sm" variant="secondary" onPress={() => setExpandedSpecialManager((prev: boolean) => !prev)} />
+                    ) : null}
+                  </View>
+                </View>
+              ) : null}
+            </View>
 
             <FlatList
               data={allDatesList}

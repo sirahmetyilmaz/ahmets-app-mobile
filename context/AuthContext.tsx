@@ -110,6 +110,23 @@ function mergeStorageValue(cloudValue: string, localValue: string): string {
   return localValue;
 }
 
+function getParsedArrayLength(value?: string) {
+  if (typeof value !== 'string') return null;
+  const parsed = safeParseJson(value);
+  return Array.isArray(parsed) ? parsed.length : null;
+}
+
+function resolveCloudHydrationValue(cloudValue?: string, localValue?: string) {
+  if (typeof cloudValue !== 'string') return undefined;
+  if (typeof localValue !== 'string' || cloudValue === localValue) return cloudValue;
+
+  const cloudLength = getParsedArrayLength(cloudValue);
+  const localLength = getParsedArrayLength(localValue);
+  if (cloudLength === null || localLength === null) return cloudValue;
+
+  return localLength > cloudLength ? mergeStorageValue(cloudValue, localValue) : cloudValue;
+}
+
 async function readLocalSnapshot(): Promise<StorageSnapshot> {
   const entries = await multiGetStorageItems(SYNC_STORAGE_KEYS);
   return entries.reduce<StorageSnapshot>((acc, [key, value]) => {
@@ -192,8 +209,9 @@ function buildResolvedSnapshot(
       continue;
     }
 
-    if (typeof cloudValue === 'string') {
-      nextSnapshot[key] = cloudValue;
+    const resolvedValue = resolveCloudHydrationValue(cloudValue, localValue);
+    if (typeof resolvedValue === 'string') {
+      nextSnapshot[key] = resolvedValue;
     }
   }
 
@@ -216,6 +234,11 @@ async function uploadLocalToCloud(
   const hasCloud = hasSnapshotData(cloudSnapshot);
 
   if (!options?.force && pendingKeys.size === 0) {
+    return false;
+  }
+
+  if (!hasLocal && hasCloud && !options?.allowEmpty && !options?.force) {
+    if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
     return false;
   }
 

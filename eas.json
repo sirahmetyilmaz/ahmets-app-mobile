@@ -16,23 +16,27 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_GEMINI_API_KEY": "***REMOVED***",
-        "EXPO_PUBLIC_OPENROUTER_API_KEY": "***REMOVED***",
-        "EXPO_PUBLIC_OPENROUTER_MODEL": "openrouter/free",
         "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyDDemGfuDMFEY47WxAyrqlsrlGVUnS3O0E",
         "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "recto-app.firebaseapp.com",
         "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "recto-app",
         "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "recto-app.firebasestorage.app",
         "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "627709387850",
         "EXPO_PUBLIC_FIREBASE_APP_ID": "1:627709387850:web:719b4f1e201cb6d69272b3",
-        "EXPO_PUBLIC_DEEPL_API_KEY": "***REMOVED***",
-        "EXPO_PUBLIC_GOOGLE_CALENDAR_API_KEY": "***REMOVED***",
-        "EXPO_PUBLIC_WEATHER_API_KEY": "***REMOVED***"
+        "EXPO_PUBLIC_WORKER_BASE_URL": "https://recto-worker.ahmet-yilmaz.workers.dev"
       }
     },
     "production": {
       "autoIncrement": true,
-      "channel": "production"
+      "channel": "production",
+      "env": {
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyDDemGfuDMFEY47WxAyrqlsrlGVUnS3O0E",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "recto-app.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "recto-app",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "recto-app.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "627709387850",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:627709387850:web:719b4f1e201cb6d69272b3",
+        "EXPO_PUBLIC_WORKER_BASE_URL": "https://recto-worker.ahmet-yilmaz.workers.dev"
+      }
     }
   },
   "submit": {

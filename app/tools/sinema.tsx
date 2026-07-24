@@ -25,11 +25,12 @@ import { AppScreen } from '@/components/ui/AppScreen';
 import { useLanguage } from '@/context/LanguageContext';
 import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { getStorageJson, setStorageJson } from '@/utils/storage';
+import { fetchWithWorkerAuth, OMDB_API_URL, TMDB_DISCOVER_API_URL } from '@/utils/workerApi';
 
 const CINEMA_STORAGE_KEY = '@Sinema:list';
 const CINEMA_PAGE_SIZE = 16;
 const STORAGE_WRITE_DELAY_MS = 120;
-const OMDB_API_KEY = String(process.env.EXPO_PUBLIC_OMDB_API_KEY || 'thewdb').trim();
+const OMDB_API_KEY = String(process.env.EXPO_PUBLIC_OMDB_API_KEY || '').trim();
 
 type CinemaType = 'Film' | 'Dizi';
 type CinemaStatus = 'İzleyeceğim' | 'İzliyorum' | 'İzledim';
@@ -53,6 +54,25 @@ type SuggestionItem = {
   category: CinemaType;
   imdbId: string;
   poster?: string;
+  source?: 'omdb' | 'tmdb';
+  genre?: string;
+  imdbRating?: string;
+  imdbScore?: number;
+  yearSort?: number;
+};
+
+type SuggestionSortMode = 'relevance' | 'trending' | 'tmdbDesc' | 'tmdbAsc' | 'yearDesc' | 'yearAsc' | 'title';
+
+const buildOmdbUrl = (params: Record<string, string>) => {
+  const baseUrl = OMDB_API_URL || 'https://www.omdbapi.com/';
+  const url = new URL(baseUrl);
+  Object.entries(params).forEach(([key, value]) => {
+    if (value) url.searchParams.set(key, value);
+  });
+  if (!OMDB_API_URL && OMDB_API_KEY) {
+    url.searchParams.set('apikey', OMDB_API_KEY);
+  }
+  return url.toString();
 };
 
 interface CinemaItem {
@@ -90,6 +110,26 @@ type CinemaCardProps = {
 type CinemaChipOption = {
   key: string;
   label: string;
+};
+
+const TMDB_MOVIE_GENRES: Record<string, number> = {
+  Action: 28, Adventure: 12, Animation: 16, Comedy: 35, Crime: 80, Documentary: 99, Drama: 18,
+  Family: 10751, Fantasy: 14, History: 36, Horror: 27, Music: 10402, Mystery: 9648,
+  Romance: 10749, 'Sci-Fi': 878, Thriller: 53, War: 10752, Western: 37,
+};
+const TMDB_TV_GENRES: Record<string, number> = {
+  Action: 10759, Adventure: 10759, Animation: 16, Comedy: 35, Crime: 80, Documentary: 99,
+  Drama: 18, Family: 10751, Fantasy: 10765, History: 99, Horror: 9648, Music: 10766,
+  Mystery: 9648, Romance: 18, 'Sci-Fi': 10765, Thriller: 9648, War: 10768, Western: 37,
+};
+const SUGGESTION_SORT_LABELS: Record<SuggestionSortMode, string> = {
+  relevance: 'Oneri sirasi',
+  trending: 'Gundemdekiler',
+  tmdbDesc: 'TMDb yuksek',
+  tmdbAsc: 'TMDb dusuk',
+  yearDesc: 'Yeni cikan',
+  yearAsc: 'Eski cikan',
+  title: 'Ada gore',
 };
 
 const STATUSES: CinemaStatus[] = ['İzleyeceğim', 'İzliyorum', 'İzledim'];
@@ -369,6 +409,14 @@ export default function SinemaScreen() {
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
   const [suggestionApplied, setSuggestionApplied] = useState(false);
   const [isFetchingSuggestions, setIsFetchingSuggestions] = useState(false);
+  const [isDiscoverVisible, setDiscoverVisible] = useState(false);
+  const [suggestionSortStack, setSuggestionSortStack] = useState<SuggestionSortMode[]>([]);
+  const [suggestionTypeFilter, setSuggestionTypeFilter] = useState<'Tümü' | CinemaType>('Tümü');
+  const [suggestionGenreFilter, setSuggestionGenreFilter] = useState('Tümü');
+  const [suggestionMinScore, setSuggestionMinScore] = useState('');
+  const [suggestionYearFrom, setSuggestionYearFrom] = useState('');
+  const [suggestionYearTo, setSuggestionYearTo] = useState('');
+  const [suggestionStatus, setSuggestionStatus] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [datePickerMode, setDatePickerMode] = useState<DatePickerMode>(null);
   const [isDatePickerVisible, setDatePickerVisible] = useState(false);
@@ -685,6 +733,37 @@ export default function SinemaScreen() {
     [tx]
   );
 
+  const suggestionGenreOptions = useMemo(() => {
+    const tokens = new Set<string>(['Tümü', 'Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Drama', 'Fantasy', 'Horror', 'Mystery', 'Romance', 'Sci-Fi', 'Thriller']);
+    genreFilters.forEach((item) => {
+      if (item !== 'Tümü') tokens.add(item);
+    });
+    suggestions.forEach((item) => {
+      (item.genre || '').split(',').map((token) => token.trim()).filter(Boolean).forEach((token) => tokens.add(token));
+    });
+    return Array.from(tokens);
+  }, [genreFilters, suggestions]);
+
+  const compareSuggestionBySort = (left: SuggestionItem, right: SuggestionItem, sort: SuggestionSortMode) => {
+    if (sort === 'tmdbDesc') return Number(right.imdbScore || right.imdbRating || 0) - Number(left.imdbScore || left.imdbRating || 0);
+    if (sort === 'tmdbAsc') return Number(left.imdbScore || left.imdbRating || 0) - Number(right.imdbScore || right.imdbRating || 0);
+    if (sort === 'yearDesc') return Number(right.yearSort || right.year || 0) - Number(left.yearSort || left.year || 0);
+    if (sort === 'yearAsc') return Number(left.yearSort || left.year || 0) - Number(right.yearSort || right.year || 0);
+    if (sort === 'title') return left.title.localeCompare(right.title, 'tr');
+    return 0;
+  };
+
+  const displayedSuggestions = useMemo(() => {
+    const stack: SuggestionSortMode[] = suggestionSortStack.length > 0 ? suggestionSortStack : ['relevance'];
+    return [...suggestions].sort((left, right) => {
+      for (const sort of stack) {
+        const result = compareSuggestionBySort(left, right, sort);
+        if (result !== 0) return result;
+      }
+      return 0;
+    });
+  }, [suggestionSortStack, suggestions]);
+
   const clearEntryForm = () => {
     setTitle('');
     setCategory('Film');
@@ -761,6 +840,103 @@ export default function SinemaScreen() {
 
   const getInlineRatingValue = (item: CinemaItem) => listRatingDrafts[item.id] ?? (item.personalRating ? String(item.personalRating) : '');
 
+  const addSuggestionSort = (sort: SuggestionSortMode) => {
+    if (sort === 'relevance') {
+      setSuggestionSortStack([]);
+      return;
+    }
+    setSuggestionSortStack((current) => [sort, ...current.filter((item) => item !== sort)]);
+  };
+
+  const loadTmdbDiscoverSuggestions = async () => {
+    if (!TMDB_DISCOVER_API_URL) {
+      setSuggestionStatus('Keşfet için Worker TMDB endpointi tanımlı değil.');
+      return;
+    }
+    setIsFetchingSuggestions(true);
+    setSuggestionStatus('Keşif sonuçları getiriliyor...');
+    try {
+      const mediaTypes = suggestionTypeFilter === 'Film'
+        ? ['movie']
+        : suggestionTypeFilter === 'Dizi'
+          ? ['tv']
+          : ['movie', 'tv'];
+      const activeSort = suggestionSortStack[0] || 'trending';
+      const tmdbSortMap: Record<SuggestionSortMode, string> = {
+        relevance: 'popularity.desc',
+        trending: 'popularity.desc',
+        tmdbDesc: 'vote_average.desc',
+        tmdbAsc: 'vote_average.asc',
+        yearDesc: 'primary_release_date.desc',
+        yearAsc: 'primary_release_date.asc',
+        title: 'popularity.desc',
+      };
+      const rows: SuggestionItem[] = [];
+      for (const mediaType of mediaTypes) {
+        const params = new URLSearchParams({
+          mediaType,
+          language: 'en-US',
+          page: '1',
+          sortBy: tmdbSortMap[activeSort] || 'popularity.desc',
+          limit: '40',
+        });
+        const genreMap = mediaType === 'tv' ? TMDB_TV_GENRES : TMDB_MOVIE_GENRES;
+        if (suggestionGenreFilter !== 'Tümü' && genreMap[suggestionGenreFilter]) {
+          params.set('withGenres', String(genreMap[suggestionGenreFilter]));
+        }
+        const score = Number(suggestionMinScore.replace(',', '.'));
+        if (Number.isFinite(score) && score > 0) params.set('voteAverageGte', String(score));
+        if (/^\d{4}$/.test(suggestionYearFrom)) params.set('yearFrom', suggestionYearFrom);
+        if (/^\d{4}$/.test(suggestionYearTo)) params.set('yearTo', suggestionYearTo);
+        if (activeSort === 'trending') params.set('mode', 'trending');
+
+        const response = await fetchWithWorkerAuth(`${TMDB_DISCOVER_API_URL}?${params.toString()}`);
+        const payload = await response.json().catch(() => null);
+        const results = Array.isArray(payload?.results) ? payload.results : [];
+        results.forEach((row: any) => {
+          const rawTitle = mediaType === 'tv' ? row.name : row.title;
+          if (!rawTitle) return;
+          const yearText = String((mediaType === 'tv' ? row.first_air_date : row.release_date) || '').slice(0, 4);
+          const genreNames = Array.isArray(row.genre_names) ? row.genre_names.join(', ') : '';
+          rows.push({
+            id: `tmdb-${mediaType}-${row.id}`,
+            imdbId: `tmdb-${mediaType}-${row.id}`,
+            source: 'tmdb',
+            title: String(rawTitle),
+            year: yearText || undefined,
+            yearSort: Number(yearText) || undefined,
+            poster: row.poster_path ? `https://image.tmdb.org/t/p/w342${row.poster_path}` : undefined,
+            category: mediaType === 'tv' ? 'Dizi' : 'Film',
+            genre: genreNames || undefined,
+            imdbRating: typeof row.vote_average === 'number' ? row.vote_average.toFixed(1) : undefined,
+            imdbScore: typeof row.vote_average === 'number' ? row.vote_average : undefined,
+          });
+        });
+      }
+      const deduped = Array.from(new Map(rows.map((item) => [`${item.category}-${item.title}-${item.year}`, item])).values()).slice(0, 40);
+      setSuggestions(deduped);
+      setSuggestionStatus(deduped.length === 0 ? 'Bu filtrelerle keşif sonucu bulunamadı.' : `${deduped.length} TMDB önerisi listelendi.`);
+    } catch {
+      setSuggestions([]);
+      setSuggestionStatus('Keşif sonuçları alınamadı. Worker/API ayarını kontrol et.');
+    } finally {
+      setIsFetchingSuggestions(false);
+    }
+  };
+
+  const toggleDiscover = async () => {
+    if (isDiscoverVisible) {
+      setDiscoverVisible(false);
+      setSuggestions([]);
+      setSuggestionStatus('');
+      return;
+    }
+    setDiscoverVisible(true);
+    setSuggestionTypeFilter(categoryFilter === 'Tümü' ? 'Tümü' : categoryFilter);
+    setSuggestionGenreFilter(genreFilter === 'Tümü' ? 'Tümü' : genreFilter);
+    await loadTmdbDiscoverSuggestions();
+  };
+
   const fetchSuggestions = async () => {
     const q = title.trim();
     if (q.length < 2) {
@@ -769,8 +945,13 @@ export default function SinemaScreen() {
     }
     setIsFetchingSuggestions(true);
     try {
-      const url = `https://www.omdbapi.com/?apikey=${encodeURIComponent(OMDB_API_KEY)}&s=${encodeURIComponent(q)}`;
-      const response = await fetch(url);
+      if (!OMDB_API_URL && !OMDB_API_KEY) {
+        Alert.alert(tx('API AyarÄ± Eksik', 'API Setting Missing'), tx('Film bulma iÃ§in Worker URL veya OMDb anahtarÄ± gerekli.', 'Worker URL or OMDb key is required for movie search.'));
+        setSuggestions([]);
+        return;
+      }
+      const url = buildOmdbUrl({ s: q });
+      const response = await fetchWithWorkerAuth(url);
       const data = await response.json();
       if (!response.ok || data?.Response === 'False' || !Array.isArray(data?.Search)) {
         setSuggestions([]);
@@ -802,12 +983,16 @@ export default function SinemaScreen() {
     setTitle(suggestion.title);
     setCategory(suggestion.category);
     setYear(suggestion.year || '');
+    if (suggestion.genre) setGenre(suggestion.genre);
+    if (suggestion.imdbRating) setImdbRating(suggestion.imdbRating);
     if (suggestion.poster) setCoverUrl(suggestion.poster);
     setEntryFormMode('detail');
     setSuggestionApplied(true);
+    if (suggestion.source === 'tmdb') return;
     try {
-      const detailUrl = `https://www.omdbapi.com/?apikey=${encodeURIComponent(OMDB_API_KEY)}&i=${encodeURIComponent(suggestion.imdbId)}`;
-      const response = await fetch(detailUrl);
+      if (!OMDB_API_URL && !OMDB_API_KEY) return;
+      const detailUrl = buildOmdbUrl({ i: suggestion.imdbId });
+      const response = await fetchWithWorkerAuth(detailUrl);
       const detail = await response.json();
       if (response.ok && detail?.Response !== 'False') {
         if (typeof detail?.Year === 'string' && detail.Year !== 'N/A') setYear(detail.Year);
@@ -944,9 +1129,79 @@ export default function SinemaScreen() {
               setIsCreatePanelVisible(true);
             }}
             leftIcon={<Ionicons name={isCreatePanelVisible ? 'chevron-up-outline' : 'add-circle-outline'} size={18} color="#FFFFFF" />}
+            style={styles.quickActionButton}
+          />
+          <AppButton
+            title={isDiscoverVisible ? 'Keşfi Kapat' : 'Keşfet'}
+            variant="secondary"
+            onPress={toggleDiscover}
+            leftIcon={<Ionicons name="sparkles-outline" size={18} color="#FFFFFF" />}
+            style={styles.quickActionButton}
           />
         </View>
       </AppCard>
+
+      {isDiscoverVisible ? (
+        <AppCard style={styles.section}>
+          <Text style={styles.sectionTitle}>Keşfet</Text>
+          <View style={styles.filterRow}>
+            <CinemaChipRow
+              options={(['Tümü', 'Film', 'Dizi'] as const).map((item) => ({ key: item, label: item }))}
+              selectedKey={suggestionTypeFilter}
+              onSelect={(value) => setSuggestionTypeFilter(value as 'Tümü' | CinemaType)}
+            />
+          </View>
+          <View style={styles.filterRow}>
+            <CinemaChipRow
+              options={suggestionGenreOptions.map((item) => ({ key: item, label: item }))}
+              selectedKey={suggestionGenreFilter}
+              onSelect={setSuggestionGenreFilter}
+            />
+          </View>
+          <View style={styles.filterRow}>
+            <CinemaChipRow
+              options={(Object.keys(SUGGESTION_SORT_LABELS) as SuggestionSortMode[]).map((item) => ({ key: item, label: SUGGESTION_SORT_LABELS[item] }))}
+              selectedKey={suggestionSortStack[0] || 'relevance'}
+              onSelect={(value) => addSuggestionSort(value as SuggestionSortMode)}
+            />
+          </View>
+          {suggestionSortStack.length > 0 ? (
+            <View style={styles.activeSortRow}>
+              {suggestionSortStack.map((item) => (
+                <TouchableOpacity key={item} style={styles.activeSortChip} onPress={() => setSuggestionSortStack((current) => current.filter((sort) => sort !== item))}>
+                  <Text style={styles.activeSortText}>{SUGGESTION_SORT_LABELS[item]} ×</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+          <View style={styles.row}>
+            <AppInput style={[styles.input, styles.third]} placeholder="Min TMDb" value={suggestionMinScore} onChangeText={setSuggestionMinScore} keyboardType="decimal-pad" />
+            <AppInput style={[styles.input, styles.third]} placeholder="Yıl min" value={suggestionYearFrom} onChangeText={setSuggestionYearFrom} keyboardType="number-pad" />
+            <AppInput style={[styles.input, styles.third]} placeholder="Yıl max" value={suggestionYearTo} onChangeText={setSuggestionYearTo} keyboardType="number-pad" />
+          </View>
+          <AppButton title={isFetchingSuggestions ? 'Getiriliyor...' : 'Sonuçları getir'} onPress={loadTmdbDiscoverSuggestions} />
+          {suggestionStatus ? <Text style={styles.hint}>{suggestionStatus}</Text> : null}
+          {displayedSuggestions.length > 0 ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.suggestionRow}>
+              {displayedSuggestions.map((suggestion, index) => (
+                <TouchableOpacity key={`${suggestion.id}-${index}`} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
+                  {suggestion.poster ? (
+                    <ExpoImage source={{ uri: suggestion.poster }} style={styles.suggestionImage} contentFit="cover" />
+                  ) : (
+                    <View style={[styles.suggestionImage, styles.suggestionFallback]}>
+                      <Ionicons name="film-outline" size={22} color="#A0A0A0" />
+                    </View>
+                  )}
+                  <Text style={styles.suggestionTitle} numberOfLines={2}>{suggestion.title}</Text>
+                  <Text style={styles.suggestionMeta} numberOfLines={3}>
+                    {[suggestion.year || suggestion.category, suggestion.genre, suggestion.imdbRating ? `TMDb ${suggestion.imdbRating}` : ''].filter(Boolean).join(' • ')}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          ) : null}
+        </AppCard>
+      ) : null}
 
       {isCreatePanelVisible ? (
         <AppCard style={styles.section}>
@@ -1312,7 +1567,8 @@ export default function SinemaScreen() {
 const styles = StyleSheet.create({
   inner: { paddingBottom: 36 },
   section: { marginBottom: 16 },
-  quickActionRow: { flexDirection: 'row', justifyContent: 'flex-start' },
+  quickActionRow: { flexDirection: 'row', justifyContent: 'flex-start', gap: 8 },
+  quickActionButton: { flex: 1 },
   entryModeRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   entryModeButton: { flex: 1 },
   sectionTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginBottom: 10 },
@@ -1321,10 +1577,14 @@ const styles = StyleSheet.create({
   input: { backgroundColor: '#2C2C2E', color: '#FFFFFF', borderRadius: 10, marginBottom: 10 },
   row: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   half: { flex: 1 },
+  third: { flex: 1, minWidth: 90 },
   statusBtn: { flex: 1 },
   hint: { color: '#A0A0A0', fontSize: 12, marginBottom: 8 },
   bulkInput: { minHeight: 130, textAlignVertical: 'top' },
   suggestionRow: { marginTop: 6 },
+  activeSortRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+  activeSortChip: { borderRadius: 999, borderWidth: 1, borderColor: '#0A84FF', backgroundColor: '#17345c', paddingHorizontal: 10, paddingVertical: 7 },
+  activeSortText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   preferenceRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
   preferenceChip: {
     borderRadius: 14,

@@ -31,6 +31,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { useLanguage } from '@/context/LanguageContext';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
+import { AI_CHAT_API_URL, fetchWithWorkerAuth, OPENROUTER_MODEL as WORKER_OPENROUTER_MODEL } from '@/utils/workerApi';
 
 // --- CONFIGURATION ---
 const OPENROUTER_API_KEY = String(
@@ -41,6 +42,7 @@ const OPENROUTER_API_KEY = String(
 const OPENROUTER_MODEL = String(
   process.env.EXPO_PUBLIC_OPENROUTER_MODEL ||
   (Constants.expoConfig?.extra as { openRouterModel?: string } | undefined)?.openRouterModel ||
+  WORKER_OPENROUTER_MODEL ||
   'openrouter/free'
 ).trim();
 const CHATS_STORAGE_KEY = '@AhmetGPT:chats';
@@ -171,7 +173,7 @@ export default function AhmetGptScreen() {
   };
 
   useEffect(() => {
-    if (!OPENROUTER_API_KEY) {
+    if (!AI_CHAT_API_URL && !OPENROUTER_API_KEY) {
       Alert.alert('API Anahtarı Eksik', 'OpenRouter anahtarı tanımlı değil. EXPO_PUBLIC_OPENROUTER_API_KEY ayarla.');
     }
   }, []);
@@ -236,7 +238,7 @@ export default function AhmetGptScreen() {
 
   const handleSendMessage = async () => {
     if (!inputText.trim() || !currentChatId) return;
-    if (!OPENROUTER_API_KEY) {
+    if (!AI_CHAT_API_URL && !OPENROUTER_API_KEY) {
       Alert.alert('API Anahtarı Eksik', 'OpenRouter anahtarı tanımlı değil. .env dosyasına EXPO_PUBLIC_OPENROUTER_API_KEY ekle.');
       return;
     }
@@ -266,21 +268,31 @@ export default function AhmetGptScreen() {
     setIsLoading(true);
 
     try {
-      const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://recto.app',
-          'X-Title': "Ahmet's App",
-        },
-        body: JSON.stringify({
-          model: OPENROUTER_MODEL,
-          messages: buildOpenRouterMessages(currentApiHistory),
-          temperature: 0.7,
-          max_tokens: 2048,
-        }),
-      });
+      const requestBody = {
+        model: OPENROUTER_MODEL,
+        messages: buildOpenRouterMessages(currentApiHistory),
+        temperature: 0.7,
+        max_tokens: 2048,
+      };
+
+      const response = AI_CHAT_API_URL
+        ? await fetchWithWorkerAuth(AI_CHAT_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+        })
+        : await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': 'https://recto.app',
+            'X-Title': "Ahmet's App",
+          },
+          body: JSON.stringify(requestBody),
+        });
 
       const payload = await response.json();
       if (!response.ok) {
@@ -288,7 +300,10 @@ export default function AhmetGptScreen() {
           (payload as { error?: { message?: string } })?.error?.message || `İstek başarısız (${response.status})`;
         throw new Error(`[${response.status}] ${apiErrorMessage}`);
       }
-      const geminiResponseText = extractResponseText(payload);
+      const workerContent = typeof (payload as { content?: unknown })?.content === 'string'
+        ? String((payload as { content?: unknown }).content).trim()
+        : '';
+      const geminiResponseText = workerContent || extractResponseText(payload);
       if (!geminiResponseText) {
         throw new Error('Model yanıtı boş döndü.');
       }

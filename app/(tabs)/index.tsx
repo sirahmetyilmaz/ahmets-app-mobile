@@ -12,12 +12,14 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
+import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import { getEventOccurrenceSpansInWindow, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId, type CalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
 import { getStorageItem, setStorageJson } from '@/utils/storage';
+import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, WEATHER_API_URL as WORKER_WEATHER_API_URL } from '@/utils/workerApi';
 // AsyncStorage Anahtarları
 const GOAL_KEY = '@HomeScreen:goal';
 const WEEKLY_CHECKLIST_KEY = '@HomeScreen:weeklyChecklist';
@@ -25,6 +27,8 @@ const CHECKLIST_EXPANDED_KEY = '@HomeScreen:checklistExpanded';
 const COUNTDOWNS_ARRAY_KEY = '@HomeScreen:countdownsArray';
 const CUSTOM_EVENTS_KEY = '@TakvimScreen:customEvents';
 const FIXED_ANNUAL_EVENTS_KEY = '@TakvimScreen:fixedAnnualEvents';
+const SPECIAL_EVENTS_KEY = '@TakvimScreen:specialEvents';
+const BUILT_IN_SPECIAL_OVERRIDES_KEY = '@TakvimScreen:builtInSpecialOverrides';
 
 interface CountdownItem {
   id: string;
@@ -85,6 +89,65 @@ interface TodaySpecialEvent {
   title: string;
 }
 
+type ManagedSpecialEvent = {
+  sourceId: string;
+  title: string;
+  date: string;
+  endDate?: string;
+  source: 'Özel Gün' | 'Hafta';
+  updatedAt: number;
+};
+
+const getAnnualSpecialDateForYear = (date: string, year: number) => {
+  const [, month, day] = date.split('-');
+  return `${year}-${month || '01'}-${day || '01'}`;
+};
+
+const getAnnualBuiltInSpecialSourceId = (id: string, date: string) => {
+  const yearToken = `-${date.slice(0, 4)}`;
+  const yearIndex = id.indexOf(yearToken);
+  return yearIndex >= 0 ? id.slice(0, yearIndex) : id;
+};
+
+const buildDefaultManagedSpecialEvents = (): ManagedSpecialEvent[] => {
+  const seedYear = new Date().getFullYear();
+  return collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYears([seedYear])).map((event) => ({
+    sourceId: getAnnualBuiltInSpecialSourceId(event.id, event.date),
+    title: event.title,
+    date: getAnnualSpecialDateForYear(event.date, 0),
+    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, 0) : undefined,
+    source: event.source,
+    updatedAt: Date.now(),
+  }));
+};
+
+const loadManagedSpecialEventsFromStorage = async () => {
+  try {
+    const stored = await getStorageItem(SPECIAL_EVENTS_KEY);
+    if (stored !== null) {
+      const parsed = JSON.parse(stored);
+      return Array.isArray(parsed) ? parsed as ManagedSpecialEvent[] : [];
+    }
+    const legacy = await getStorageItem(BUILT_IN_SPECIAL_OVERRIDES_KEY);
+    if (legacy) {
+      const parsedLegacy = JSON.parse(legacy);
+      return Array.isArray(parsedLegacy) ? parsedLegacy as ManagedSpecialEvent[] : buildDefaultManagedSpecialEvents();
+    }
+  } catch {
+    // Fall back to the seeded list if the managed list is malformed.
+  }
+  return buildDefaultManagedSpecialEvents();
+};
+
+const expandManagedSpecialEventsForYears = (events: ManagedSpecialEvent[], years: number[]) =>
+  events.flatMap((event) => years.map((year) => ({
+    id: `special-${event.sourceId}-${year}`,
+    date: getAnnualSpecialDateForYear(event.date, year),
+    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, year) : undefined,
+    title: event.title,
+    source: event.source,
+  })));
+
 // HAVA DURUMU API
 const WEATHER_API_KEY = String(process.env.EXPO_PUBLIC_WEATHER_API_KEY || '').trim();
 const WEATHER_API_URL = (lat: number, lon: number, lang: 'tr' | 'en') => `https://api.openweathermap.org/data/3.0/onecall?lat=${lat}&lon=${lon}&appid=${WEATHER_API_KEY}&units=metric&lang=${lang}&exclude=minutely,daily,alerts`;
@@ -124,6 +187,29 @@ interface WeatherData {
   } | null;
   hourly: HourlyForecastItem[];
 }
+
+const weatherCodeToDescription = (code: number) => {
+  if ([0].includes(code)) return 'Açık';
+  if ([1, 2, 3].includes(code)) return 'Parçalı bulutlu';
+  if ([45, 48].includes(code)) return 'Sisli';
+  if ([51, 53, 55, 56, 57].includes(code)) return 'Çisenti';
+  if ([61, 63, 65, 66, 67].includes(code)) return 'Yağmurlu';
+  if ([71, 73, 75, 77].includes(code)) return 'Karlı';
+  if ([80, 81, 82].includes(code)) return 'Sağanak';
+  if ([95, 96, 99].includes(code)) return 'Fırtına';
+  return 'Bulutlu';
+};
+
+const weatherCodeToIcon = (code: number) => {
+  if ([0].includes(code)) return '01d';
+  if ([1, 2].includes(code)) return '02d';
+  if ([3].includes(code)) return '03d';
+  if ([45, 48].includes(code)) return '50d';
+  if ([61, 63, 65, 80, 81, 82].includes(code)) return '10d';
+  if ([71, 73, 75, 77].includes(code)) return '13d';
+  if ([95, 96, 99].includes(code)) return '11d';
+  return '04d';
+};
 
 
 const BIRTHDAY_KEY = '@Settings:birthday';
@@ -480,6 +566,7 @@ const getUpcomingFilterLabel = (filter: UpcomingEventFilter, language: 'tr' | 'e
 
 export default function HomeScreen() {
   const { tx, language } = useLanguage();
+  const { user, isGuest, loading: authLoading } = useAuth();
   const isFocused = useIsFocused();
   const todayDateKey = useMemo(() => {
     const today = new Date();
@@ -854,6 +941,11 @@ export default function HomeScreen() {
 
   useEffect(() => {
     const fetchWeather = async () => {
+      if (authLoading) return;
+      if (WORKER_WEATHER_API_URL && (!user || isGuest)) {
+        setLocationError('Hava durumu iÃ§in oturum aÃ§Ä±k olmalÄ±.');
+        return;
+      }
       let { status } = await Location.requestForegroundPermissionsAsync();
       if (status !== 'granted') {
         setLocationError('Konum izni reddedildi. Hava durumu alınamıyor.');
@@ -868,18 +960,84 @@ export default function HomeScreen() {
         const { latitude, longitude } = location.coords;
 
         let cityName = "Bilinmeyen Şehir";
+        let districtName = "";
+        let neighborhoodName = "";
         try {
             const reverseGeocode = await Location.reverseGeocodeAsync({ latitude, longitude });
             if (reverseGeocode.length > 0) {
-                cityName = reverseGeocode[0].city || reverseGeocode[0].subregion || reverseGeocode[0].district || reverseGeocode[0].region || "Bilinmeyen Şehir";
+                const address = reverseGeocode[0] as any;
+                cityName = address.city || address.subregion || address.district || address.region || "Bilinmeyen Şehir";
+                districtName = address.district || address.subregion || '';
+                neighborhoodName = address.name || address.street || '';
             }
         } catch (e) {
             console.warn("Reverse geocoding failed:", e);
         }
 
-        const response = await fetch(WEATHER_API_URL(latitude, longitude, language));
-        if (!response.ok) { throw new Error('Hava durumu verisi alınamadı. API anahtarınızı veya One Call API 3.0 aboneliğinizi kontrol edin.'); }
-        const data = await response.json();
+        if (!WORKER_WEATHER_API_URL && !WEATHER_API_KEY) {
+          throw new Error('Hava durumu için Worker URL veya OpenWeather anahtarı gerekli.');
+        }
+
+        let data: any;
+        if (WORKER_WEATHER_API_URL) {
+          const params = new URLSearchParams({
+            lat: String(latitude),
+            lon: String(longitude),
+            city: cityName,
+          });
+          if (districtName) params.set('district', districtName);
+          if (neighborhoodName) params.set('neighborhood', neighborhoodName);
+          const response = await fetchWithWorkerAuth(`${WORKER_WEATHER_API_URL}?${params.toString()}`);
+          const payload = await response.json().catch(() => null);
+          if (!response.ok || !payload?.weatherPayload || !payload?.openMeteoPayload) {
+            throw new Error(String(payload?.message || 'Hava durumu verisi alınamadı.'));
+          }
+          const weatherPayload = payload.weatherPayload;
+          const openMeteoPayload = payload.openMeteoPayload;
+          const times: string[] = Array.isArray(openMeteoPayload?.hourly?.time) ? openMeteoPayload.hourly.time : [];
+          const temperatures: number[] = Array.isArray(openMeteoPayload?.hourly?.temperature_2m) ? openMeteoPayload.hourly.temperature_2m : [];
+          const feelsArray: number[] = Array.isArray(openMeteoPayload?.hourly?.apparent_temperature) ? openMeteoPayload.hourly.apparent_temperature : [];
+          const humidityArray: number[] = Array.isArray(openMeteoPayload?.hourly?.relative_humidity_2m) ? openMeteoPayload.hourly.relative_humidity_2m : [];
+          const rainArray: number[] = Array.isArray(openMeteoPayload?.hourly?.precipitation_probability) ? openMeteoPayload.hourly.precipitation_probability : [];
+          const windArray: number[] = Array.isArray(openMeteoPayload?.hourly?.wind_speed_10m) ? openMeteoPayload.hourly.wind_speed_10m : [];
+          const codeArray: number[] = Array.isArray(openMeteoPayload?.hourly?.weather_code) ? openMeteoPayload.hourly.weather_code : [];
+          const currentHourStart = new Date();
+          currentHourStart.setMinutes(0, 0, 0);
+          const windowStart = currentHourStart.getTime();
+          const windowEnd = windowStart + 24 * 60 * 60 * 1000;
+          data = {
+            current: {
+              temp: Number(weatherPayload?.main?.temp || 0),
+              feels_like: Number(weatherPayload?.main?.feels_like || 0),
+              wind_speed: Number(weatherPayload?.wind?.speed || 0),
+              humidity: Number(weatherPayload?.main?.humidity || 0),
+              weather: weatherPayload?.weather || [],
+            },
+            hourly: times
+              .map((time, index) => ({ time, index }))
+              .filter((row) => {
+                const ts = new Date(row.time).getTime();
+                return ts >= windowStart && ts < windowEnd;
+              })
+              .map(({ time, index }) => {
+                const temp = Number(temperatures[index] || 0);
+                const code = Number(codeArray[index] || 0);
+                return {
+                  dt: Math.floor(new Date(time).getTime() / 1000),
+                  temp,
+                  feels_like: Number(feelsArray[index] || temp),
+                  wind_speed: Number(windArray[index] || 0) / 3.6,
+                  humidity: Number(humidityArray[index] || 0),
+                  pop: Number(rainArray[index] || 0) / 100,
+                  weather: [{ description: weatherCodeToDescription(code), icon: weatherCodeToIcon(code) }],
+                };
+              }),
+          };
+        } else {
+          const response = await fetch(WEATHER_API_URL(latitude, longitude, language));
+          if (!response.ok) { throw new Error('Hava durumu verisi alınamadı. API anahtarınızı veya One Call API 3.0 aboneliğinizi kontrol edin.'); }
+          data = await response.json();
+        }
 
         if (data && data.current && data.hourly) { // One Call API yanıt yapısını kontrol et
           const current = data.current;
@@ -940,7 +1098,7 @@ export default function HomeScreen() {
       }
     };
     fetchWeather();
-  }, [language]);
+  }, [authLoading, isGuest, language, user?.uid]);
 
   const getOutfitSuggestion = useCallback((
     temp: string | undefined,
@@ -1128,18 +1286,25 @@ export default function HomeScreen() {
         specialEvents.push({ id: `birthday-${birthday.id}`, date: todayYYYYMMDD, title: birthday.title });
       }
 
-      resolveBuiltInSpecialDaysForYears([today.getFullYear()])
-        .filter((event) => event.date === todayYYYYMMDD)
+      const managedSpecialEvents = await loadManagedSpecialEventsFromStorage();
+      expandManagedSpecialEventsForYears(managedSpecialEvents, [today.getFullYear()])
+        .filter((event) => event.date <= todayYYYYMMDD && (event.endDate || event.date) >= todayYYYYMMDD)
         .forEach((event) => {
           specialEvents.push({ id: `builtin-${event.id}`, date: event.date, title: event.title });
         });
 
-      if (GOOGLE_CALENDAR_API_KEY_INDEX) {
+      if (GOOGLE_CALENDAR_API_URL || GOOGLE_CALENDAR_API_KEY_INDEX) {
+        if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
+          setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
+          return;
+        }
         const todayStart = new Date(today.setHours(0, 0, 0, 0)).toISOString();
         const todayEnd = new Date(today.setHours(23, 59, 59, 999)).toISOString();
-        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${todayStart}&timeMax=${todayEnd}&singleEvents=true&orderBy=startTime&maxResults=10`;
+        const url = GOOGLE_CALENDAR_API_URL
+          ? `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(todayStart)}&timeMax=${encodeURIComponent(todayEnd)}`
+          : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${todayStart}&timeMax=${todayEnd}&singleEvents=true&orderBy=startTime&maxResults=10`;
         try {
-          const response = await fetch(url);
+          const response = await fetchWithWorkerAuth(url);
           if (response.ok) {
             const data = await response.json();
             if (data.items) {
@@ -1158,7 +1323,7 @@ export default function HomeScreen() {
       } else { console.warn("Anasayfa: Google Calendar API Anahtarı girilmemiş."); }
     } catch (e) { console.error("Anasayfa için özel etkinlikler yüklenirken hata:", e); }
     setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
-  }, [birthday, language, tx]);
+  }, [authLoading, birthday, isGuest, language, tx, user?.uid]);
 
   const loadUpcomingMonthlyEvents = useCallback(async () => {
     const today = startOfDay(new Date());
@@ -1238,8 +1403,9 @@ export default function HomeScreen() {
         });
       }
 
-      collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYears([year, year + 1]))
-        .filter((event) => event.date > todayStr && event.date <= rangeEndStr)
+      const managedSpecialEvents = await loadManagedSpecialEventsFromStorage();
+      expandManagedSpecialEventsForYears(managedSpecialEvents, [year, year + 1])
+        .filter((event) => event.date <= rangeEndStr && (event.endDate || event.date) > todayStr)
         .forEach((event) => {
           nextEvents.push({
             id: `builtin-${event.id}`,
@@ -1250,12 +1416,25 @@ export default function HomeScreen() {
           });
         });
 
-      if (GOOGLE_CALENDAR_API_KEY_INDEX) {
+      if (GOOGLE_CALENDAR_API_URL || GOOGLE_CALENDAR_API_KEY_INDEX) {
+        if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
+          const uniqueSorted = Array.from(
+            new Map(
+              nextEvents
+                .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title))
+                .map((event) => [event.id, event])
+            ).values()
+          );
+          setUpcomingMonthlyEvents(uniqueSorted);
+          return;
+        }
         const rangeStart = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0);
         const rangeEnd = new Date(rangeEndDate.getFullYear(), rangeEndDate.getMonth(), rangeEndDate.getDate(), 23, 59, 59, 999);
-        const monthUrl = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${rangeStart.toISOString()}&timeMax=${rangeEnd.toISOString()}&singleEvents=true&orderBy=startTime&maxResults=120`;
+        const monthUrl = GOOGLE_CALENDAR_API_URL
+          ? `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(rangeStart.toISOString())}&timeMax=${encodeURIComponent(rangeEnd.toISOString())}`
+          : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${rangeStart.toISOString()}&timeMax=${rangeEnd.toISOString()}&singleEvents=true&orderBy=startTime&maxResults=120`;
         try {
-          const response = await fetch(monthUrl);
+          const response = await fetchWithWorkerAuth(monthUrl);
           if (response.ok) {
             const data = await response.json();
             if (Array.isArray(data.items)) {
@@ -1295,15 +1474,16 @@ export default function HomeScreen() {
       ).values()
     );
     setUpcomingMonthlyEvents(uniqueSorted);
-  }, [birthday]);
+  }, [authLoading, birthday, isGuest, user?.uid]);
 
   useFocusEffect(
     useCallback(() => {
+      if (authLoading) return;
       loadTodaysEvents();
       loadUpcomingMonthlyEvents();
       // Hedefleri de yeniden yükleyebiliriz, eğer başka bir yerden değiştirildiyse
       // loadGoals(); // Zaten isFocused bağımlılığı ile yukarıda var
-    }, [loadTodaysEvents, loadUpcomingMonthlyEvents])
+    }, [authLoading, loadTodaysEvents, loadUpcomingMonthlyEvents])
   );
 
   const handleTogglePinGoal = async (idToPin: string) => {

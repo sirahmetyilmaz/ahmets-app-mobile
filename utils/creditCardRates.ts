@@ -1,3 +1,5 @@
+import { CARD_RATES_API_URL, fetchWithWorkerAuth } from '@/utils/workerApi';
+
 export type CreditCardRates = {
   monthlyContractRate: number;
   monthlyDelayRate: number;
@@ -10,7 +12,6 @@ const DEFAULT_RATES: CreditCardRates = {
   monthlyCashAdvanceRate: 4.25,
 };
 
-const RATES_API_URL = String(process.env.EXPO_PUBLIC_CARD_RATES_API_URL || '').trim();
 const TCMB_RATES_URL = 'https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Istatistikler/Bankacilik+Verileri/Kredi_Karti_Islemlerinde_Uygulanacak_Azami_Faiz_Oranlari';
 
 export const getDefaultCreditCardRates = () => DEFAULT_RATES;
@@ -58,21 +59,24 @@ const isValidRates = (rates: CreditCardRates) =>
   Number.isFinite(rates.monthlyCashAdvanceRate);
 
 export const fetchCreditCardRates = async (): Promise<CreditCardRates> => {
-  if (RATES_API_URL) {
-    const response = await fetch(RATES_API_URL);
-    if (!response.ok) {
-      throw new Error(`Rate request failed: ${response.status}`);
+  if (CARD_RATES_API_URL) {
+    try {
+      const response = await fetchWithWorkerAuth(CARD_RATES_API_URL);
+      if (!response.ok) {
+        throw new Error(`Rate request failed: ${response.status}`);
+      }
+      const data = await response.json();
+      const apiRates: CreditCardRates = {
+        monthlyContractRate: Number(data?.monthlyContractRate),
+        monthlyDelayRate: Number(data?.monthlyDelayRate),
+        monthlyCashAdvanceRate: Number(data?.monthlyCashAdvanceRate),
+      };
+      if (isValidRates(apiRates)) {
+        return apiRates;
+      }
+    } catch (error) {
+      console.warn('Worker oranlarÄ± alÄ±namadÄ±, TCMB fallback deneniyor.', error);
     }
-    const data = await response.json();
-    const apiRates: CreditCardRates = {
-      monthlyContractRate: Number(data?.monthlyContractRate),
-      monthlyDelayRate: Number(data?.monthlyDelayRate),
-      monthlyCashAdvanceRate: Number(data?.monthlyCashAdvanceRate),
-    };
-    if (isValidRates(apiRates)) {
-      return apiRates;
-    }
-    throw new Error('Invalid rates payload');
   }
   try {
     const tcmbRates = await fetchRatesFromTcmb();

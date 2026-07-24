@@ -1,4 +1,4 @@
-import { Ionicons } from '@expo/vector-icons';
+﻿import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import React, { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import {
@@ -31,7 +31,7 @@ const BOOKS_STORAGE_KEY = '@Kitaplik:books';
 const BOOKS_PAGE_SIZE = 16;
 const STORAGE_WRITE_DELAY_MS = 120;
 
-type BookStatus = 'Okuyacağım' | 'Okuyorum' | 'Okudum';
+type BookStatus = 'OkuyacaÄŸÄ±m' | 'Okuyorum' | 'Okudum';
 type StatusFilter = 'Tümü' | BookStatus;
 type SortMode = 'newest' | 'oldest' | 'title' | 'author' | 'favoriteFirst' | 'rereadFirst';
 type DatePickerMode = 'manualStart' | 'manualEnd' | 'bookStart' | 'bookEnd' | null;
@@ -76,28 +76,28 @@ type BookChipOption = {
   label: string;
 };
 
-const BOOK_STATUSES: BookStatus[] = ['Okuyacağım', 'Okuyorum', 'Okudum'];
+const BOOK_STATUSES: BookStatus[] = ['OkuyacaÄŸÄ±m', 'Okuyorum', 'Okudum'];
 const STATUS_FILTERS: StatusFilter[] = ['Tümü', ...BOOK_STATUSES];
 const PRESET_BOOK_CATEGORIES = [
-  'Tarih & Arşiv',
+  'Tarih & ArÅŸiv',
   'Siyaset & Sosyoloji',
-  'Felsefe & Düşünce',
+  'Felsefe & DÃ¼ÅŸÃ¼nce',
   'Klasikler',
   'Bilim Kurgu & Fantastik',
   'Roman & Edebiyat',
-  'Türk Edebiyatı',
-  'Biyografi & Anı',
-  'Bilim & Popüler Bilim',
-  'Psikoloji & Gelişim',
-  'Sanat & Kültür',
-  'Çocuk & Gençlik',
+  'TÃ¼rk EdebiyatÄ±',
+  'Biyografi & AnÄ±',
+  'Bilim & PopÃ¼ler Bilim',
+  'Psikoloji & GeliÅŸim',
+  'Sanat & KÃ¼ltÃ¼r',
+  'Ã‡ocuk & GenÃ§lik',
   'Seyahatname',
   'Polisiye',
 ] as const;
 
 const normalizeStatus = (status?: string): BookStatus => {
   if (status === 'Okuyorum' || status === 'Okudum') return status;
-  return 'Okuyacağım';
+  return 'OkuyacaÄŸÄ±m';
 };
 
 const formatDateTime = (timestamp?: number) => {
@@ -133,7 +133,7 @@ const getNextStatus = (status: BookStatus): BookStatus => {
 };
 
 const getBookStatusLabel = (status: BookStatus, tx: (tr: string, en: string) => string) =>
-  tx(status, status === 'Okuyacağım' ? 'To Read' : status === 'Okuyorum' ? 'Reading' : 'Read');
+  tx(status, status === 'OkuyacaÄŸÄ±m' ? 'To Read' : status === 'Okuyorum' ? 'Reading' : 'Read');
 
 const normalizeCoverUrl = (coverUrl?: string) => {
   if (typeof coverUrl !== 'string') return undefined;
@@ -150,6 +150,16 @@ const getFirstString = (value?: string[]) => {
   if (!Array.isArray(value)) return undefined;
   const first = value.find((item) => typeof item === 'string' && item.trim().length > 0);
   return first?.trim();
+};
+
+const dedupeCoverSuggestions = (rows: CoverSuggestion[]) => {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = `${row.url}|${row.title.toLocaleLowerCase('tr-TR')}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 };
 
 type ParsedBulkBookLine = {
@@ -188,7 +198,7 @@ const normalizeCategoryKey = (value: string) =>
   value
     .toLocaleLowerCase('tr-TR')
     .replace(/&/g, ' ve ')
-    .replace(/[^a-z0-9çğıöşü\s]/gi, ' ')
+    .replace(/[^a-z0-9Ã§ÄŸÄ±Ã¶ÅŸÃ¼\s]/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -197,18 +207,18 @@ const PRESET_CATEGORY_INDEX = new Map<string, string>(
 );
 
 const CATEGORY_ALIAS_INDEX = new Map<string, string>([
-  ['history archives', 'Tarih & Arşiv'],
+  ['history archives', 'Tarih & ArÅŸiv'],
   ['politics sociology', 'Siyaset & Sosyoloji'],
-  ['philosophy thought', 'Felsefe & Düşünce'],
+  ['philosophy thought', 'Felsefe & DÃ¼ÅŸÃ¼nce'],
   ['classics', 'Klasikler'],
   ['science fiction fantasy', 'Bilim Kurgu & Fantastik'],
   ['novels literature', 'Roman & Edebiyat'],
-  ['turkish literature', 'Türk Edebiyatı'],
-  ['biography memoir', 'Biyografi & Anı'],
-  ['science popular science', 'Bilim & Popüler Bilim'],
-  ['psychology self development', 'Psikoloji & Gelişim'],
-  ['art culture', 'Sanat & Kültür'],
-  ['children youth', 'Çocuk & Gençlik'],
+  ['turkish literature', 'TÃ¼rk EdebiyatÄ±'],
+  ['biography memoir', 'Biyografi & AnÄ±'],
+  ['science popular science', 'Bilim & PopÃ¼ler Bilim'],
+  ['psychology self development', 'Psikoloji & GeliÅŸim'],
+  ['art culture', 'Sanat & KÃ¼ltÃ¼r'],
+  ['children youth', 'Ã‡ocuk & GenÃ§lik'],
   ['travelogue', 'Seyahatname'],
   ['travel', 'Seyahatname'],
   ['crime', 'Polisiye'],
@@ -321,9 +331,9 @@ const normalizeBook = (book: Partial<BookItem>): BookItem | null => {
     publisher: publisher || undefined,
     status: normalizeStatus(book.status),
     coverUrl: normalizeCoverUrl(book.coverUrl),
-    personalRating: normalizeStatus(book.status) === 'Okuyacağım' ? undefined : normalizePersonalRating(book.personalRating),
+    personalRating: normalizeStatus(book.status) === 'OkuyacaÄŸÄ±m' ? undefined : normalizePersonalRating(book.personalRating),
     isFavorite: Boolean(book.isFavorite),
-    wouldRevisit: normalizeStatus(book.status) === 'Okuyacağım' ? false : Boolean(book.wouldRevisit),
+    wouldRevisit: normalizeStatus(book.status) === 'OkuyacaÄŸÄ±m' ? false : Boolean(book.wouldRevisit),
     createdAt,
     startedAt: inferredDates.startedAt,
     finishedAt: inferredDates.finishedAt,
@@ -383,12 +393,12 @@ const BookCard = React.memo(function BookCard({
           <View style={styles.preferenceBadgeRow}>
             {book.personalRating ? <Text style={styles.preferenceBadge}>{book.personalRating}/10</Text> : null}
             {book.isFavorite ? <Text style={styles.preferenceBadge}>{tx('Favori', 'Favorite')}</Text> : null}
-            {book.status !== 'Okuyacağım' && book.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar Okurum', 'Read Again')}</Text> : null}
+            {book.status !== 'OkuyacaÄŸÄ±m' && book.wouldRevisit ? <Text style={styles.preferenceBadge}>{tx('Tekrar Okurum', 'Read Again')}</Text> : null}
           </View>
         ) : null}
         <View style={styles.inlinePreferenceRow}>
-          {book.status === 'Okuyacağım' ? (
-            <Text style={styles.inlinePreferenceHint}>{tx('Puan için durum: Okuyorum / Okudum', 'Rating only for Reading / Read')}</Text>
+          {book.status === 'OkuyacaÄŸÄ±m' ? (
+            <Text style={styles.inlinePreferenceHint}>{tx('Puan iÃ§in durum: Okuyorum / Okudum', 'Rating only for Reading / Read')}</Text>
           ) : (
             <AppInput
               style={styles.inlineRatingInput}
@@ -404,17 +414,17 @@ const BookCard = React.memo(function BookCard({
           <TouchableOpacity style={[styles.chipButton, book.isFavorite ? styles.chipButtonActive : null]} onPress={() => onToggleFavorite(book.id)}>
             <Text style={[styles.chipButtonText, book.isFavorite ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
           </TouchableOpacity>
-          {book.status !== 'Okuyacağım' ? (
+          {book.status !== 'OkuyacaÄŸÄ±m' ? (
             <TouchableOpacity style={[styles.chipButton, book.wouldRevisit ? styles.chipButtonActive : null]} onPress={() => onToggleRevisit(book.id)}>
               <Text style={[styles.chipButtonText, book.wouldRevisit ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
             </TouchableOpacity>
           ) : null}
         </View>
-        {book.publisher ? <Text style={styles.bookMeta}>{tx('Yayınevi', 'Publisher')}: {book.publisher}</Text> : null}
+        {book.publisher ? <Text style={styles.bookMeta}>{tx('YayÄ±nevi', 'Publisher')}: {book.publisher}</Text> : null}
         <Text style={styles.categoryBadge}>{splitCategoryTokens(book.category).map((token) => translateText(token)).join(' / ') || translateText(book.category)}</Text>
         <Text style={styles.bookDate}>{tx('Eklenme', 'Added')}: {new Date(book.createdAt).toLocaleString(language === 'en' ? 'en-US' : 'tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
-        <Text style={styles.bookDate}>{tx('Başlama', 'Start')}: {formatDateTime(book.startedAt)}</Text>
-        <Text style={styles.bookDate}>{tx('Bitiş', 'Finish')}: {formatDateTime(book.finishedAt)}</Text>
+        <Text style={styles.bookDate}>{tx('BaÅŸlama', 'Start')}: {formatDateTime(book.startedAt)}</Text>
+        <Text style={styles.bookDate}>{tx('BitiÅŸ', 'Finish')}: {formatDateTime(book.finishedAt)}</Text>
       </View>
       <View style={styles.bookActions}>
         <AppButton size="sm" style={styles.statusButton} title={getBookStatusLabel(book.status, tx)} onPress={() => onCycleStatus(book.id)} />
@@ -422,21 +432,21 @@ const BookCard = React.memo(function BookCard({
           size="sm"
           variant="secondary"
           style={styles.miniActionButton}
-          title={tx('Başlama', 'Start')}
+          title={tx('BaÅŸlama', 'Start')}
           onPress={() => onOpenDatePicker('bookStart', book.id)}
         />
         <AppButton
           size="sm"
           variant="secondary"
           style={styles.miniActionButton}
-          title={tx('Bitiş', 'Finish')}
+          title={tx('BitiÅŸ', 'Finish')}
           onPress={() => onOpenDatePicker('bookEnd', book.id)}
         />
         <AppButton
           size="sm"
           variant="secondary"
           style={styles.miniActionButton}
-          title={tx('Düzenle', 'Edit')}
+          title={tx('DÃ¼zenle', 'Edit')}
           onPress={() => onOpenEditModal(book)}
         />
         <TouchableOpacity style={styles.deleteButton} onPress={() => onDeleteBook(book.id)}>
@@ -503,7 +513,7 @@ export default function KitaplikScreen() {
   const [personalRatingInput, setPersonalRatingInput] = useState('');
   const [isFavoriteInput, setIsFavoriteInput] = useState(false);
   const [wouldRevisitInput, setWouldRevisitInput] = useState(false);
-  const [selectedStatus, setSelectedStatus] = useState<BookStatus>('Okuyacağım');
+  const [selectedStatus, setSelectedStatus] = useState<BookStatus>('OkuyacaÄŸÄ±m');
   const [localSearchQuery, setLocalSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('Tümü');
   const [categoryFilter, setCategoryFilter] = useState('Tümü');
@@ -519,7 +529,7 @@ export default function KitaplikScreen() {
   const [editCategoryInput, setEditCategoryInput] = useState('');
   const [editPublisherInput, setEditPublisherInput] = useState('');
   const [editCoverUrlInput, setEditCoverUrlInput] = useState('');
-  const [editStatus, setEditStatus] = useState<BookStatus>('Okuyacağım');
+  const [editStatus, setEditStatus] = useState<BookStatus>('OkuyacaÄŸÄ±m');
   const [editPersonalRatingInput, setEditPersonalRatingInput] = useState('');
   const [editIsFavorite, setEditIsFavorite] = useState(false);
   const [editWouldRevisit, setEditWouldRevisit] = useState(false);
@@ -548,7 +558,7 @@ export default function KitaplikScreen() {
           setBooks(normalized);
         } catch {
           if (isMounted) {
-            Alert.alert(tx('Hata', 'Error'), tx('Kitaplık verileri yüklenemedi.', 'Library data could not be loaded.'));
+            Alert.alert(tx('Hata', 'Error'), tx('KitaplÄ±k verileri yÃ¼klenemedi.', 'Library data could not be loaded.'));
           }
         } finally {
           if (isMounted) setIsLoading(false);
@@ -657,7 +667,7 @@ export default function KitaplikScreen() {
         await applyDateToBook(datePickerBookId, 'finishedAt', pickedValue);
       }
     } catch {
-      Alert.alert('Hata', 'Tarih güncellenemedi.');
+      Alert.alert('Hata', 'Tarih gÃ¼ncellenemedi.');
     } finally {
       closeDatePicker();
     }
@@ -703,15 +713,15 @@ export default function KitaplikScreen() {
     const normalizedPublisher = publisher?.trim();
     const normalizedCoverUrl = normalizeCoverUrl(coverUrl);
     if (!trimmedTitle) {
-      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Kitap adı boş olamaz.', 'Book title cannot be empty.'));
+      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Kitap adÄ± boÅŸ olamaz.', 'Book title cannot be empty.'));
       return;
     }
     if (isDuplicateBook(trimmedTitle, trimmedAuthor)) {
-      Alert.alert(tx('Tekrar', 'Duplicate'), tx('Bu kitap zaten kitaplıkta var.', 'This book already exists in library.'));
+      Alert.alert(tx('Tekrar', 'Duplicate'), tx('Bu kitap zaten kitaplÄ±kta var.', 'This book already exists in library.'));
       return;
     }
     if (coverUrl?.trim() && !normalizedCoverUrl) {
-      Alert.alert(tx('Hatalı Kapak Linki', 'Invalid Cover Link'), tx('Kapak görseli için geçerli bir http/https linki gir.', 'Enter a valid http/https link for cover image.'));
+      Alert.alert(tx('HatalÄ± Kapak Linki', 'Invalid Cover Link'), tx('Kapak gÃ¶rseli iÃ§in geÃ§erli bir http/https linki gir.', 'Enter a valid http/https link for cover image.'));
       return;
     }
     const inferredDates = inferDatesByStatus(status, startedAt, finishedAt);
@@ -773,7 +783,7 @@ export default function KitaplikScreen() {
     setCoverUrlInput('');
     setManualStartedAt(undefined);
     setManualFinishedAt(undefined);
-    setSelectedStatus('Okuyacağım');
+    setSelectedStatus('OkuyacaÄŸÄ±m');
     setPersonalRatingInput('');
     setIsFavoriteInput(false);
     setWouldRevisitInput(false);
@@ -785,52 +795,76 @@ export default function KitaplikScreen() {
     const trimmedTitle = titleInput.trim();
     const trimmedAuthor = authorInput.trim();
     if (!trimmedTitle) {
-      Alert.alert('Eksik Bilgi', 'Kapak önerisi için önce kitap adını gir.');
+      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Kitap bulmak icin once kitap adini gir.', 'Enter the book title first.'));
       return;
     }
 
     setIsFindingCovers(true);
     try {
-      const params = new URLSearchParams({
-        title: trimmedTitle,
-        limit: '16',
-      });
-      if (trimmedAuthor) {
-        params.append('author', trimmedAuthor);
-      }
-      if (coverLanguageFilter !== 'all') {
-        params.append('language', coverLanguageFilter);
-      }
-      const response = await fetch(`https://openlibrary.org/search.json?${params.toString()}`);
-      if (!response.ok) {
-        throw new Error('Kapak önerileri alınamadı');
-      }
-      const data = await response.json();
-      const docs: OpenLibraryDoc[] = Array.isArray(data?.docs) ? (data.docs as OpenLibraryDoc[]) : [];
-      const seen = new Set<string>();
-      const suggestions = docs
-        .map((doc: OpenLibraryDoc, index: number): CoverSuggestion | null => {
-          const coverId = typeof doc?.cover_i === 'number' ? String(doc.cover_i) : '';
-          if (!coverId || seen.has(coverId)) return null;
-          seen.add(coverId);
-          const authorName = getFirstString(doc.author_name) || '';
-          const publishYear =
-            typeof doc?.first_publish_year === 'number' ? String(doc.first_publish_year) : '';
-          const publisherName = getFirstString(doc.publisher) || '';
-          const subjectName = getFirstString(doc.subject) || '';
-          const subtitle = [authorName, publisherName, publishYear].filter((item) => item.length > 0).join(' • ');
-          return {
-            id: `${coverId}-${index}`,
-            url: `https://covers.openlibrary.org/b/id/${coverId}-M.jpg`,
-            title: typeof doc?.title === 'string' ? doc.title : trimmedTitle,
-            subtitle,
-            author: authorName || undefined,
-            publisher: publisherName || undefined,
-            category: subjectName || undefined,
-          };
-        })
-        .filter((item): item is CoverSuggestion => item !== null)
-        .slice(0, 8);
+      const language = coverLanguageFilter === 'all' ? '' : coverLanguageFilter;
+      const [googleResult, openLibraryResult] = await Promise.allSettled([
+        (async () => {
+          const params = new URLSearchParams({
+            q: trimmedAuthor ? `intitle:${trimmedTitle} inauthor:${trimmedAuthor}` : `intitle:${trimmedTitle}`,
+            maxResults: '12',
+            printType: 'books',
+          });
+          if (language) params.append('langRestrict', language);
+          const response = await fetch(`https://www.googleapis.com/books/v1/volumes?${params.toString()}`);
+          const data = await response.json();
+          const rows = Array.isArray(data?.items) ? data.items : [];
+          return rows
+            .map((item: { id?: string; volumeInfo?: { title?: string; authors?: string[]; categories?: string[]; publishedDate?: string; publisher?: string; imageLinks?: { thumbnail?: string; smallThumbnail?: string } } }): CoverSuggestion | null => {
+              const info = item.volumeInfo;
+              const url = normalizeCoverUrl(info?.imageLinks?.thumbnail || info?.imageLinks?.smallThumbnail);
+              if (!info?.title || !url) return null;
+              const authorName = getFirstString(info.authors);
+              const publisherName = typeof info.publisher === 'string' ? info.publisher : undefined;
+              const publishedYear = typeof info.publishedDate === 'string' ? info.publishedDate.slice(0, 4) : undefined;
+              return {
+                id: String(item.id || url),
+                url,
+                title: String(info.title),
+                subtitle: ['Google Books', authorName, publisherName, publishedYear].filter(Boolean).join(' • '),
+                author: authorName,
+                publisher: publisherName,
+                category: Array.isArray(info.categories) ? info.categories[0] : undefined,
+              };
+            })
+            .filter((item: CoverSuggestion | null): item is CoverSuggestion => item !== null);
+        })(),
+        (async () => {
+          const params = new URLSearchParams({ title: trimmedTitle, limit: '12' });
+          if (trimmedAuthor) params.append('author', trimmedAuthor);
+          if (language) params.append('language', language);
+          const response = await fetch(`https://openlibrary.org/search.json?${params.toString()}`);
+          const data = await response.json();
+          const docs: OpenLibraryDoc[] = Array.isArray(data?.docs) ? (data.docs as OpenLibraryDoc[]) : [];
+          return docs
+            .map((doc: OpenLibraryDoc, index: number): CoverSuggestion | null => {
+              const coverId = typeof doc?.cover_i === 'number' ? String(doc.cover_i) : '';
+              if (!coverId) return null;
+              const authorName = getFirstString(doc.author_name) || '';
+              const publishYear = typeof doc?.first_publish_year === 'number' ? String(doc.first_publish_year) : '';
+              const publisherName = getFirstString(doc.publisher) || '';
+              const subjectName = getFirstString(doc.subject) || '';
+              return {
+                id: `${coverId}-${index}`,
+                url: `https://covers.openlibrary.org/b/id/${coverId}-M.jpg`,
+                title: typeof doc?.title === 'string' ? doc.title : trimmedTitle,
+                subtitle: ['Open Library', authorName, publisherName, publishYear].filter(Boolean).join(' • '),
+                author: authorName || undefined,
+                publisher: publisherName || undefined,
+                category: subjectName || undefined,
+              };
+            })
+            .filter((item): item is CoverSuggestion => item !== null);
+        })(),
+      ]);
+
+      const googleRows = googleResult.status === 'fulfilled' ? googleResult.value : [];
+      const openLibraryRows = openLibraryResult.status === 'fulfilled' ? openLibraryResult.value : [];
+      const suggestions = dedupeCoverSuggestions([...googleRows, ...openLibraryRows]).slice(0, 16);
 
       setCoverSuggestions(suggestions);
       if (suggestions.length === 0) {
@@ -842,7 +876,6 @@ export default function KitaplikScreen() {
       setIsFindingCovers(false);
     }
   };
-
   const handleApplyCoverSuggestion = (suggestion: CoverSuggestion) => {
     setEntryFormMode('detail');
     setSuggestionApplied(true);
@@ -867,7 +900,7 @@ export default function KitaplikScreen() {
       .filter((line) => line.length > 0);
 
     if (lines.length === 0) {
-      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Önce en az bir satır kitap bilgisi gir.', 'Enter at least one line of book info first.'));
+      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Ã–nce en az bir satÄ±r kitap bilgisi gir.', 'Enter at least one line of book info first.'));
       return;
     }
 
@@ -928,7 +961,7 @@ export default function KitaplikScreen() {
     });
 
     if (normalizedToAdd.length === 0) {
-      Alert.alert(tx('Sonuç Yok', 'No Results'), tx('Eklenebilir yeni kitap bulunamadı.', 'No new books available to add.'));
+      Alert.alert(tx('SonuÃ§ Yok', 'No Results'), tx('Eklenebilir yeni kitap bulunamadÄ±.', 'No new books available to add.'));
       return;
     }
 
@@ -952,11 +985,11 @@ export default function KitaplikScreen() {
       setBulkInput('');
       Keyboard.dismiss();
       Alert.alert(
-        tx('Toplu Ekleme Tamamlandı', 'Bulk Import Completed'),
-        tx(`${bulkBooks.length} kitap eklendi.${duplicateCount > 0 ? ` ${duplicateCount} satır tekrar olduğu için atlandı.` : ''}${invalidLineCount > 0 ? ` ${invalidLineCount} satır format/link hatası nedeniyle atlandı.` : ''}`, `${bulkBooks.length} books added.${duplicateCount > 0 ? ` ${duplicateCount} lines skipped as duplicates.` : ''}${invalidLineCount > 0 ? ` ${invalidLineCount} lines skipped due to format/link errors.` : ''}`)
+        tx('Toplu Ekleme TamamlandÄ±', 'Bulk Import Completed'),
+        tx(`${bulkBooks.length} kitap eklendi.${duplicateCount > 0 ? ` ${duplicateCount} satÄ±r tekrar olduÄŸu iÃ§in atlandÄ±.` : ''}${invalidLineCount > 0 ? ` ${invalidLineCount} satÄ±r format/link hatasÄ± nedeniyle atlandÄ±.` : ''}`, `${bulkBooks.length} books added.${duplicateCount > 0 ? ` ${duplicateCount} lines skipped as duplicates.` : ''}${invalidLineCount > 0 ? ` ${invalidLineCount} lines skipped due to format/link errors.` : ''}`)
       );
     } catch {
-      Alert.alert(tx('Hata', 'Error'), tx('Toplu ekleme sırasında bir sorun oluştu.', 'An issue occurred during bulk import.'));
+      Alert.alert(tx('Hata', 'Error'), tx('Toplu ekleme sÄ±rasÄ±nda bir sorun oluÅŸtu.', 'An issue occurred during bulk import.'));
     }
   };
 
@@ -989,17 +1022,17 @@ export default function KitaplikScreen() {
     const normalizedCoverUrl = normalizeCoverUrl(editCoverUrlInput);
 
     if (!trimmedTitle) {
-      Alert.alert('Eksik Bilgi', 'Kitap adı boş olamaz.');
+      Alert.alert('Eksik Bilgi', 'Kitap adÄ± boÅŸ olamaz.');
       return;
     }
 
     if (isDuplicateBookExceptId(editBookId, trimmedTitle, trimmedAuthor)) {
-      Alert.alert('Tekrar', 'Aynı kitap adı ve yazarla başka kayıt zaten var.');
+      Alert.alert('Tekrar', 'AynÄ± kitap adÄ± ve yazarla baÅŸka kayÄ±t zaten var.');
       return;
     }
 
     if (editCoverUrlInput.trim() && !normalizedCoverUrl) {
-      Alert.alert('Hatalı Kapak Linki', 'Kapak görseli için geçerli bir http/https linki gir.');
+      Alert.alert('HatalÄ± Kapak Linki', 'Kapak gÃ¶rseli iÃ§in geÃ§erli bir http/https linki gir.');
       return;
     }
 
@@ -1025,7 +1058,7 @@ export default function KitaplikScreen() {
       await saveBooks(nextBooks);
       closeEditBookModal();
     } catch {
-      Alert.alert('Hata', 'Kitap güncellenemedi.');
+      Alert.alert('Hata', 'Kitap gÃ¼ncellenemedi.');
     }
   };
 
@@ -1037,7 +1070,7 @@ export default function KitaplikScreen() {
   const commitInlineRating = async (bookId: string) => {
     const target = books.find((book) => book.id === bookId);
     if (!target) return;
-    if (target.status === 'Okuyacağım') {
+    if (target.status === 'OkuyacaÄŸÄ±m') {
       setListRatingDrafts((prev) => {
         const next = { ...prev };
         delete next[bookId];
@@ -1057,8 +1090,8 @@ export default function KitaplikScreen() {
   const getInlineRatingValue = (book: BookItem) => listRatingDrafts[book.id] ?? (book.personalRating ? String(book.personalRating) : '');
 
   const handleDeleteBook = (bookId: string) => {
-    Alert.alert('Kitabı Sil', 'Bu kitabı kitaplıktan kaldırmak istiyor musun?', [
-      { text: 'Vazgeç', style: 'cancel' },
+    Alert.alert('KitabÄ± Sil', 'Bu kitabÄ± kitaplÄ±ktan kaldÄ±rmak istiyor musun?', [
+      { text: 'VazgeÃ§', style: 'cancel' },
       {
         text: 'Sil',
         style: 'destructive',
@@ -1093,20 +1126,20 @@ export default function KitaplikScreen() {
       });
       await saveBooks(nextBooks);
     } catch {
-      Alert.alert('Hata', 'Kitap durumu güncellenemedi.');
+      Alert.alert('Hata', 'Kitap durumu gÃ¼ncellenemedi.');
     }
   };
 
   const handleBulkDeleteFiltered = () => {
     if (filteredBooks.length === 0) {
-      Alert.alert('Seçim Yok', 'Toplu silme için önce filtreye uygun kitap olmalı.');
+      Alert.alert('SeÃ§im Yok', 'Toplu silme iÃ§in Ã¶nce filtreye uygun kitap olmalÄ±.');
       return;
     }
     Alert.alert(
       'Toplu Silme',
-      `${filteredBooks.length} kitabı silmek istiyor musun?`,
+      `${filteredBooks.length} kitabÄ± silmek istiyor musun?`,
       [
-        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'VazgeÃ§', style: 'cancel' },
         {
           text: 'Sil',
           style: 'destructive',
@@ -1117,7 +1150,7 @@ export default function KitaplikScreen() {
               await saveBooks(nextBooks);
               await archiveDeletedBooks(filteredBooks);
             } catch {
-              Alert.alert('Hata', 'Toplu silme sırasında bir sorun oluştu.');
+              Alert.alert('Hata', 'Toplu silme sÄ±rasÄ±nda bir sorun oluÅŸtu.');
             }
           },
         },
@@ -1127,14 +1160,14 @@ export default function KitaplikScreen() {
 
   const handleBulkDeleteAll = () => {
     if (books.length === 0) {
-      Alert.alert('Boş Kitaplık', 'Silinecek kitap bulunamadı.');
+      Alert.alert('BoÅŸ KitaplÄ±k', 'Silinecek kitap bulunamadÄ±.');
       return;
     }
     Alert.alert(
-      'Tüm Kitapları Sil',
-      `Kitaplıktaki ${books.length} kitabın tamamı silinecek. Emin misin?`,
+      'TÃ¼m KitaplarÄ± Sil',
+      `KitaplÄ±ktaki ${books.length} kitabÄ±n tamamÄ± silinecek. Emin misin?`,
       [
-        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'VazgeÃ§', style: 'cancel' },
         {
           text: 'Hepsini Sil',
           style: 'destructive',
@@ -1143,7 +1176,7 @@ export default function KitaplikScreen() {
               await archiveDeletedBooks(books);
               await saveBooks([]);
             } catch {
-              Alert.alert('Hata', 'Tüm kitaplar silinemedi.');
+              Alert.alert('Hata', 'TÃ¼m kitaplar silinemedi.');
             }
           },
         },
@@ -1153,10 +1186,10 @@ export default function KitaplikScreen() {
 
   const handleExportFiltered = async () => {
     if (filteredBooks.length === 0) {
-      Alert.alert(tx('Sonuç Yok', 'No Results'), tx('Dışa aktarılacak kitap bulunamadı.', 'No books to export.'));
+      Alert.alert(tx('SonuÃ§ Yok', 'No Results'), tx('DÄ±ÅŸa aktarÄ±lacak kitap bulunamadÄ±.', 'No books to export.'));
       return;
     }
-    const header = tx('Her satır: Kitap Adı | Yazar | Tür | Yayınevi | URL', 'Each line: Book Title | Author | Genre | Publisher | URL');
+    const header = tx('Her satÄ±r: Kitap AdÄ± | Yazar | TÃ¼r | YayÄ±nevi | URL', 'Each line: Book Title | Author | Genre | Publisher | URL');
     const body = filteredBooks
       .map((book) => {
         return [
@@ -1170,11 +1203,11 @@ export default function KitaplikScreen() {
       .join('\n');
     try {
       await Share.share({
-        title: tx('Kitaplık Dışa Aktarma', 'Library Export'),
+        title: tx('KitaplÄ±k DÄ±ÅŸa Aktarma', 'Library Export'),
         message: `${header}\n${body}`,
       });
     } catch {
-      Alert.alert(tx('Hata', 'Error'), tx('Dışa aktarma sırasında bir sorun oluştu.', 'An error occurred during export.'));
+      Alert.alert(tx('Hata', 'Error'), tx('DÄ±ÅŸa aktarma sÄ±rasÄ±nda bir sorun oluÅŸtu.', 'An error occurred during export.'));
     }
   };
 
@@ -1257,7 +1290,7 @@ export default function KitaplikScreen() {
   const statusFilterOptions = useMemo<BookChipOption[]>(
     () => STATUS_FILTERS.map((filter) => ({
       key: filter,
-      label: `${tx(filter, filter === 'Tümü' ? 'All' : getBookStatusLabel(filter, tx))} • ${statusCounts[filter] ?? 0}`,
+      label: `${tx(filter, filter === 'Tümü' ? 'All' : getBookStatusLabel(filter, tx))} â€¢ ${statusCounts[filter] ?? 0}`,
     })),
     [statusCounts, tx]
   );
@@ -1265,7 +1298,7 @@ export default function KitaplikScreen() {
   const categoryFilterOptions = useMemo<BookChipOption[]>(
     () => categoryFilters.map((filter) => ({
       key: filter,
-      label: `${filter === 'Tümü' ? tx('Tümü', 'All') : translateText(filter)} • ${categoryCounts[filter] ?? 0}`,
+      label: `${filter === 'Tümü' ? tx('Tümü', 'All') : translateText(filter)} â€¢ ${categoryCounts[filter] ?? 0}`,
     })),
     [categoryCounts, categoryFilters, translateText, tx]
   );
@@ -1274,22 +1307,22 @@ export default function KitaplikScreen() {
     () => ([
       { key: 'newest', tr: 'Yeni', en: 'Newest' },
       { key: 'oldest', tr: 'Eski', en: 'Oldest' },
-      { key: 'title', tr: 'Ada Göre', en: 'By Title' },
-      { key: 'author', tr: 'Yazara Göre', en: 'By Author' },
-      { key: 'favoriteFirst', tr: 'Favori Önce', en: 'Favorites First' },
-      { key: 'rereadFirst', tr: 'Tekrar Okurum Önce', en: 'Read Again First' },
+      { key: 'title', tr: 'Ada GÃ¶re', en: 'By Title' },
+      { key: 'author', tr: 'Yazara GÃ¶re', en: 'By Author' },
+      { key: 'favoriteFirst', tr: 'Favori Ã–nce', en: 'Favorites First' },
+      { key: 'rereadFirst', tr: 'Tekrar Okurum Ã–nce', en: 'Read Again First' },
     ] as const).map((option) => ({ key: option.key, label: tx(option.tr, option.en) })),
     [tx]
   );
 
   const listHeader = (
     <>
-      <AppHeader title={tx('Kitaplık', 'Library')} icon="library-outline" />
+      <AppHeader title={tx('KitaplÄ±k', 'Library')} icon="library-outline" />
 
       <AppCard style={styles.section}>
         <View style={styles.quickActionRow}>
           <AppButton
-            title={isCreatePanelVisible ? tx('Yeni Kayıt Bölümünü Kapat', 'Close New Entry Section') : tx('Yeni Kayıt', 'New Entry')}
+            title={isCreatePanelVisible ? tx('Yeni KayÄ±t BÃ¶lÃ¼mÃ¼nÃ¼ Kapat', 'Close New Entry Section') : tx('Yeni KayÄ±t', 'New Entry')}
             variant="secondary"
             onPress={() => {
               if (isCreatePanelVisible) {
@@ -1308,13 +1341,13 @@ export default function KitaplikScreen() {
 
       {isCreatePanelVisible ? (
         <AppCard style={styles.section}>
-          <Text style={styles.sectionTitle}>{tx('Yeni Kayıt', 'New Entry')}</Text>
+          <Text style={styles.sectionTitle}>{tx('Yeni KayÄ±t', 'New Entry')}</Text>
           <View style={styles.chipsContainer}>
             <TouchableOpacity style={[styles.chipButton, entryFormMode === 'quick' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('quick')}>
-              <Text style={[styles.chipButtonText, entryFormMode === 'quick' ? styles.chipButtonTextActive : null]}>{tx('Hızlı Ekle', 'Quick Add')}</Text>
+              <Text style={[styles.chipButtonText, entryFormMode === 'quick' ? styles.chipButtonTextActive : null]}>{tx('HÄ±zlÄ± Ekle', 'Quick Add')}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.chipButton, entryFormMode === 'detail' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('detail')}>
-              <Text style={[styles.chipButtonText, entryFormMode === 'detail' ? styles.chipButtonTextActive : null]}>{tx('Detaylı', 'Detailed')}</Text>
+              <Text style={[styles.chipButtonText, entryFormMode === 'detail' ? styles.chipButtonTextActive : null]}>{tx('DetaylÄ±', 'Detailed')}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={[styles.chipButton, entryFormMode === 'bulk' ? styles.chipButtonActive : null]} onPress={() => setEntryFormMode('bulk')}>
               <Text style={[styles.chipButtonText, entryFormMode === 'bulk' ? styles.chipButtonTextActive : null]}>{tx('Toplu', 'Bulk')}</Text>
@@ -1322,7 +1355,7 @@ export default function KitaplikScreen() {
           </View>
           {entryFormMode === 'quick' ? (
             <>
-              <AppInput style={styles.input} placeholder="Kitap adı" value={titleInput} onChangeText={setTitleInput} />
+              <AppInput style={styles.input} placeholder="Kitap adÄ±" value={titleInput} onChangeText={setTitleInput} />
               <AppInput style={styles.input} placeholder="Yazar (opsiyonel)" value={authorInput} onChangeText={setAuthorInput} />
               <View style={styles.chipsContainer}>
                 {BOOK_STATUSES.map((status) => (
@@ -1337,9 +1370,9 @@ export default function KitaplikScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
-              {selectedStatus !== 'Okuyacağım' ? (
+              {selectedStatus !== 'OkuyacaÄŸÄ±m' ? (
                 <>
-                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <Text style={styles.subtleLabel}>{tx('KiÅŸisel PuanÄ±n', 'Your Rating')}</Text>
                   <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
                 </>
               ) : null}
@@ -1347,18 +1380,18 @@ export default function KitaplikScreen() {
                 <TouchableOpacity style={[styles.chipButton, isFavoriteInput ? styles.chipButtonActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
                   <Text style={[styles.chipButtonText, isFavoriteInput ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
                 </TouchableOpacity>
-                {selectedStatus !== 'Okuyacağım' ? (
+                {selectedStatus !== 'OkuyacaÄŸÄ±m' ? (
                   <TouchableOpacity style={[styles.chipButton, wouldRevisitInput ? styles.chipButtonActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
                     <Text style={[styles.chipButtonText, wouldRevisitInput ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
                   </TouchableOpacity>
                 ) : null}
               </View>
               <View style={styles.dateActionsRow}>
-                <AppButton title={isFindingCovers ? 'Aranıyor...' : tx('Kitap Bul', 'Find Book')} variant="secondary" style={styles.dateActionButton} onPress={handleFindCoverSuggestions} disabled={isFindingCovers} />
+                <AppButton title={isFindingCovers ? 'AranÄ±yor...' : tx('Kitap Bul', 'Find Book')} variant="secondary" style={styles.dateActionButton} onPress={handleFindCoverSuggestions} disabled={isFindingCovers} />
               </View>
               {suggestionApplied ? (
                 <View style={styles.suggestionAppliedRow}>
-                  <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                  <Text style={styles.suggestionAppliedText}>{tx('Ã–neriden dolduruldu.', 'Filled from suggestion.')}</Text>
                   <TouchableOpacity onPress={clearCreateForm}>
                     <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
                   </TouchableOpacity>
@@ -1395,9 +1428,9 @@ export default function KitaplikScreen() {
           ) : null}
           {entryFormMode === 'detail' ? (
             <>
-              <AppInput style={styles.input} placeholder="Kitap adı" value={titleInput} onChangeText={setTitleInput} />
+              <AppInput style={styles.input} placeholder="Kitap adÄ±" value={titleInput} onChangeText={setTitleInput} />
               <AppInput style={styles.input} placeholder="Yazar (opsiyonel)" value={authorInput} onChangeText={setAuthorInput} />
-              <AppInput style={styles.input} placeholder="Kategori (ör. Roman)" value={categoryInput} onChangeText={setCategoryInput} />
+              <AppInput style={styles.input} placeholder="Kategori (Ã¶r. Roman)" value={categoryInput} onChangeText={setCategoryInput} />
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
                 {PRESET_BOOK_CATEGORIES.map((category) => (
                   <TouchableOpacity
@@ -1411,10 +1444,10 @@ export default function KitaplikScreen() {
                   </TouchableOpacity>
                 ))}
               </ScrollView>
-              <AppInput style={styles.input} placeholder="Yayınevi (opsiyonel)" value={publisherInput} onChangeText={setPublisherInput} />
+              <AppInput style={styles.input} placeholder="YayÄ±nevi (opsiyonel)" value={publisherInput} onChangeText={setPublisherInput} />
               <AppInput
                 style={styles.input}
-                placeholder="Kapak görseli URL (opsiyonel)"
+                placeholder="Kapak gÃ¶rseli URL (opsiyonel)"
                 value={coverUrlInput}
                 onChangeText={(value) => {
                   setCoverUrlInput(value);
@@ -1422,7 +1455,7 @@ export default function KitaplikScreen() {
                 autoCapitalize="none"
               />
               <AppButton
-                title={isFindingCovers ? 'Aranıyor...' : tx('Kitap Bul', 'Find Book')}
+                title={isFindingCovers ? 'AranÄ±yor...' : tx('Kitap Bul', 'Find Book')}
                 variant="secondary"
                 style={styles.coverSuggestButton}
                 onPress={handleFindCoverSuggestions}
@@ -1430,7 +1463,7 @@ export default function KitaplikScreen() {
               />
               {suggestionApplied ? (
                 <View style={styles.suggestionAppliedRow}>
-                  <Text style={styles.suggestionAppliedText}>{tx('Öneriden dolduruldu.', 'Filled from suggestion.')}</Text>
+                  <Text style={styles.suggestionAppliedText}>{tx('Ã–neriden dolduruldu.', 'Filled from suggestion.')}</Text>
                   <TouchableOpacity onPress={clearCreateForm}>
                     <Text style={styles.suggestionAppliedLink}>{tx('Temizle', 'Clear')}</Text>
                   </TouchableOpacity>
@@ -1441,10 +1474,10 @@ export default function KitaplikScreen() {
                   <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'all' ? styles.coverLanguageChipTextActive : null]}>{tx('Tümü', 'All')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'tur' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('tur')}>
-                  <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'tur' ? styles.coverLanguageChipTextActive : null]}>{tx('Türkçe', 'Turkish')}</Text>
+                  <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'tur' ? styles.coverLanguageChipTextActive : null]}>{tx('TÃ¼rkÃ§e', 'Turkish')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={[styles.coverLanguageChip, coverLanguageFilter === 'eng' ? styles.coverLanguageChipActive : null]} onPress={() => setCoverLanguageFilter('eng')}>
-                  <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'eng' ? styles.coverLanguageChipTextActive : null]}>{tx('İngilizce', 'English')}</Text>
+                  <Text style={[styles.coverLanguageChipText, coverLanguageFilter === 'eng' ? styles.coverLanguageChipTextActive : null]}>{tx('Ä°ngilizce', 'English')}</Text>
                 </TouchableOpacity>
               </View>
               {coverSuggestions.length > 0 ? (
@@ -1481,9 +1514,9 @@ export default function KitaplikScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
-              {selectedStatus !== 'Okuyacağım' ? (
+              {selectedStatus !== 'OkuyacaÄŸÄ±m' ? (
                 <>
-                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <Text style={styles.subtleLabel}>{tx('KiÅŸisel PuanÄ±n', 'Your Rating')}</Text>
                   <AppInput style={styles.input} placeholder={tx('Puan (8.1)', 'Rating (8.1)')} value={personalRatingInput} onChangeText={setPersonalRatingInput} keyboardType="decimal-pad" />
                 </>
               ) : null}
@@ -1491,7 +1524,7 @@ export default function KitaplikScreen() {
                 <TouchableOpacity style={[styles.chipButton, isFavoriteInput ? styles.chipButtonActive : null]} onPress={() => setIsFavoriteInput((current) => !current)}>
                   <Text style={[styles.chipButtonText, isFavoriteInput ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
                 </TouchableOpacity>
-                {selectedStatus !== 'Okuyacağım' ? (
+                {selectedStatus !== 'OkuyacaÄŸÄ±m' ? (
                   <TouchableOpacity style={[styles.chipButton, wouldRevisitInput ? styles.chipButtonActive : null]} onPress={() => setWouldRevisitInput((current) => !current)}>
                     <Text style={[styles.chipButtonText, wouldRevisitInput ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
                   </TouchableOpacity>
@@ -1499,20 +1532,20 @@ export default function KitaplikScreen() {
               </View>
               <View style={styles.dateActionsRow}>
                 <AppButton
-                  title={`${tx('Başlama', 'Start')}: ${formatDateTime(manualStartedAt)}`}
+                  title={`${tx('BaÅŸlama', 'Start')}: ${formatDateTime(manualStartedAt)}`}
                   variant="secondary"
                   style={styles.dateActionButton}
                   onPress={() => openDatePicker('manualStart')}
                 />
                 <AppButton
-                  title={`${tx('Bitiş', 'Finish')}: ${formatDateTime(manualFinishedAt)}`}
+                  title={`${tx('BitiÅŸ', 'Finish')}: ${formatDateTime(manualFinishedAt)}`}
                   variant="secondary"
                   style={styles.dateActionButton}
                   onPress={() => openDatePicker('manualEnd')}
                 />
               </View>
               <AppButton
-                title={tx('Başlama/Bitiş Tarihini Temizle', 'Clear Start/Finish Dates')}
+                title={tx('BaÅŸlama/BitiÅŸ Tarihini Temizle', 'Clear Start/Finish Dates')}
                 variant="secondary"
                 style={styles.secondaryButton}
                 onPress={() => {
@@ -1533,11 +1566,11 @@ export default function KitaplikScreen() {
 
       {isCreatePanelVisible && entryFormMode === 'bulk' ? (
         <AppCard style={styles.section}>
-          <Text style={styles.sectionTitle}>{tx('PC’den Toplu Ekle', 'Bulk Import from PC')}</Text>
-          <Text style={styles.bulkHint}>{tx('Her satır: Kitap Adı | Yazar | Tür | Yayınevi | URL (Birden çok tür için "/" kullanın)', 'Each line: Book Title | Author | Genre | Publisher | URL (Use "/" for multiple genres)')}</Text>
+          <Text style={styles.sectionTitle}>{tx('PCâ€™den Toplu Ekle', 'Bulk Import from PC')}</Text>
+          <Text style={styles.bulkHint}>{tx('Her satÄ±r: Kitap AdÄ± | Yazar | TÃ¼r | YayÄ±nevi | URL (Birden Ã§ok tÃ¼r iÃ§in "/" kullanÄ±n)', 'Each line: Book Title | Author | Genre | Publisher | URL (Use "/" for multiple genres)')}</Text>
           <AppInput
             style={[styles.input, styles.bulkInput]}
-            placeholder={tx('Örnek:\nAspidistra | George Orwell | Klasikler / Roman & Edebiyat | Yakamoz Yayınları |\nSimyacı | Paulo Coelho | Roman & Edebiyat | Can', 'Example:\nAspidistra | George Orwell | Classics / Novels & Literature | Yakamoz Publishing |\nThe Alchemist | Paulo Coelho | Novels & Literature | HarperCollins')}
+            placeholder={tx('Ã–rnek:\nAspidistra | George Orwell | Klasikler / Roman & Edebiyat | Yakamoz YayÄ±nlarÄ± |\nSimyacÄ± | Paulo Coelho | Roman & Edebiyat | Can', 'Example:\nAspidistra | George Orwell | Classics / Novels & Literature | Yakamoz Publishing |\nThe Alchemist | Paulo Coelho | Novels & Literature | HarperCollins')}
             value={bulkInput}
             onChangeText={setBulkInput}
             multiline
@@ -1545,7 +1578,7 @@ export default function KitaplikScreen() {
           />
           <View style={styles.bulkButtonWrap}>
             <AppButton
-              title={tx('Satırları Toplu Ekle', 'Bulk Add Lines')}
+              title={tx('SatÄ±rlarÄ± Toplu Ekle', 'Bulk Add Lines')}
               variant="secondary"
               style={styles.secondaryButton}
               leftIcon={<Ionicons name="list-outline" size={20} color="#FFFFFF" />}
@@ -1556,10 +1589,10 @@ export default function KitaplikScreen() {
       ) : null}
 
       <AppCard style={[styles.section, styles.booksListSection]}>
-        <Text style={styles.sectionTitle}>{tx('Kitaplarım', 'My Books')}</Text>
+        <Text style={styles.sectionTitle}>{tx('KitaplarÄ±m', 'My Books')}</Text>
         <AppInput
           style={styles.input}
-          placeholder="Kitaplık içinde ara"
+          placeholder="KitaplÄ±k iÃ§inde ara"
           value={localSearchQuery}
           onChangeText={setLocalSearchQuery}
         />
@@ -1575,7 +1608,7 @@ export default function KitaplikScreen() {
 
         <View style={styles.bulkDeleteRow}>
           <AppButton
-            title={tx('Dışa Aktar', 'Export')}
+            title={tx('DÄ±ÅŸa Aktar', 'Export')}
             variant="secondary"
             size="sm"
             style={styles.bulkDeleteButton}
@@ -1591,7 +1624,7 @@ export default function KitaplikScreen() {
             onPress={handleBulkDeleteFiltered}
           />
           <AppButton
-            title={tx('Tümünü Sil', 'Delete All')}
+            title={tx('TümünÃ¼ Sil', 'Delete All')}
             variant="danger"
             size="sm"
             style={styles.bulkDeleteButton}
@@ -1606,7 +1639,7 @@ export default function KitaplikScreen() {
 
   const listFooter = hasMoreBooks ? (
     <AppButton
-      title={`${tx('Daha Fazla Yükle', 'Load More')} (${filteredBooks.length - visibleFilteredBooks.length})`}
+      title={`${tx('Daha Fazla YÃ¼kle', 'Load More')} (${filteredBooks.length - visibleFilteredBooks.length})`}
       variant="secondary"
       style={styles.loadMoreButton}
       onPress={() => setVisibleBookCount((prev) => prev + BOOKS_PAGE_SIZE)}
@@ -1617,7 +1650,7 @@ export default function KitaplikScreen() {
 
   const listEmpty = !isLoading ? (
     <AppCard style={styles.section}>
-      <Text style={styles.emptyText}>{tx('Henüz bu filtreye uygun bir kitap yok.', 'No books match this filter yet.')}</Text>
+      <Text style={styles.emptyText}>{tx('HenÃ¼z bu filtreye uygun bir kitap yok.', 'No books match this filter yet.')}</Text>
     </AppCard>
   ) : null;
 
@@ -1664,11 +1697,11 @@ export default function KitaplikScreen() {
       >
         <View style={styles.editModalOverlay}>
           <View style={styles.editModalCard}>
-            <Text style={styles.editModalTitle}>{tx('Kitabı Düzenle', 'Edit Book')}</Text>
+            <Text style={styles.editModalTitle}>{tx('KitabÄ± DÃ¼zenle', 'Edit Book')}</Text>
             <ScrollView>
               <AppInput
                 style={styles.input}
-                placeholder="Kitap adı"
+                placeholder="Kitap adÄ±"
                 value={editTitleInput}
                 onChangeText={setEditTitleInput}
               />
@@ -1699,7 +1732,7 @@ export default function KitaplikScreen() {
               </ScrollView>
               <AppInput
                 style={styles.input}
-                placeholder="Yayınevi (opsiyonel)"
+                placeholder="YayÄ±nevi (opsiyonel)"
                 value={editPublisherInput}
                 onChangeText={setEditPublisherInput}
               />
@@ -1710,9 +1743,9 @@ export default function KitaplikScreen() {
                 onChangeText={setEditCoverUrlInput}
                 autoCapitalize="none"
               />
-              {editStatus !== 'Okuyacağım' ? (
+              {editStatus !== 'OkuyacaÄŸÄ±m' ? (
                 <>
-                  <Text style={styles.subtleLabel}>{tx('Kişisel Puanın', 'Your Rating')}</Text>
+                  <Text style={styles.subtleLabel}>{tx('KiÅŸisel PuanÄ±n', 'Your Rating')}</Text>
                   <AppInput
                     style={styles.input}
                     placeholder={tx('Puan (8.1)', 'Rating (8.1)')}
@@ -1726,7 +1759,7 @@ export default function KitaplikScreen() {
                 <TouchableOpacity style={[styles.chipButton, editIsFavorite ? styles.chipButtonActive : null]} onPress={() => setEditIsFavorite((current) => !current)}>
                   <Text style={[styles.chipButtonText, editIsFavorite ? styles.chipButtonTextActive : null]}>{tx('Favori', 'Favorite')}</Text>
                 </TouchableOpacity>
-                {editStatus !== 'Okuyacağım' ? (
+                {editStatus !== 'OkuyacaÄŸÄ±m' ? (
                   <TouchableOpacity style={[styles.chipButton, editWouldRevisit ? styles.chipButtonActive : null]} onPress={() => setEditWouldRevisit((current) => !current)}>
                     <Text style={[styles.chipButtonText, editWouldRevisit ? styles.chipButtonTextActive : null]}>{tx('Tekrar Okurum', 'Read Again')}</Text>
                   </TouchableOpacity>
@@ -1748,7 +1781,7 @@ export default function KitaplikScreen() {
             </ScrollView>
             <View style={styles.editModalButtonRow}>
               <AppButton
-                title={tx('Vazgeç', 'Cancel')}
+                title={tx('VazgeÃ§', 'Cancel')}
                 variant="secondary"
                 style={styles.editModalButton}
                 onPress={closeEditBookModal}
@@ -2179,3 +2212,5 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 });
+
+

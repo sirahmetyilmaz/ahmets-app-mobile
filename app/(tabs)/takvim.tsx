@@ -36,6 +36,7 @@ import type {
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId } from '@/utils/calendar/types';
 import { transactManagedJsonValue } from '@/utils/cloudSync';
 import { getStorageItem, setStorageJson } from '@/utils/storage';
+import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL } from '@/utils/workerApi';
 import { styles } from '../../components/screens/takvim/TakvimScreenStyles';
 import { TakvimScreenView } from '../../components/screens/takvim/TakvimScreenView';
 
@@ -59,6 +60,8 @@ LocaleConfig.locales['en'] = {
 // AsyncStorage Anahtarı
 const CUSTOM_EVENTS_KEY = '@TakvimScreen:customEvents';
 const FIXED_ANNUAL_EVENTS_KEY = '@TakvimScreen:fixedAnnualEvents';
+const SPECIAL_EVENTS_KEY = '@TakvimScreen:specialEvents';
+const BUILT_IN_SPECIAL_OVERRIDES_KEY = '@TakvimScreen:builtInSpecialOverrides';
 
 const GOOGLE_CALENDAR_API_KEY: string = String(process.env.EXPO_PUBLIC_GOOGLE_CALENDAR_API_KEY || '').trim();
 const TURKISH_HOLIDAYS_CALENDAR_ID = 'tr.turkish#holiday@group.v.calendar.google.com';
@@ -131,6 +134,65 @@ type RecurrenceEndMode = 'never' | 'until' | 'count';
 type MonthlyRecurrenceMode = 'monthDay' | 'nthWeekday';
 type NotificationCustomTimedUnit = 'minute' | 'hour' | 'day' | 'week';
 type NotificationCustomAllDayUnit = 'day' | 'week';
+
+type ManagedSpecialEvent = {
+  sourceId: string;
+  title: string;
+  date: string;
+  endDate?: string;
+  source: 'Özel Gün' | 'Hafta';
+  updatedAt: number;
+};
+
+type EditableManagedSpecialEvent = {
+  id: string;
+  sourceId: string;
+  date: string;
+  endDate?: string;
+  title: string;
+  source: 'Özel Gün' | 'Hafta';
+};
+
+const formatCalendarMonthDayInput = (isoDate: string) => {
+  const [, month, day] = isoDate.split('-');
+  if (!month || !day) return '';
+  return `${day}.${month}`;
+};
+
+const parseCalendarMonthDayInput = (value: string) => {
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d{2})[./-](\d{2})(?:[./-]\d{4})?$/);
+  if (!match) return null;
+  const [, day, month] = match;
+  const parsed = new Date(`2024-${month}-${day}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const sameDay = parsed.getDate() === Number(day);
+  const sameMonth = parsed.getMonth() + 1 === Number(month);
+  return sameDay && sameMonth ? { month, day, key: `${month}-${day}` } : null;
+};
+
+const getAnnualSpecialDateForYear = (date: string, year: number) => {
+  const [, month, day] = date.split('-');
+  return `${year}-${month || '01'}-${day || '01'}`;
+};
+
+const getAnnualBuiltInSpecialSourceId = (id: string, date: string) => {
+  const yearToken = `-${date.slice(0, 4)}`;
+  const yearIndex = id.indexOf(yearToken);
+  return yearIndex >= 0 ? id.slice(0, yearIndex) : id;
+};
+
+const buildDefaultManagedSpecialEvents = (): ManagedSpecialEvent[] => {
+  const seedYear = new Date().getFullYear();
+  return collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYears([seedYear])).map((event) => ({
+    sourceId: getAnnualBuiltInSpecialSourceId(event.id, event.date),
+    title: event.title,
+    date: getAnnualSpecialDateForYear(event.date, 0),
+    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, 0) : undefined,
+    source: event.source,
+    updatedAt: Date.now(),
+  }));
+};
 
 const RECURRENCE_PRESET_OPTIONS: Array<{ value: RecurrencePreset; labelTr: string; labelEn: string }> = [
   { value: 'none', labelTr: 'Tekrarlanmaz', labelEn: 'Does not repeat' },
@@ -339,12 +401,13 @@ const buildSeriesFollowingRecurrence = (event: CustomEvent, splitDate: string) =
 
 export default function TakvimScreen() {
   const { language, tx } = useLanguage();
-  const { user } = useAuth();
+  const { user, isGuest, loading: authLoading } = useAuth();
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [customEvents, setCustomEvents] = useState<CustomEvent[]>([]);
   const [fetchedHolidays, setFetchedHolidays] = useState<Record<string, ImportantDayMarking>>({});
   const [isLoadingHolidays, setIsLoadingHolidays] = useState(false);
   const [fixedAnnualEvents, setFixedAnnualEvents] = useState<FixedAnnualEvent[]>([]);
+  const [managedSpecialEvents, setManagedSpecialEvents] = useState<ManagedSpecialEvent[]>([]);
   const [calendarMutationPending, setCalendarMutationPending] = useState(false);
   const [calendarMutationStatus, setCalendarMutationStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -357,6 +420,8 @@ export default function TakvimScreen() {
   const [manageFixedEventsModalVisible, setManageFixedEventsModalVisible] = useState(false);
   const [addFixedEventModalVisible, setAddFixedEventModalVisible] = useState(false);
   const [datesArchiveModalVisible, setDatesArchiveModalVisible] = useState(false);
+  const [specialManagerOpen, setSpecialManagerOpen] = useState(false);
+  const [expandedSpecialManager, setExpandedSpecialManager] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingCustomEventId, setEditingCustomEventId] = useState<string | null>(null);
   const [tempFixedEventTitle, setTempFixedEventTitle] = useState('');
@@ -370,6 +435,11 @@ export default function TakvimScreen() {
   const [tempEventStartTime, setTempEventStartTime] = useState('');
   const [tempEventEndTime, setTempEventEndTime] = useState('');
   const [tempEventCollectionId, setTempEventCollectionId] = useState<CalendarCollectionId>('personal');
+  const [specialEditSourceId, setSpecialEditSourceId] = useState<string | null>(null);
+  const [specialEditSource, setSpecialEditSource] = useState<'Özel Gün' | 'Hafta'>('Özel Gün');
+  const [specialEditTitle, setSpecialEditTitle] = useState('');
+  const [specialEditDateInput, setSpecialEditDateInput] = useState('');
+  const [specialEditEndDateInput, setSpecialEditEndDateInput] = useState('');
   const [eventRecurrencePreset, setEventRecurrencePreset] = useState<RecurrencePreset>('none');
   const [eventNotifications, setEventNotifications] = useState<EventNotification[]>([]);
   const [eventRecurrenceExdates, setEventRecurrenceExdates] = useState<string[]>([]);
@@ -1160,6 +1230,24 @@ export default function TakvimScreen() {
         }
       } catch (e) {
         console.error('Sabit yıllık etkinlikler yüklenirken hata:', e);
+      }
+      try {
+        const storedSpecialEventsString = await getStorageItem(SPECIAL_EVENTS_KEY);
+        if (storedSpecialEventsString !== null) {
+          const parsed = JSON.parse(storedSpecialEventsString);
+          setManagedSpecialEvents(Array.isArray(parsed) ? parsed : []);
+        } else {
+          const legacyOverridesString = await getStorageItem(BUILT_IN_SPECIAL_OVERRIDES_KEY);
+          if (legacyOverridesString) {
+            const legacyParsed = JSON.parse(legacyOverridesString);
+            setManagedSpecialEvents(Array.isArray(legacyParsed) ? legacyParsed : buildDefaultManagedSpecialEvents());
+          } else {
+            setManagedSpecialEvents(buildDefaultManagedSpecialEvents());
+          }
+        }
+      } catch (e) {
+        console.error('Özel gün ve haftalar yüklenirken hata:', e);
+        setManagedSpecialEvents(buildDefaultManagedSpecialEvents());
       } finally {
         initialDataLoaded.current = true;
         setIsDataReadyForNotificationCheck(true); 
@@ -1191,6 +1279,18 @@ export default function TakvimScreen() {
     };
     saveFixedAnnualEvents();
   }, [fixedAnnualEvents]);
+
+  useEffect(() => {
+    if (!initialDataLoaded.current) return;
+    const saveManagedSpecialEvents = async () => {
+      try {
+        await setStorageJson(SPECIAL_EVENTS_KEY, managedSpecialEvents);
+      } catch (e) {
+        console.error('Özel gün ve haftalar kaydedilirken hata:', e);
+      }
+    };
+    saveManagedSpecialEvents();
+  }, [managedSpecialEvents]);
 
   const persistCustomEvents = useCallback(async (updater: (events: CustomEvent[]) => CustomEvent[]) => {
     if (user?.uid && firebaseEnabled) {
@@ -1233,6 +1333,26 @@ export default function TakvimScreen() {
     return nextEvents;
   }, [fixedAnnualEvents, user?.uid]);
 
+  const persistManagedSpecialEvents = useCallback(async (updater: (events: ManagedSpecialEvent[]) => ManagedSpecialEvent[]) => {
+    if (user?.uid && firebaseEnabled) {
+      const nextEvents = await transactManagedJsonValue<ManagedSpecialEvent[]>(
+        user.uid,
+        SPECIAL_EVENTS_KEY,
+        managedSpecialEvents,
+        updater,
+      );
+      setManagedSpecialEvents(nextEvents);
+      return nextEvents;
+    }
+
+    let nextEvents: ManagedSpecialEvent[] = [];
+    setManagedSpecialEvents((prev) => {
+      nextEvents = updater(prev);
+      return nextEvents;
+    });
+    return nextEvents;
+  }, [managedSpecialEvents, user?.uid]);
+
   const runCalendarMutation = useCallback(async (
     action: () => Promise<void>,
     successMessage: string,
@@ -1254,6 +1374,71 @@ export default function TakvimScreen() {
       setCalendarMutationPending(false);
     }
   }, [calendarMutationPending, tx]);
+
+  const startNewSpecialEvent = useCallback(() => {
+    setSpecialEditSourceId(null);
+    setSpecialEditSource('Özel Gün');
+    setSpecialEditTitle('');
+    setSpecialEditDateInput(selectedDate ? formatCalendarMonthDayInput(selectedDate) : '');
+    setSpecialEditEndDateInput('');
+    setSpecialManagerOpen(true);
+  }, [selectedDate]);
+
+  const startEditSpecialEvent = useCallback((event: EditableManagedSpecialEvent) => {
+    setSpecialEditSourceId(event.sourceId);
+    setSpecialEditSource(event.source);
+    setSpecialEditTitle(event.title);
+    setSpecialEditDateInput(formatCalendarMonthDayInput(event.date));
+    setSpecialEditEndDateInput(event.endDate ? formatCalendarMonthDayInput(event.endDate) : '');
+    setSpecialManagerOpen(true);
+  }, []);
+
+  const handleSaveSpecialEvent = useCallback(async () => {
+    const parsedDate = parseCalendarMonthDayInput(specialEditDateInput);
+    const parsedEndDate = parseCalendarMonthDayInput(specialEditEndDateInput);
+    if (!parsedDate || (specialEditEndDateInput.trim() && !parsedEndDate)) {
+      setCalendarMutationStatus({ type: 'error', message: tx('Özel gün tarihini kontrol et.', 'Check the special date.') });
+      return;
+    }
+    if (parsedEndDate && parsedEndDate.key < parsedDate.key) {
+      setCalendarMutationStatus({ type: 'error', message: tx('Bitiş tarihi başlangıçtan önce olamaz.', 'End date cannot be before start date.') });
+      return;
+    }
+    const title = specialEditTitle.trim();
+    if (!title) {
+      setCalendarMutationStatus({ type: 'error', message: tx('Başlık boş olamaz.', 'Title cannot be empty.') });
+      return;
+    }
+
+    await runCalendarMutation(async () => {
+      const sourceId = specialEditSourceId || `custom-special-${Date.now()}`;
+      await persistManagedSpecialEvents((prev) => [
+        {
+          sourceId,
+          title,
+          date: `0000-${parsedDate.month}-${parsedDate.day}`,
+          endDate: parsedEndDate && parsedEndDate.key > parsedDate.key ? `0000-${parsedEndDate.month}-${parsedEndDate.day}` : undefined,
+          source: specialEditSource,
+          updatedAt: Date.now(),
+        },
+        ...prev.filter((item) => item.sourceId !== sourceId),
+      ]);
+      setSpecialEditSourceId(null);
+      setSpecialEditTitle('');
+      setSpecialEditDateInput('');
+      setSpecialEditEndDateInput('');
+    }, specialEditSourceId ? tx('Özel gün / hafta güncellendi.', 'Special day / week updated.') : tx('Yeni özel gün / hafta eklendi.', 'New special day / week added.'), tx('Özel gün / hafta kaydedilemedi.', 'Special day / week could not be saved.'));
+  }, [persistManagedSpecialEvents, runCalendarMutation, specialEditDateInput, specialEditEndDateInput, specialEditSource, specialEditSourceId, specialEditTitle, tx]);
+
+  const handleDeleteSpecialEvent = useCallback(async (sourceId: string) => {
+    await runCalendarMutation(async () => {
+      await persistManagedSpecialEvents((prev) => prev.filter((item) => item.sourceId !== sourceId));
+      if (specialEditSourceId === sourceId) {
+        setSpecialEditSourceId(null);
+        setSpecialEditTitle('');
+      }
+    }, tx('Özel gün / hafta silindi.', 'Special day / week deleted.'), tx('Özel gün / hafta silinemedi.', 'Special day / week could not be deleted.'));
+  }, [persistManagedSpecialEvents, runCalendarMutation, specialEditSourceId, tx]);
 
   const closeSeriesActionDialog = useCallback(() => {
     setSeriesActionState(null);
@@ -1400,7 +1585,12 @@ export default function TakvimScreen() {
 
   useEffect(() => {
     const fetchHolidaysForTimeRange = async () => {
-      if (!GOOGLE_CALENDAR_API_KEY) {
+      if (authLoading) return;
+      if (GOOGLE_CALENDAR_API_URL && (!user || isGuest)) {
+        setIsLoadingHolidays(false);
+        return;
+      }
+      if (!GOOGLE_CALENDAR_API_URL && !GOOGLE_CALENDAR_API_KEY) {
         console.warn("Google Calendar API anahtarı girilmemiş veya varsayılan anahtar kullanılıyor. Resmi tatiller çekilmeyecek.");
         setIsLoadingHolidays(false);
         return;
@@ -1416,10 +1606,12 @@ export default function TakvimScreen() {
 
       const timeMin = oneYearAgo.toISOString();
       const timeMax = oneYearLater.toISOString();
-      const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID)}/events?key=${GOOGLE_CALENDAR_API_KEY}&timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true&orderBy=startTime&maxResults=200`;
+      const url = GOOGLE_CALENDAR_API_URL
+        ? `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID)}&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`
+        : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID)}/events?key=${GOOGLE_CALENDAR_API_KEY}&timeMin=${timeMin}&timeMax=${timeMax}&singleEvents=true&orderBy=startTime&maxResults=200`;
 
       try {
-        const response = await fetch(url);
+        const response = await fetchWithWorkerAuth(url);
         if (!response.ok) {
           const errorData = await response.json().catch(() => ({ error: { message: 'Bilinmeyen API hatas?' } }));
           console.error('Google Calendar API hatas?:', response.status, errorData);
@@ -1448,7 +1640,7 @@ export default function TakvimScreen() {
       }
     };
     fetchHolidaysForTimeRange();
-  }, [tx]);
+  }, [authLoading, isGuest, tx, user?.uid]);
 
   const customEventsByDate = useMemo(() => {
     const grouped: Record<string, CustomEvent[]> = {};
@@ -1469,19 +1661,64 @@ export default function TakvimScreen() {
     return grouped;
   }, [fixedAnnualEvents]);
 
-  const builtInSpecialEvents = useMemo(() => {
+  const builtInSpecialEvents = useMemo<EditableManagedSpecialEvent[]>(() => {
     const currentYear = Number(currentCalendarViewDate.slice(0, 4)) || new Date().getFullYear();
-    return resolveBuiltInSpecialDaysForYears([currentYear - 1, currentYear, currentYear + 1]);
-  }, [currentCalendarViewDate]);
+    const years = [currentYear - 1, currentYear, currentYear + 1];
+    return managedSpecialEvents
+      .flatMap((event) => years.map((year) => ({
+        id: `special-${event.sourceId}-${year}`,
+        sourceId: event.sourceId,
+        date: getAnnualSpecialDateForYear(event.date, year),
+        endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, year) : undefined,
+        title: event.title,
+        source: event.source,
+      })))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
+  }, [currentCalendarViewDate, language, managedSpecialEvents]);
+
+  const expandManagedSpecialEventToDates = useCallback((event: EditableManagedSpecialEvent) => {
+    const rangeEnd = event.endDate && event.endDate >= event.date ? event.endDate : event.date;
+    const dates: string[] = [];
+    for (let cursor = event.date; cursor <= rangeEnd; cursor = addDaysToDateKey(cursor, 1)) {
+      dates.push(cursor);
+    }
+    return dates;
+  }, []);
 
   const builtInSpecialEventsByDate = useMemo(() => {
     const grouped: Record<string, { id: string; title: string; source: string }[]> = {};
     builtInSpecialEvents.forEach((event) => {
-      if (!grouped[event.date]) grouped[event.date] = [];
-      grouped[event.date].push({ id: event.id, title: event.title, source: event.source });
+      expandManagedSpecialEventToDates(event).forEach((date) => {
+        if (!grouped[date]) grouped[date] = [];
+        grouped[date].push({ id: event.id, title: event.title, source: event.source });
+      });
     });
     return grouped;
-  }, [builtInSpecialEvents]);
+  }, [builtInSpecialEvents, expandManagedSpecialEventToDates]);
+
+  const specialManagerEvents = useMemo(() => {
+    const todayDateKey = getLocalDateString();
+    const currentYear = Number(todayDateKey.slice(0, 4)) || new Date().getFullYear();
+    const years = [currentYear, currentYear + 1];
+    const map = new Map<string, EditableManagedSpecialEvent>();
+    managedSpecialEvents.forEach((event) => {
+      years.forEach((year) => {
+        const nextEvent: EditableManagedSpecialEvent = {
+          id: `manager-${event.sourceId}-${year}`,
+          sourceId: event.sourceId,
+          date: getAnnualSpecialDateForYear(event.date, year),
+          endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, year) : undefined,
+          title: event.title,
+          source: event.source,
+        };
+        const previous = map.get(event.sourceId);
+        if (!previous || (previous.date < todayDateKey && nextEvent.date >= todayDateKey) || (nextEvent.date >= todayDateKey && nextEvent.date < previous.date)) {
+          map.set(event.sourceId, nextEvent);
+        }
+      });
+    });
+    return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
+  }, [language, managedSpecialEvents]);
 
   const getCalendarPreviewLabel = useCallback((title: string) => title.trim(), []);
 
@@ -2701,10 +2938,12 @@ export default function TakvimScreen() {
         handleCalendarLayout,
         handleDeleteEvent: handleDeleteEventManaged,
         handleDeleteFixedAnnualEvent: handleDeleteFixedAnnualEventManaged,
+        handleDeleteSpecialEvent,
         handleEditFixedAnnualEvent,
         handleMonthChange,
         handleRecurringSeriesScope,
         handleSaveCustomEvent,
+        handleSaveSpecialEvent,
         handleStartEditCustomEvent,
         isCalendarExpanded,
         isLoadingHolidays,
@@ -2745,6 +2984,7 @@ export default function TakvimScreen() {
         setDatesArchiveModalVisible,
         setEditingEventId,
         setEventRecurrencePreset,
+        setExpandedSpecialManager,
         setManageFixedEventsModalVisible,
         setModalVisible,
         setNotificationCustomAllDayAmount,
@@ -2768,7 +3008,22 @@ export default function TakvimScreen() {
         setTempFixedEventTitle,
         setTempFixedEventType,
         setTopCalendarMenuOpen,
+        setSpecialEditDateInput,
+        setSpecialEditEndDateInput,
+        setSpecialEditSource,
+        setSpecialEditTitle,
+        setSpecialManagerOpen,
         showDayTools,
+        specialEditDateInput,
+        specialEditEndDateInput,
+        specialEditSource,
+        specialEditSourceId,
+        specialEditTitle,
+        specialManagerEvents,
+        specialManagerOpen,
+        expandedSpecialManager,
+        startEditSpecialEvent,
+        startNewSpecialEvent,
         tempEventAllDay,
         tempEventCollectionId,
         tempEventDateInput,

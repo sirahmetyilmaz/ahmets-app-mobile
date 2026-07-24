@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import * as FirebaseAuth from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore } from 'firebase/firestore';
 import { Platform } from 'react-native';
 
 const firebaseConfig = {
@@ -62,7 +62,14 @@ const auth = (() => {
 const firestoreDB = (() => {
   try {
     if (!firebaseEnabled || !app) return (null as unknown) as ReturnType<typeof getFirestore>;
-    return getFirestore(app);
+    if (Platform.OS === 'web') return getFirestore(app);
+    try {
+      return initializeFirestore(app, {
+        experimentalAutoDetectLongPolling: true,
+      });
+    } catch {
+      return getFirestore(app);
+    }
   } catch {
     return (null as unknown) as ReturnType<typeof getFirestore>;
   }
