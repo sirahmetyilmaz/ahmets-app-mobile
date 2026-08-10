@@ -75,7 +75,7 @@ export const fetchCreditCardRates = async (): Promise<CreditCardRates> => {
         return apiRates;
       }
     } catch (error) {
-      console.warn('Worker oranlarÄ± alÄ±namadÄ±, TCMB fallback deneniyor.', error);
+      console.warn('Worker oranları alınamadı, TCMB fallback deneniyor.', error);
     }
   }
   try {

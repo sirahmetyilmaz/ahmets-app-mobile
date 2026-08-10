@@ -964,6 +964,13 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
             </View>
             <Text style={styles.modalSubTitle}>{tx('Özel günlerinizi ve etkinlik kayıtlarınızı buradan yönetebilirsiniz.', 'Manage your saved dates and events from here.')}</Text>
 
+            <ScrollView
+              style={{ width: '100%', maxHeight: '82%' }}
+              contentContainerStyle={{ paddingBottom: 22 }}
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled
+              showsVerticalScrollIndicator={false}
+            >
             <View style={{
               width: '100%',
               borderWidth: 1,
@@ -1058,56 +1065,54 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
               ) : null}
             </View>
 
-            <FlatList
-              data={allDatesList}
-              keyExtractor={(item) => `${item.kind}-${item.id}`}
-              renderItem={({ item: event }) => (
-                <View style={styles.archiveRow}>
-                  <View style={styles.archiveRowMain}>
-                    <Text style={styles.archiveDate}>{event.kind === 'fixed' ? `Her yıl ${event.fixedDay}.${event.fixedMonth}` : formatShortCalendarDate(event.date, language)}</Text>
-                    <Text style={styles.archiveTitleText} numberOfLines={2}>{event.title}</Text>
-                    {event.kind === 'custom' && event.description ? <Text style={styles.archiveMeta}>{event.description}</Text> : null}
-                    <Text style={styles.archiveMeta}>
-                      {event.kind === 'fixed'
-                        ? getFixedEventTypeLabel(event.fixedType)
-                        : [
-                            event.allDay ? tx('Tüm gün', 'All day') : (event.time || tx('Saat belirtilmedi', 'Time not set')),
-                            event.endTime ? `? ${event.endTime}` : '',
-                            event.endDate ? formatShortCalendarDate(event.endDate, language) : '',
-                            event.collectionId ? `${tx('Kategori', 'Collection')}: ${getCollectionLabel(event.collectionId)}` : '',
-                            event.notifications?.length
-                              ? `${tx('Hatırlatma', 'Reminder')}: ${formatReminderSummary(undefined, event.notifications)}`
-                              : event.reminders?.length ? `${tx('Hatırlatma', 'Reminder')}: ${formatReminderSummary(event.reminders)}` : '',
-                          ].filter(Boolean).join(' ? ')}
-                    </Text>
+            {allDatesList.length > 0 ? (
+              <View style={{ width: '100%', marginTop: 8, gap: 8 }}>
+                {allDatesList.map((event: any) => (
+                  <View key={`${event.kind}-${event.id}`} style={styles.archiveRow}>
+                    <View style={styles.archiveRowMain}>
+                      <Text style={styles.archiveDate}>{event.kind === 'fixed' ? `Her yıl ${event.fixedDay}.${event.fixedMonth}` : formatShortCalendarDate(event.date, language)}</Text>
+                      <Text style={styles.archiveTitleText} numberOfLines={2}>{event.title}</Text>
+                      {event.kind === 'custom' && event.description ? <Text style={styles.archiveMeta}>{event.description}</Text> : null}
+                      <Text style={styles.archiveMeta}>
+                        {event.kind === 'fixed'
+                          ? getFixedEventTypeLabel(event.fixedType)
+                          : [
+                              event.allDay ? tx('Tüm gün', 'All day') : (event.time || tx('Saat belirtilmedi', 'Time not set')),
+                              event.endTime ? `? ${event.endTime}` : '',
+                              event.endDate ? formatShortCalendarDate(event.endDate, language) : '',
+                              event.collectionId ? `${tx('Kategori', 'Collection')}: ${getCollectionLabel(event.collectionId)}` : '',
+                              event.notifications?.length
+                                ? `${tx('Hatırlatma', 'Reminder')}: ${formatReminderSummary(undefined, event.notifications)}`
+                                : event.reminders?.length ? `${tx('Hatırlatma', 'Reminder')}: ${formatReminderSummary(event.reminders)}` : '',
+                            ].filter(Boolean).join(' ? ')}
+                      </Text>
+                    </View>
+                    <View style={styles.archiveActions}>
+                      {event.kind === 'custom' ? (
+                        <AppIconButton onPress={() => handleDeleteEvent(event.id)} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
+                      ) : (
+                        <>
+                          <AppIconButton
+                            onPress={() => {
+                              setDatesArchiveModalVisible(false);
+                              handleEditFixedAnnualEvent({ id: event.id, title: event.title, month: event.fixedMonth, day: event.fixedDay, type: event.fixedType });
+                            }}
+                            icon={<Ionicons name="pencil-outline" size={20} color="#007AFF" />}
+                          />
+                          <AppIconButton onPress={() => handleDeleteFixedAnnualEvent(event.id)} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
+                        </>
+                      )}
+                    </View>
                   </View>
-                  <View style={styles.archiveActions}>
-                    {event.kind === 'custom' ? (
-                      <AppIconButton onPress={() => handleDeleteEvent(event.id)} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
-                    ) : (
-                      <>
-                        <AppIconButton
-                          onPress={() => {
-                            setDatesArchiveModalVisible(false);
-                            handleEditFixedAnnualEvent({ id: event.id, title: event.title, month: event.fixedMonth, day: event.fixedDay, type: event.fixedType });
-                          }}
-                          icon={<Ionicons name="pencil-outline" size={20} color="#007AFF" />}
-                        />
-                        <AppIconButton onPress={() => handleDeleteFixedAnnualEvent(event.id)} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
-                      </>
-                    )}
-                </View>
-                </View>
-              )}
-              ListEmptyComponent={
-                <View style={styles.emptyStateContainer}>
-                  <Ionicons name="albums-outline" size={38} color="#444" />
-                  <Text style={styles.emptyStateText}>{tx('Henüz kayıtlı tarih yok.', 'No saved dates yet.')}</Text>
-                </View>
-              }
-              style={{ maxHeight: 420, width: '100%', marginTop: 8 }}
-              contentContainerStyle={{ paddingBottom: 20 }}
-            />
+                ))}
+              </View>
+            ) : (
+              <View style={styles.emptyStateContainer}>
+                <Ionicons name="albums-outline" size={38} color="#444" />
+                <Text style={styles.emptyStateText}>{tx('Henüz kayıtlı tarih yok.', 'No saved dates yet.')}</Text>
+              </View>
+            )}
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -1838,6 +1843,8 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
     </AppScreen>
   );
 }
+
+
 
 
 

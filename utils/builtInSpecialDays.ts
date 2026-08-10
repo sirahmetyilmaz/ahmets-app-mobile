@@ -64,6 +64,7 @@ const BUILT_IN_SPECIAL_DAY_RULES: SpecialDayRule[] = [
   { id: 'orman-haftasi', title: 'Orman Haftası', kind: 'date-range', month: 3, startDay: 21, endDay: 26, source: 'Hafta' },
   { id: 'theatre-day', title: 'Dünya Tiyatrolar Günü', kind: 'fixed-day', month: 3, day: 27, source: 'Özel Gün' },
   { id: 'library-week', title: 'Kütüphane Haftası', kind: 'last-weekday-range', month: 3, weekday: 1, durationDays: 7, source: 'Hafta' },
+  { id: 'turkculuk-gunu', title: 'Türkçülük Günü', kind: 'fixed-day', month: 5, day: 3, source: 'Özel Gün' },
   { id: 'mothers-day', title: 'Anneler Günü', kind: 'nth-weekday', month: 5, weekday: 0, nth: 2, source: 'Özel Gün' },
   { id: 'genclik-haftasi', title: 'Gençlik Haftası', kind: 'date-range', month: 5, startDay: 15, endDay: 21, source: 'Hafta' },
   { id: 'istanbul-fethi', title: "İstanbul'un Fethi", kind: 'fixed-day', month: 5, day: 29, source: 'Özel Gün' },
@@ -226,3 +227,16 @@ export const collapseBuiltInSpecialDaysForList = (events: BuiltInSpecialDayEvent
     endDate: event.endDate && event.endDate !== event.date ? event.endDate : undefined,
   }));
 };
+
+const getSourceIdForYear = (id: string, year: number) => {
+  const yearToken = `-${year}`;
+  const yearIndex = id.indexOf(yearToken);
+  return yearIndex >= 0 ? id.slice(0, yearIndex) : id;
+};
+
+export const resolveBuiltInSpecialDayForSourceId = (
+  sourceId: string,
+  year: number,
+): CollapsedBuiltInSpecialDayEvent | null =>
+  collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYear(year))
+    .find((event) => getSourceIdForYear(event.id, year) === sourceId) || null;

@@ -14,6 +14,7 @@ import { useLanguage } from '@/context/LanguageContext';
 export default function RegisterScreen() {
   const { register } = useAuth();
   const { language, setLanguage, t } = useLanguage();
+  const [userName, setUserName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -21,6 +22,11 @@ export default function RegisterScreen() {
 
   const handleRegister = async () => {
     const normalizedEmail = email.trim().toLowerCase();
+    const normalizedName = userName.trim().replace(/\s+/g, ' ');
+    if (!normalizedName) {
+      Alert.alert('Eksik Bilgi', 'Ana sayfada görünecek adınızı yazın.');
+      return;
+    }
     if (!normalizedEmail || !password.trim()) {
       Alert.alert('Eksik Bilgi', 'E-posta ve şifre alanlarını doldurun.');
       return;
@@ -36,7 +42,7 @@ export default function RegisterScreen() {
 
     setIsLoading(true);
     try {
-      await register(normalizedEmail, password);
+      await register(normalizedEmail, password, normalizedName);
     } catch (error: any) {
       Alert.alert('Kayıt Hatası', getFirebaseAuthErrorMessage('register', error));
     } finally {
@@ -57,6 +63,16 @@ export default function RegisterScreen() {
         </View>
         <Text style={styles.title}>{t('register_title')}</Text>
         <Text style={styles.subtitle}>{t('register_subtitle')}</Text>
+
+        <AppInput
+          style={styles.input}
+          placeholder="Adınız"
+          autoCapitalize="words"
+          autoCorrect={false}
+          value={userName}
+          onChangeText={setUserName}
+          maxLength={40}
+        />
 
         <AppInput
           style={styles.input}

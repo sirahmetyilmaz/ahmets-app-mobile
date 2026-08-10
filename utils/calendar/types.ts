@@ -1,4 +1,4 @@
-﻿export type ReminderUnit = 'minute' | 'hour' | 'day';
+export type ReminderUnit = 'minute' | 'hour' | 'day';
 
 export interface EventReminder {
   amount: number;

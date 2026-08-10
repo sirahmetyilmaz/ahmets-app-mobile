@@ -28,8 +28,6 @@ import { getStorageJson, setStorageJson } from '@/utils/storage';
 import { DEEPL_TRANSLATE_URL, fetchWithWorkerAuth } from '@/utils/workerApi';
 
 const DB_NAME = 'en-tr-sozluk.db';
-const DEEPL_API_KEY = String(process.env.EXPO_PUBLIC_DEEPL_API_KEY || '').trim();
-const DIRECT_DEEPL_API_URL = 'https://api-free.deepl.com/v2/translate';
 const LEARNED_WORDS_KEY = '@CeviriScreen:learnedWords';
 const RECENT_SEARCHES_KEY = '@CeviriScreen:recentSearches';
 const LEARNED_WORDS_NOTIFICATION_CHANNEL_ID = 'learned_words_reminder_channel';
@@ -297,12 +295,10 @@ const CeviriScreen = () => {
 
     const fetchFromApi = async () => {
       console.log("DeepL API kullanılıyor.");
-      const useWorkerDeepL = Boolean(DEEPL_TRANSLATE_URL);
-      const hasDirectDeepLKey = Boolean(DEEPL_API_KEY && !DEEPL_API_KEY.startsWith("YOUR_") && DEEPL_API_KEY.length >= 30);
-      if (!useWorkerDeepL && !hasDirectDeepLKey) {
-        Alert.alert("API Anahtarı Eksik", "Lütfen .env içindeki EXPO_PUBLIC_DEEPL_API_KEY değerini ayarlayın. Şimdilik yerel sözlük kullanılacak.");
+      if (!DEEPL_TRANSLATE_URL) {
+        Alert.alert("Bağlantı Eksik", "Çeviri servisi için Worker adresi tanımlı değil. Şimdilik yerel sözlük kullanılacak.");
         fetchResultsFromDbOnly();
-        return; // API anahtarı yoksa veya hatalıysa burada dur
+        return;
       }
 
 
@@ -315,11 +311,10 @@ const CeviriScreen = () => {
       params.append('source_lang', sourceLang);
 
       try {
-        const response = await fetchWithWorkerAuth(useWorkerDeepL ? DEEPL_TRANSLATE_URL : DIRECT_DEEPL_API_URL, {
+        const response = await fetchWithWorkerAuth(DEEPL_TRANSLATE_URL, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            ...(useWorkerDeepL ? {} : { Authorization: `DeepL-Auth-Key ${DEEPL_API_KEY}` }),
           },
           body: params.toString(),
         });
@@ -390,7 +385,7 @@ const CeviriScreen = () => {
               if (detailedErrorMessage.toLowerCase().includes('legacy authentication method')) {
                 alertMessage = 'DeepL kimlik doğrulama yöntemi güncellendi. İstek artık header tabanlı gönderiliyor. Anahtarı kontrol edip tekrar dene. Yerel sözlük kullanılacak. (Hata: 403)';
               } else {
-                alertMessage = `DeepL API anahtarı geçersiz veya yetkilendirme başarısız oldu. Lütfen anahtarınızı kontrol edin. Yerel sözlük kullanılacak. (Hata: 403)`;
+                alertMessage = `Çeviri servisi yetkilendirilemedi. Yerel sözlük kullanılacak. (Hata: 403)`;
               }
             } else if (response.status === 429) {
                 alertTitle = "API Kullanım Limiti";

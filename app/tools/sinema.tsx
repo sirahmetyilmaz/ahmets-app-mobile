@@ -30,7 +30,6 @@ import { fetchWithWorkerAuth, OMDB_API_URL, TMDB_DISCOVER_API_URL } from '@/util
 const CINEMA_STORAGE_KEY = '@Sinema:list';
 const CINEMA_PAGE_SIZE = 16;
 const STORAGE_WRITE_DELAY_MS = 120;
-const OMDB_API_KEY = String(process.env.EXPO_PUBLIC_OMDB_API_KEY || '').trim();
 
 type CinemaType = 'Film' | 'Dizi';
 type CinemaStatus = 'İzleyeceğim' | 'İzliyorum' | 'İzledim';
@@ -64,14 +63,10 @@ type SuggestionItem = {
 type SuggestionSortMode = 'relevance' | 'trending' | 'tmdbDesc' | 'tmdbAsc' | 'yearDesc' | 'yearAsc' | 'title';
 
 const buildOmdbUrl = (params: Record<string, string>) => {
-  const baseUrl = OMDB_API_URL || 'https://www.omdbapi.com/';
-  const url = new URL(baseUrl);
+  const url = new URL(OMDB_API_URL);
   Object.entries(params).forEach(([key, value]) => {
     if (value) url.searchParams.set(key, value);
   });
-  if (!OMDB_API_URL && OMDB_API_KEY) {
-    url.searchParams.set('apikey', OMDB_API_KEY);
-  }
   return url.toString();
 };
 
@@ -945,8 +940,8 @@ export default function SinemaScreen() {
     }
     setIsFetchingSuggestions(true);
     try {
-      if (!OMDB_API_URL && !OMDB_API_KEY) {
-        Alert.alert(tx('API AyarÄ± Eksik', 'API Setting Missing'), tx('Film bulma iÃ§in Worker URL veya OMDb anahtarÄ± gerekli.', 'Worker URL or OMDb key is required for movie search.'));
+      if (!OMDB_API_URL) {
+        Alert.alert(tx('Bağlantı Eksik', 'Connection Missing'), tx('Film bulma servisi için Worker adresi gerekli.', 'A Worker URL is required for movie search.'));
         setSuggestions([]);
         return;
       }
@@ -990,7 +985,7 @@ export default function SinemaScreen() {
     setSuggestionApplied(true);
     if (suggestion.source === 'tmdb') return;
     try {
-      if (!OMDB_API_URL && !OMDB_API_KEY) return;
+      if (!OMDB_API_URL) return;
       const detailUrl = buildOmdbUrl({ i: suggestion.imdbId });
       const response = await fetchWithWorkerAuth(detailUrl);
       const detail = await response.json();

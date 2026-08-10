@@ -1,5 +1,6 @@
+import NetInfo from '@react-native-community/netinfo';
 import { router } from 'expo-router';
-import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, User } from 'firebase/auth';
+import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
@@ -7,14 +8,17 @@ import { Alert, AppState } from 'react-native';
 import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
 import { SYNC_STORAGE_KEYS } from '@/constants/syncStorageKeys';
 import { auth, firebaseEnabled, firebaseReady, firestoreDB } from '@/firebaseConfig';
+import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import { syncCalendarEventReminderNotifications } from '@/utils/calendar/notificationSync';
 import {
   backupSnapshotToAppMeta,
+  buildSyncDecisionEntries,
   fetchLegacyAppDataSnapshot,
   fetchModularCloudSnapshot,
   hasSnapshotData,
   migrateLegacySnapshotToCollections,
   snapshotsEqual,
+  type SyncDecisionEntry,
   type StorageSnapshot,
   uploadSnapshotToCollections,
 } from '@/utils/cloudSync';
@@ -31,19 +35,38 @@ import {
 const ACTIVE_USER_ID_KEY = '@Auth:activeUserId';
 const GUEST_MODE_KEY = '@Auth:guestMode';
 const PENDING_SYNC_KEYS_KEY = '@Sync:pendingKeys';
+const LAST_SYNC_AT_KEY = '@Sync:lastSuccessfulAt';
+const HOME_USER_NAME_KEY = '@HomeScreen:userName';
+const SPECIAL_EVENTS_KEY = '@TakvimScreen:specialEvents';
 const AUTO_SYNC_DEBOUNCE_MS = 900;
-const PERIODIC_SYNC_INTERVAL_MS = 20000;
+const PERIODIC_SYNC_INTERVAL_MS = 5 * 60 * 1000;
 const CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS = 1200;
+
+type ManagedSpecialEvent = {
+  sourceId: string;
+  title: string;
+  date: string;
+  endDate?: string;
+  source: 'Özel Gün' | 'Hafta';
+  updatedAt: number;
+  usesBuiltInRule?: boolean;
+};
 
 interface AuthContextType {
   user: User | null;
   isGuest: boolean;
   loading: boolean;
   isSyncing: boolean;
+  lastSyncAt: number | null;
+  pendingSyncCount: number;
+  syncError: string | null;
+  isOnline: boolean;
+  getSyncCenterSnapshot: () => Promise<{ checkedAt: number; entries: SyncDecisionEntry[] }>;
   continueAsGuest: () => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   forgotPassword: (email: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, userName?: string) => Promise<void>;
+  updateProfileName: (userName: string) => Promise<void>;
   changePassword: () => Promise<void>;
   logout: () => Promise<void>;
   syncNow: () => Promise<void>;
@@ -53,6 +76,59 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const isManagedSyncKey = (key: string): key is (typeof SYNC_STORAGE_KEYS)[number] =>
   SYNC_STORAGE_KEYS.includes(key as (typeof SYNC_STORAGE_KEYS)[number]);
+
+const normalizeProfileName = (value: string) => value.trim().replace(/\s+/g, ' ').slice(0, 40);
+
+function getAnnualSpecialDateForYear(date: string, year: number) {
+  const [, month, day] = date.split('-');
+  return `${year}-${month || '01'}-${day || '01'}`;
+}
+
+function getAnnualBuiltInSpecialSourceId(id: string, date: string) {
+  const yearToken = `-${date.slice(0, 4)}`;
+  const yearIndex = id.indexOf(yearToken);
+  return yearIndex >= 0 ? id.slice(0, yearIndex) : id;
+}
+
+function buildDefaultManagedSpecialEvents(): ManagedSpecialEvent[] {
+  const seedYear = new Date().getFullYear();
+  return collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYears([seedYear])).map((event) => ({
+    sourceId: getAnnualBuiltInSpecialSourceId(event.id, event.date),
+    title: event.title,
+    date: getAnnualSpecialDateForYear(event.date, 0),
+    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, 0) : undefined,
+    source: event.source,
+    updatedAt: Date.now(),
+    usesBuiltInRule: true,
+  }));
+}
+
+async function writeUserNameToCloud(userId: string, userName: string): Promise<void> {
+  if (!firebaseReady) return;
+  await setDoc(
+    doc(firestoreDB, 'users', userId, 'home', 'userName'),
+    {
+      key: HOME_USER_NAME_KEY,
+      value: userName,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
+
+async function writeDefaultSpecialEventsToCloud(userId: string, specialEventsValue: string): Promise<void> {
+  if (!firebaseReady) return;
+  await setDoc(
+    doc(firestoreDB, 'users', userId, 'calendar', 'specialEvents'),
+    {
+      key: SPECIAL_EVENTS_KEY,
+      value: specialEventsValue,
+      seededFrom: 'default-special-events',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true },
+  );
+}
 
 function safeParseJson(value: string): unknown {
   try {
@@ -110,21 +186,9 @@ function mergeStorageValue(cloudValue: string, localValue: string): string {
   return localValue;
 }
 
-function getParsedArrayLength(value?: string) {
-  if (typeof value !== 'string') return null;
-  const parsed = safeParseJson(value);
-  return Array.isArray(parsed) ? parsed.length : null;
-}
-
-function resolveCloudHydrationValue(cloudValue?: string, localValue?: string) {
+function resolveCloudHydrationValue(cloudValue?: string) {
   if (typeof cloudValue !== 'string') return undefined;
-  if (typeof localValue !== 'string' || cloudValue === localValue) return cloudValue;
-
-  const cloudLength = getParsedArrayLength(cloudValue);
-  const localLength = getParsedArrayLength(localValue);
-  if (cloudLength === null || localLength === null) return cloudValue;
-
-  return localLength > cloudLength ? mergeStorageValue(cloudValue, localValue) : cloudValue;
+  return cloudValue;
 }
 
 async function readLocalSnapshot(): Promise<StorageSnapshot> {
@@ -209,7 +273,7 @@ function buildResolvedSnapshot(
       continue;
     }
 
-    const resolvedValue = resolveCloudHydrationValue(cloudValue, localValue);
+    const resolvedValue = resolveCloudHydrationValue(cloudValue);
     if (typeof resolvedValue === 'string') {
       nextSnapshot[key] = resolvedValue;
     }
@@ -273,15 +337,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isGuest, setIsGuest] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
   const syncInFlightRef = useRef(false);
   const userRef = useRef<User | null>(null);
   const suppressAutoSyncRef = useRef(false);
+  const wasOfflineRef = useRef(false);
   const autoSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const calendarNotificationRefreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+
+  useEffect(() => {
+    void Promise.all([getStorageItem(LAST_SYNC_AT_KEY), readPendingSyncKeys()]).then(([storedAt, pendingKeys]) => {
+      const timestamp = Number(storedAt || 0);
+      setLastSyncAt(Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null);
+      setPendingSyncCount(pendingKeys.size);
+    });
+    return NetInfo.addEventListener((state) => {
+      setIsOnline(state.isConnected !== false && state.isInternetReachable !== false);
+    });
+  }, []);
+
+  const refreshSyncStatus = useCallback(async (error?: unknown) => {
+    const pendingKeys = await readPendingSyncKeys();
+    setPendingSyncCount(pendingKeys.size);
+    if (error) {
+      setSyncError(error instanceof Error ? error.message : 'Senkronizasyon tamamlanamadı.');
+      return;
+    }
+    if (pendingKeys.size > 0) {
+      setSyncError('Bazı değişiklikler henüz buluta kaydedilemedi.');
+      return;
+    }
+    const timestamp = Date.now();
+    await setStorageItem(LAST_SYNC_AT_KEY, String(timestamp));
+    setLastSyncAt(timestamp);
+    setSyncError(null);
+  }, []);
 
   const clearScheduledSync = useCallback(() => {
     if (!autoSyncTimeoutRef.current) return;
@@ -318,15 +415,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     syncInFlightRef.current = true;
     setIsSyncing(true);
     try {
-      return await uploadLocalToCloud(userId, options);
+      const result = await uploadLocalToCloud(userId, options);
+      await refreshSyncStatus();
+      return result;
     } catch (error) {
       console.error('Managed sync failed.', error);
+      await refreshSyncStatus(error);
       return false;
     } finally {
       syncInFlightRef.current = false;
       setIsSyncing(false);
     }
-  }, []);
+  }, [refreshSyncStatus]);
 
   const scheduleManagedSync = useCallback((reason: string) => {
     if (suppressAutoSyncRef.current) return;
@@ -353,11 +453,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const isUserChanged = previousUserId !== userId;
       const shouldKeepLocalOnFirstSignIn = previousUserId === null && guestModeFlag === 'true';
-      const hasLocal = hasSnapshotData(localSnapshot);
+      let resolvedLocalSnapshot = localSnapshot;
+      let hasLocal = hasSnapshotData(resolvedLocalSnapshot);
 
       if (isUserChanged && !shouldKeepLocalOnFirstSignIn) {
         await clearLocalSyncKeys();
         await clearPendingSyncKeys();
+        resolvedLocalSnapshot = {};
+        hasLocal = false;
       }
 
       let cloudSnapshot = await fetchModularCloudSnapshot(userId);
@@ -375,10 +478,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (shouldKeepLocalOnFirstSignIn || !isUserChanged) {
           const resolvedSnapshot = buildResolvedSnapshot(
             cloudSnapshot,
-            localSnapshot,
+            resolvedLocalSnapshot,
             pendingKeys,
             shouldKeepLocalOnFirstSignIn ? 'merge-pending' : 'local-pending',
           );
+          if (hasLocal && !snapshotsEqual(resolvedLocalSnapshot, resolvedSnapshot)) {
+            try {
+              await backupSnapshotToAppMeta(userId, resolvedLocalSnapshot, 'pre-cloud-hydration-local');
+            } catch (error) {
+              console.error('Local recovery backup could not be created before cloud hydration.', error);
+              throw error;
+            }
+          }
           await replaceLocalSnapshot(resolvedSnapshot);
 
           if (pendingKeys.size > 0 || (shouldKeepLocalOnFirstSignIn && hasLocal && !snapshotsEqual(resolvedSnapshot, cloudSnapshot))) {
@@ -405,12 +516,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       await setStorageItem(ACTIVE_USER_ID_KEY, userId);
+      await refreshSyncStatus();
       scheduleCalendarNotificationRefresh();
     } finally {
       suppressAutoSyncRef.current = false;
       setIsSyncing(false);
     }
-  }, [runManagedSync, scheduleCalendarNotificationRefresh]);
+  }, [refreshSyncStatus, runManagedSync, scheduleCalendarNotificationRefresh]);
 
   const syncNow = useCallback(async () => {
     if (!auth.currentUser) return;
@@ -419,9 +531,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [hydrateLocalFromCloudIfNeeded, scheduleCalendarNotificationRefresh]);
 
   useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      return;
+    }
+    if (!wasOfflineRef.current || !user || AppState.currentState !== 'active') return;
+
+    wasOfflineRef.current = false;
+    clearScheduledSync();
+    void hydrateLocalFromCloudIfNeeded(user.uid).catch((error) => {
+      console.error('Bağlantı geri geldiğinde senkron hatası:', error);
+    });
+  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, isOnline, user]);
+
+  useEffect(() => {
     const unsubscribe = subscribeToStorageChanges(({ key }) => {
       if (!isManagedSyncKey(key) || suppressAutoSyncRef.current) return;
-      void markPendingSyncKey(key);
+      void markPendingSyncKey(key)
+        .then(() => readPendingSyncKeys())
+        .then((keys) => setPendingSyncCount(keys.size));
       scheduleManagedSync('storage-change');
       if (key === '@TakvimScreen:customEvents') {
         scheduleCalendarNotificationRefresh();
@@ -504,14 +632,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) return;
 
     const intervalId = setInterval(() => {
-      if (suppressAutoSyncRef.current) return;
-      void hydrateLocalFromCloudIfNeeded(user.uid);
+      if (!isOnline || AppState.currentState !== 'active' || suppressAutoSyncRef.current) return;
+      void hydrateLocalFromCloudIfNeeded(user.uid).catch((error) => {
+        console.error('Periyodik senkron hatası:', error);
+      });
     }, PERIODIC_SYNC_INTERVAL_MS);
 
     return () => {
       clearInterval(intervalId);
     };
-  }, [hydrateLocalFromCloudIfNeeded, user]);
+  }, [hydrateLocalFromCloudIfNeeded, isOnline, user]);
 
   const continueAsGuest = useCallback(async () => {
     await setStorageItem(GUEST_MODE_KEY, 'true');
@@ -552,26 +682,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const register = useCallback(async (email: string, password: string) => {
+  const register = useCallback(async (email: string, password: string, userName?: string) => {
     if (!firebaseReady) {
       Alert.alert('Kayıt Oluşturulamadı', 'Firebase yapılandırması eksik veya başlatılamadı.');
       return;
     }
     setLoading(true);
     try {
+      const normalizedName = normalizeProfileName(userName || '');
+      const defaultSpecialEventsValue = JSON.stringify(buildDefaultManagedSpecialEvents());
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      if (normalizedName) {
+        await updateProfile(userCredential.user, { displayName: normalizedName });
+        await setStorageItem(HOME_USER_NAME_KEY, normalizedName);
+        await markPendingSyncKey(HOME_USER_NAME_KEY);
+        await writeUserNameToCloud(userCredential.user.uid, normalizedName);
+      }
       await setDoc(
         doc(firestoreDB, 'users', userCredential.user.uid),
         {
           email,
+          displayName: normalizedName || null,
           createdAt: serverTimestamp(),
         },
         { merge: true },
       );
+      await writeDefaultSpecialEventsToCloud(userCredential.user.uid, defaultSpecialEventsValue);
+      await setStorageItem(SPECIAL_EVENTS_KEY, defaultSpecialEventsValue);
+      await markPendingSyncKey(SPECIAL_EVENTS_KEY);
     } catch (error) {
       setLoading(false);
       Alert.alert('Kayıt Oluşturulamadı', getFirebaseAuthErrorMessage('register', error));
       throw error;
+    }
+  }, [refreshSyncStatus]);
+
+  const updateProfileName = useCallback(async (userName: string) => {
+    if (!firebaseReady || !auth.currentUser) {
+      Alert.alert('Ad Güncellenemedi', 'Adınızı değiştirmek için oturum açık bir hesap gerekli.');
+      return;
+    }
+
+    const normalizedName = normalizeProfileName(userName);
+    if (!normalizedName) {
+      Alert.alert('Eksik Bilgi', 'Ad alanı boş olamaz.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      await updateProfile(auth.currentUser, { displayName: normalizedName });
+      await setStorageItem(HOME_USER_NAME_KEY, normalizedName);
+      await markPendingSyncKey(HOME_USER_NAME_KEY);
+      await setDoc(
+        doc(firestoreDB, 'users', auth.currentUser.uid),
+        {
+          email: auth.currentUser.email,
+          displayName: normalizedName,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      await writeUserNameToCloud(auth.currentUser.uid, normalizedName);
+      setUser(auth.currentUser);
+    } catch (error) {
+      Alert.alert('Ad Güncellenemedi', getFirebaseAuthErrorMessage('register', error));
+      throw error;
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -587,13 +765,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (auth.currentUser) {
-      try {
-        if (firebaseEnabled) {
-          clearScheduledSync();
-          await runManagedSync(auth.currentUser.uid, { reason: 'logout-sync' });
+      if (firebaseEnabled) {
+        clearScheduledSync();
+        await runManagedSync(auth.currentUser.uid, { reason: 'logout-sync' });
+        const pendingKeys = await readPendingSyncKeys();
+        if (pendingKeys.size > 0) {
+          Alert.alert(
+            'Çıkış Yapılamadı',
+            'Bekleyen değişiklikler buluta kaydedilemedi. Verilerin korunması için çıkış durduruldu. İnternet bağlantını kontrol edip tekrar dene.',
+          );
+          return;
         }
-      } catch (error) {
-        console.error('Çıkış öncesi yedekleme hatası:', error);
       }
     }
 
@@ -624,21 +806,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const getSyncCenterSnapshot = useCallback(async () => {
+    if (!user || isGuest) throw new Error('Senkron durumunu görmek için oturum gerekli.');
+    const [deviceSnapshot, cloudSnapshot, pendingKeys] = await Promise.all([
+      readLocalSnapshot(),
+      fetchModularCloudSnapshot(user.uid),
+      readPendingSyncKeys(),
+    ]);
+    return {
+      checkedAt: Date.now(),
+      entries: buildSyncDecisionEntries(deviceSnapshot, cloudSnapshot, pendingKeys),
+    };
+  }, [isGuest, user]);
+
   const value = useMemo<AuthContextType>(
     () => ({
       user,
       isGuest,
       loading,
       isSyncing,
+      lastSyncAt,
+      pendingSyncCount,
+      syncError,
+      isOnline,
+      getSyncCenterSnapshot,
       continueAsGuest,
       login,
       forgotPassword,
       register,
+      updateProfileName,
       changePassword,
       logout,
       syncNow,
     }),
-    [user, isGuest, loading, isSyncing, continueAsGuest, login, forgotPassword, register, changePassword, logout, syncNow],
+    [user, isGuest, loading, isSyncing, lastSyncAt, pendingSyncCount, syncError, isOnline, getSyncCenterSnapshot, continueAsGuest, login, forgotPassword, register, updateProfileName, changePassword, logout, syncNow],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

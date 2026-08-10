@@ -54,7 +54,7 @@ export const fetchWithWorkerAuth = async (input: string, init?: RequestInit) => 
   if (WORKER_BASE_URL && input.startsWith(WORKER_BASE_URL) && firebaseEnabled) {
     const currentUser = await waitForCurrentUser();
     if (!currentUser) {
-      throw new Error('Oturum hazÄ±r deÄŸil. API isteÄŸi iÃ§in giriÅŸ yapÄ±lmÄ±ÅŸ olmalÄ±.');
+      throw new Error('Oturum hazır değil. API isteği için giriş yapılmış olmalı.');
     }
     const token = await currentUser.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);

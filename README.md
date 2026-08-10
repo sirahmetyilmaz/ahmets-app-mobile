@@ -1,50 +1,62 @@
-# Welcome to your Expo app 👋
+# Ahmet's App Mobile
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Expo ve React Native tabanlı Ahmet's App mobil uygulaması. Web uygulamasıyla aynı Firebase hesabını, Firestore veri düzenini ve Cloudflare Worker API katmanını kullanır.
 
-## Get started
+## Kurulum
 
-1. Install dependencies
-
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```powershell
+cd C:\Users\RRR\Desktop\recto
+npm install
+npx expo start
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+Expo Go temel ekranların hızlı kontrolü için uygundur. Bildirim, OCR ve üretim davranışlarını doğrulamak için preview APK kullan.
 
-## Learn more
+## Ortam Değişkenleri
 
-To learn more about developing your project with Expo, look at the following resources:
+Yerel `.env` dosyasında şu alanlar bulunmalıdır:
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```text
+EXPO_PUBLIC_FIREBASE_API_KEY=
+EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN=
+EXPO_PUBLIC_FIREBASE_PROJECT_ID=
+EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET=
+EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
+EXPO_PUBLIC_FIREBASE_APP_ID=
+EXPO_PUBLIC_WORKER_BASE_URL=
+```
 
-## Join the community
+Firebase istemci ayarları gizli anahtar değildir. OpenRouter, DeepL, hava durumu, Google Calendar, OMDb ve TMDb gizli anahtarları mobil uygulamaya konmaz; Cloudflare Worker secret olarak tutulur.
 
-Join our community of developers creating universal apps.
+## Kontroller
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+```powershell
+npm run typecheck
+npm run lint
+npx expo-doctor
+```
+
+## Android Preview APK
+
+```powershell
+npx eas-cli login
+npx eas-cli build -p android --profile preview
+```
+
+Git kurulu değilse geçici olarak:
+
+```powershell
+$env:EAS_NO_VCS=1
+npx eas-cli build -p android --profile preview
+```
+
+## Veri Güvenliği
+
+- Web ve mobil aynı yönetilen veri anahtarlarını senkronlar.
+- Bekleyen yerel değişiklik buluta ulaşmadan çıkış yapılmaz.
+- Bulut, bekleyen yerel değişiklik yoksa doğru kaynak kabul edilir; silinen kayıt eski cihazdan geri gelmez.
+- Tam yedekler son 30 kayıtla, tek bölüm geçmişleri son 30 sürümle sınırlıdır.
+- Yeni yedekler içerik bütünlüğü ve bölüm sayısı doğrulanarak geri yüklenir.
+- Yedekler JSON olarak dışa aktarılabilir ve dosyadan geri alınabilir.
+
+Firestore kuralları yalnızca oturum sahibinin `users/{uid}` ağacına erişmesine izin vermelidir. Worker tüm API çağrılarında Firebase oturumunu doğrular ve kullanıcı bazlı istek sınırı uygular.

@@ -156,7 +156,7 @@ export default function CekilisScreen() {
 
   const filteredCinemaPool = useMemo(() => {
     return cinemaItems.filter((item) => {
-      if (item.status !== 'İzleyeceğim' && item.status !== 'Ä°zleyeceÄŸim') return false;
+      if (item.status !== 'İzleyeceğim') return false;
       if (item.category !== cinemaTypeFilter) return false;
       if (!item.title?.trim()) return false;
       if (cinemaGenreFilter !== 'Tümü') {
@@ -174,14 +174,14 @@ export default function CekilisScreen() {
   }, [cinemaGenreFilter, cinemaItems, cinemaTypeFilter, filmLengthFilter]);
 
   const cinemaTypeCounts = useMemo(() => ({
-    Film: cinemaItems.filter((item) => (item.status === 'İzleyeceğim' || item.status === 'Ä°zleyeceÄŸim') && item.category === 'Film').length,
-    Dizi: cinemaItems.filter((item) => (item.status === 'İzleyeceğim' || item.status === 'Ä°zleyeceÄŸim') && item.category === 'Dizi').length,
+    Film: cinemaItems.filter((item) => item.status === 'İzleyeceğim' && item.category === 'Film').length,
+    Dizi: cinemaItems.filter((item) => item.status === 'İzleyeceğim' && item.category === 'Dizi').length,
   }), [cinemaItems]);
 
   const cinemaGenreCounts = useMemo(() => {
     const counts: Record<string, number> = { Tümü: 0 };
     cinemaItems
-      .filter((item) => (item.status === 'İzleyeceğim' || item.status === 'Ä°zleyeceÄŸim') && item.category === cinemaTypeFilter)
+      .filter((item) => item.status === 'İzleyeceğim' && item.category === cinemaTypeFilter)
       .forEach((item) => {
         counts.Tümü += 1;
         (item.genre || '').split(',').map((token) => token.trim()).filter(Boolean).forEach((token) => {
@@ -194,7 +194,7 @@ export default function CekilisScreen() {
   const cinemaFilmLengthCounts = useMemo(() => {
     const counts: Record<FilmLengthFilter, number> = { Tümü: 0, 'Kısa Film': 0, 'Uzun Film': 0 };
     cinemaItems
-      .filter((item) => (item.status === 'İzleyeceğim' || item.status === 'Ä°zleyeceÄŸim') && item.category === 'Film')
+      .filter((item) => item.status === 'İzleyeceğim' && item.category === 'Film')
       .forEach((item) => {
         counts.Tümü += 1;
         const minutes = parseDurationToMinutes(item.duration);

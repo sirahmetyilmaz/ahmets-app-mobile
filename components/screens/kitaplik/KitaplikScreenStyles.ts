@@ -1,0 +1,410 @@
+import { StyleSheet } from 'react-native';
+
+export const styles = StyleSheet.create({
+  screenContent: {
+    paddingHorizontal: 0,
+    paddingTop: 0,
+  },
+  container: {
+    flex: 1,
+    backgroundColor: '#000000',
+  },
+  inner: {
+    padding: 24,
+    paddingBottom: 36,
+  },
+  section: {
+    backgroundColor: '#1C1C1E',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+  },
+  quickActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-start',
+  },
+  sectionTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    marginBottom: 10,
+  },
+  summaryBox: {
+    backgroundColor: '#1C1C1E',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+  },
+  summaryTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#FFFFFF',
+    marginBottom: 6,
+  },
+  summaryText: {
+    fontSize: 14,
+    color: '#D1D1D6',
+    marginBottom: 3,
+  },
+  input: {
+    height: 46,
+    borderRadius: 10,
+    backgroundColor: '#2C2C2E',
+    color: '#FFFFFF',
+    paddingHorizontal: 12,
+    fontSize: 15,
+    marginBottom: 10,
+  },
+  chipsContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginBottom: 10,
+    gap: 8,
+  },
+  chipButton: {
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    borderRadius: 16,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    backgroundColor: '#2C2C2E',
+  },
+  chipButtonActive: {
+    backgroundColor: '#0A84FF',
+    borderColor: '#0A84FF',
+  },
+  chipButtonText: {
+    color: '#D1D1D6',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  chipButtonTextActive: {
+    color: '#FFFFFF',
+  },
+  primaryButton: {
+    backgroundColor: '#0A84FF',
+    borderRadius: 10,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  primaryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: '700',
+    marginLeft: 6,
+  },
+  secondaryButton: {
+    backgroundColor: '#2F2F31',
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  secondaryButtonText: {
+    color: '#D1D1D6',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  bulkHint: {
+    color: '#8E8E93',
+    fontSize: 12,
+    marginBottom: 8,
+  },
+  bulkInput: {
+    minHeight: 110,
+    paddingTop: 12,
+  },
+  coverSuggestButton: {
+    marginBottom: 10,
+  },
+  coverLanguageRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  coverLanguageChip: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    backgroundColor: '#2C2C2E',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  coverLanguageChipActive: {
+    borderColor: '#0A84FF',
+    backgroundColor: '#0A84FF',
+  },
+  coverLanguageChipText: {
+    color: '#D1D1D6',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  coverLanguageChipTextActive: {
+    color: '#FFFFFF',
+  },
+  coverSuggestionsRow: {
+    marginBottom: 10,
+  },
+  suggestionAppliedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  suggestionAppliedText: {
+    color: '#B7C0CE',
+    fontSize: 13,
+    flex: 1,
+  },
+  suggestionAppliedLink: {
+    color: '#8FB9FF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  coverSuggestionCard: {
+    width: 112,
+    backgroundColor: '#2A2A2C',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    padding: 8,
+    marginRight: 8,
+  },
+  coverSuggestionImage: {
+    width: '100%',
+    height: 140,
+    borderRadius: 8,
+    backgroundColor: '#1A1A1A',
+    marginBottom: 6,
+  },
+  coverSuggestionTitle: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  coverSuggestionSubtitle: {
+    color: '#8E8E93',
+    fontSize: 11,
+    marginTop: 3,
+  },
+  bulkButtonWrap: {
+    marginTop: 4,
+    marginBottom: 2,
+  },
+  booksListSection: {
+    marginTop: 23,
+  },
+  loadingIndicator: {
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  dateActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  dateActionButton: {
+    flex: 1,
+    backgroundColor: '#2C2C2E',
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+  },
+  dateActionButtonText: {
+    color: '#D1D1D6',
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  bookMeta: {
+    color: '#9A9AA0',
+    fontSize: 12,
+    marginTop: 3,
+  },
+  filterRow: {
+    marginBottom: 10,
+  },
+  filterButton: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#3A3A3C',
+    backgroundColor: '#2C2C2E',
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    marginRight: 8,
+  },
+  filterButtonActive: {
+    backgroundColor: '#0A84FF',
+    borderColor: '#0A84FF',
+  },
+  filterButtonText: {
+    color: '#D1D1D6',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  filterButtonTextActive: {
+    color: '#FFFFFF',
+  },
+  bulkDeleteRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+    justifyContent: 'flex-end',
+  },
+  bulkDeleteButton: {
+    flex: 1,
+  },
+  emptyText: {
+    color: '#999999',
+    fontSize: 14,
+    marginTop: 4,
+  },
+  bookCard: {
+    backgroundColor: '#2C2C2E',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  bookCoverImage: {
+    width: 56,
+    height: 80,
+    borderRadius: 6,
+    marginRight: 10,
+    backgroundColor: '#1A1A1A',
+  },
+  bookCoverFallback: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  bookTextContainer: {
+    flex: 1,
+    marginRight: 8,
+  },
+  bookTitle: {
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  bookAuthor: {
+    color: '#C7C7CC',
+    fontSize: 13,
+    marginTop: 3,
+  },
+  subtleLabel: {
+    color: '#9DC3FF',
+    fontSize: 12,
+    marginTop: 2,
+    marginBottom: 6,
+    fontWeight: '700',
+  },
+  preferenceBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+    marginBottom: 2,
+  },
+  preferenceBadge: {
+    color: '#DDE9FF',
+    fontSize: 11,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#223652',
+    overflow: 'hidden',
+  },
+  inlinePreferenceRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+    marginBottom: 2,
+  },
+  inlineRatingInput: {
+    width: 104,
+    marginBottom: 0,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+  },
+  inlinePreferenceHint: {
+    color: '#8E8E93',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  bookDate: {
+    color: '#8E8E93',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  categoryBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    backgroundColor: '#0A84FF',
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '700',
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: 999,
+  },
+  bookActions: {
+    justifyContent: 'flex-start',
+    alignItems: 'flex-end',
+  },
+  statusButton: {
+    minWidth: 96,
+  },
+  miniActionButton: {
+    marginTop: 6,
+    minWidth: 96,
+  },
+  deleteButton: {
+    backgroundColor: '#FF453A',
+    borderRadius: 8,
+    padding: 8,
+    marginTop: 6,
+  },
+  listEndSpacer: {
+    height: 4,
+  },
+  loadMoreButton: {
+    marginTop: 4,
+  },
+  editModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    padding: 18,
+  },
+  editModalCard: {
+    backgroundColor: '#1C1C1E',
+    borderRadius: 12,
+    padding: 14,
+    maxHeight: '84%',
+  },
+  editModalTitle: {
+    color: '#FFFFFF',
+    fontSize: 17,
+    fontWeight: '700',
+    marginBottom: 12,
+  },
+  editModalButtonRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  editModalButton: {
+    flex: 1,
+  },
+});
+
+

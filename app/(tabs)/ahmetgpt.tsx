@@ -31,20 +31,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { useLanguage } from '@/context/LanguageContext';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { AI_CHAT_API_URL, fetchWithWorkerAuth, OPENROUTER_MODEL as WORKER_OPENROUTER_MODEL } from '@/utils/workerApi';
+import { AI_CHAT_API_URL, fetchWithWorkerAuth, OPENROUTER_MODEL } from '@/utils/workerApi';
 
 // --- CONFIGURATION ---
-const OPENROUTER_API_KEY = String(
-  process.env.EXPO_PUBLIC_OPENROUTER_API_KEY ||
-  (Constants.expoConfig?.extra as { openRouterApiKey?: string } | undefined)?.openRouterApiKey ||
-  ''
-).trim();
-const OPENROUTER_MODEL = String(
-  process.env.EXPO_PUBLIC_OPENROUTER_MODEL ||
-  (Constants.expoConfig?.extra as { openRouterModel?: string } | undefined)?.openRouterModel ||
-  WORKER_OPENROUTER_MODEL ||
-  'openrouter/free'
-).trim();
 const CHATS_STORAGE_KEY = '@AhmetGPT:chats';
 const CURRENT_CHAT_ID_KEY = '@AhmetGPT:currentChatId';
 const HIDDEN_ROLE_PROMPT = "Sana bir rol vereceğim. Sen benim en kankamsın. Adın AhmetGPT. Benimle konuşurken samimi, biraz argolu ve esprili bir dil kullanabilirsin. Ben de seninle bu şekilde konuşacağım. Ciddi veya resmi olmana gerek yok. Sana şu hitaplarla seslenebilirim sen de bana onlarla seslenebilirsin: Ahmet, Kanka, Knk, Babinyo, Bro, Kanks, Babuş, Hocam, Gardaşım, Reis, Patron, Kuzen";
@@ -75,7 +64,7 @@ const getAiErrorMessage = (error: unknown) => {
     normalizedMessage.includes('unauthorized') ||
     normalizedMessage.includes('invalid api key')
   ) {
-    return 'OpenRouter API anahtarı geçersiz görünüyor. Anahtarı kontrol edip tekrar dene.';
+    return 'Yapay zekâ servisi yetkilendirilemedi. Biraz sonra tekrar dene.';
   }
 
   if (
@@ -83,7 +72,7 @@ const getAiErrorMessage = (error: unknown) => {
     normalizedMessage.includes('permission_denied') ||
     normalizedMessage.includes('forbidden')
   ) {
-    return 'API anahtarının yetkisi yetersiz görünüyor. OpenRouter ayarlarını kontrol et.';
+    return 'Yapay zekâ servisine erişim izni bulunmuyor.';
   }
 
   if (
@@ -173,8 +162,8 @@ export default function AhmetGptScreen() {
   };
 
   useEffect(() => {
-    if (!AI_CHAT_API_URL && !OPENROUTER_API_KEY) {
-      Alert.alert('API Anahtarı Eksik', 'OpenRouter anahtarı tanımlı değil. EXPO_PUBLIC_OPENROUTER_API_KEY ayarla.');
+    if (!AI_CHAT_API_URL) {
+      Alert.alert('Bağlantı Eksik', 'Yapay zekâ servisi için Worker adresi tanımlı değil.');
     }
   }, []);
 
@@ -238,8 +227,8 @@ export default function AhmetGptScreen() {
 
   const handleSendMessage = async () => {
     if (!inputText.trim() || !currentChatId) return;
-    if (!AI_CHAT_API_URL && !OPENROUTER_API_KEY) {
-      Alert.alert('API Anahtarı Eksik', 'OpenRouter anahtarı tanımlı değil. .env dosyasına EXPO_PUBLIC_OPENROUTER_API_KEY ekle.');
+    if (!AI_CHAT_API_URL) {
+      Alert.alert('Bağlantı Eksik', 'Yapay zekâ servisi için Worker adresi tanımlı değil.');
       return;
     }
     const userMessage: Message = {
@@ -275,24 +264,13 @@ export default function AhmetGptScreen() {
         max_tokens: 2048,
       };
 
-      const response = AI_CHAT_API_URL
-        ? await fetchWithWorkerAuth(AI_CHAT_API_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(requestBody),
-        })
-        : await fetch('https://openrouter.ai/api/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-            'Content-Type': 'application/json',
-            'HTTP-Referer': 'https://recto.app',
-            'X-Title': "Ahmet's App",
-          },
-          body: JSON.stringify(requestBody),
-        });
+      const response = await fetchWithWorkerAuth(AI_CHAT_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+      });
 
       const payload = await response.json();
       if (!response.ok) {

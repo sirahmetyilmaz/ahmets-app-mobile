@@ -1,10 +1,12 @@
-﻿import { Ionicons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { isRunningInExpoGo } from 'expo';
 import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import DateTimePickerModal from "react-native-modal-datetime-picker";
+
+import { styles } from '@/components/screens/home/HomeScreenStyles';
 
 import { AppButton } from '@/components/ui/AppButton';
 import { AppCard } from '@/components/ui/AppCard';
@@ -15,555 +17,31 @@ import { AppScreen } from '@/components/ui/AppScreen';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
-import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
+import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import { getEventOccurrenceSpansInWindow, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId, type CalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
-import { getStorageItem, setStorageJson } from '@/utils/storage';
+import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
 import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, WEATHER_API_URL as WORKER_WEATHER_API_URL } from '@/utils/workerApi';
-// AsyncStorage Anahtarları
-const GOAL_KEY = '@HomeScreen:goal';
-const WEEKLY_CHECKLIST_KEY = '@HomeScreen:weeklyChecklist';
-const CHECKLIST_EXPANDED_KEY = '@HomeScreen:checklistExpanded';
-const COUNTDOWNS_ARRAY_KEY = '@HomeScreen:countdownsArray';
-const CUSTOM_EVENTS_KEY = '@TakvimScreen:customEvents';
-const FIXED_ANNUAL_EVENTS_KEY = '@TakvimScreen:fixedAnnualEvents';
-const SPECIAL_EVENTS_KEY = '@TakvimScreen:specialEvents';
-const BUILT_IN_SPECIAL_OVERRIDES_KEY = '@TakvimScreen:builtInSpecialOverrides';
-
-interface CountdownItem {
-  id: string;
-  title: string;
-  targetDate: Date;
-  remainingTimeText?: string;
-}
-
-interface GoalItem {
-  id: string;
-  text: string;
-  isPinned: boolean;
-  createdAt: number; // Eklenme zamanı sıralama için
-}
-
-interface WeeklyChecklistItem {
-  id: string;
-  text: string;
-  done: boolean;
-  category?: string;
-  note?: string;
-  focusToday?: boolean;
-  durationMinutes?: number | null;
-  createdAt?: number;
-  completedAt?: number;
-  deferredUntil?: number;
-  dateOverrideOriginalCreatedAt?: number;
-  dateOverrideMode?: 'today' | 'tomorrow';
-  restorePendingIndex?: number;
-  migratedFromGoalId?: string;
-}
-
-interface FixedAnnualEvent {
-  id: string;
-  month: string; // "01" - "12"
-  day: string;   // "01" - "31"
-  title: string;
-  type?: 'birthday' | 'myBirthday' | 'other'; // Tipi ekledik
-}
-
-interface UpcomingMonthlyEvent {
-  id: string;
-  date: string;
-  endDate?: string;
-  title: string;
-  source: string;
-  collectionId?: CalendarCollectionId;
-  recurring?: boolean;
-}
-
-type UpcomingEventFilter = 'Hepsi' | string;
-
-const UPCOMING_FILTER_ORDER: UpcomingEventFilter[] = ['Hepsi', 'Kişisel', 'Google', 'Özel Gün', 'Hafta'];
-
-interface TodaySpecialEvent {
-  id: string;
-  date: string;
-  title: string;
-}
-
-type ManagedSpecialEvent = {
-  sourceId: string;
-  title: string;
-  date: string;
-  endDate?: string;
-  source: 'Özel Gün' | 'Hafta';
-  updatedAt: number;
-};
-
-const getAnnualSpecialDateForYear = (date: string, year: number) => {
-  const [, month, day] = date.split('-');
-  return `${year}-${month || '01'}-${day || '01'}`;
-};
-
-const getAnnualBuiltInSpecialSourceId = (id: string, date: string) => {
-  const yearToken = `-${date.slice(0, 4)}`;
-  const yearIndex = id.indexOf(yearToken);
-  return yearIndex >= 0 ? id.slice(0, yearIndex) : id;
-};
-
-const buildDefaultManagedSpecialEvents = (): ManagedSpecialEvent[] => {
-  const seedYear = new Date().getFullYear();
-  return collapseBuiltInSpecialDaysForList(resolveBuiltInSpecialDaysForYears([seedYear])).map((event) => ({
-    sourceId: getAnnualBuiltInSpecialSourceId(event.id, event.date),
-    title: event.title,
-    date: getAnnualSpecialDateForYear(event.date, 0),
-    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, 0) : undefined,
-    source: event.source,
-    updatedAt: Date.now(),
-  }));
-};
-
-const loadManagedSpecialEventsFromStorage = async () => {
-  try {
-    const stored = await getStorageItem(SPECIAL_EVENTS_KEY);
-    if (stored !== null) {
-      const parsed = JSON.parse(stored);
-      return Array.isArray(parsed) ? parsed as ManagedSpecialEvent[] : [];
-    }
-    const legacy = await getStorageItem(BUILT_IN_SPECIAL_OVERRIDES_KEY);
-    if (legacy) {
-      const parsedLegacy = JSON.parse(legacy);
-      return Array.isArray(parsedLegacy) ? parsedLegacy as ManagedSpecialEvent[] : buildDefaultManagedSpecialEvents();
-    }
-  } catch {
-    // Fall back to the seeded list if the managed list is malformed.
-  }
-  return buildDefaultManagedSpecialEvents();
-};
-
-const expandManagedSpecialEventsForYears = (events: ManagedSpecialEvent[], years: number[]) =>
-  events.flatMap((event) => years.map((year) => ({
-    id: `special-${event.sourceId}-${year}`,
-    date: getAnnualSpecialDateForYear(event.date, year),
-    endDate: event.endDate ? getAnnualSpecialDateForYear(event.endDate, year) : undefined,
-    title: event.title,
-    source: event.source,
-  })));
-
-// HAVA DURUMU API
-const WEATHER_API_KEY = String(process.env.EXPO_PUBLIC_WEATHER_API_KEY || '').trim();
-const WEATHER_API_URL = (lat: number, lon: number, lang: 'tr' | 'en') => `https://api.openweathermap.org/data/3.0/onecall?lat=${lat}&lon=${lon}&appid=${WEATHER_API_KEY}&units=metric&lang=${lang}&exclude=minutely,daily,alerts`;
-// Google Calendar API Ayarları
-const GOOGLE_CALENDAR_API_KEY_INDEX: string = String(process.env.EXPO_PUBLIC_GOOGLE_CALENDAR_API_KEY || '').trim();
-const TURKISH_HOLIDAYS_CALENDAR_ID_INDEX = 'tr.turkish#holiday@group.v.calendar.google.com';
-type NotificationsModule = typeof import('expo-notifications');
-
-const loadNotificationsModule = async (): Promise<NotificationsModule | null> => {
-  if (isRunningInExpoGo()) return null;
-  return import('expo-notifications');
-};
-
-interface HourlyForecastItem {
-  dt: number;
-  time: string;
-  temp: string;
-  description: string;
-  icon: string;
-  feelsLike: number;
-  windSpeed: number;
-  humidity: number;
-  rainProbability: number;
-  outfitSuggestion: string;
-}
-
-interface WeatherData {
-  city: string;
-  current: {
-    temp: string;
-    description: string;
-    icon: string;
-    feelsLike: number;
-    windSpeed: number;
-    humidity: number;
-    rainProbability: number;
-  } | null;
-  hourly: HourlyForecastItem[];
-}
-
-const weatherCodeToDescription = (code: number) => {
-  if ([0].includes(code)) return 'Açık';
-  if ([1, 2, 3].includes(code)) return 'Parçalı bulutlu';
-  if ([45, 48].includes(code)) return 'Sisli';
-  if ([51, 53, 55, 56, 57].includes(code)) return 'Çisenti';
-  if ([61, 63, 65, 66, 67].includes(code)) return 'Yağmurlu';
-  if ([71, 73, 75, 77].includes(code)) return 'Karlı';
-  if ([80, 81, 82].includes(code)) return 'Sağanak';
-  if ([95, 96, 99].includes(code)) return 'Fırtına';
-  return 'Bulutlu';
-};
-
-const weatherCodeToIcon = (code: number) => {
-  if ([0].includes(code)) return '01d';
-  if ([1, 2].includes(code)) return '02d';
-  if ([3].includes(code)) return '03d';
-  if ([45, 48].includes(code)) return '50d';
-  if ([61, 63, 65, 80, 81, 82].includes(code)) return '10d';
-  if ([71, 73, 75, 77].includes(code)) return '13d';
-  if ([95, 96, 99].includes(code)) return '11d';
-  return '04d';
-};
-
-
-const BIRTHDAY_KEY = '@Settings:birthday';
-
-const formatDateTime = (timestamp?: number) => {
-  if (!timestamp) return 'Oluşturulma tarihi bilinmiyor';
-  return new Date(timestamp).toLocaleString('tr-TR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
-
-const normalizeChecklistCategory = (value?: string | null) => {
-  if (typeof value !== 'string') return '';
-  return value.trim().replace(/\s+/g, ' ');
-};
-
-const normalizeChecklistDurationMinutes = (value: unknown) => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  const normalized = Math.round(value);
-  return normalized > 0 ? normalized : null;
-};
-
-const normalizeChecklistNote = (value: unknown) => {
-  if (typeof value !== 'string') return '';
-  return value.trim();
-};
-
-const CHECKLIST_DURATION_PRESETS = [
-  { id: '1-day', labelTr: '1 gün', labelEn: '1 day', minutes: 24 * 60 },
-  { id: '2-day', labelTr: '2 gün', labelEn: '2 days', minutes: 2 * 24 * 60 },
-  { id: '3-day', labelTr: '3 gün', labelEn: '3 days', minutes: 3 * 24 * 60 },
-  { id: '1-week', labelTr: '1 hafta', labelEn: '1 week', minutes: 7 * 24 * 60 },
-  { id: '2-week', labelTr: '2 hafta', labelEn: '2 weeks', minutes: 14 * 24 * 60 },
-  { id: '1-month', labelTr: '1 ay', labelEn: '1 month', minutes: 30 * 24 * 60 },
-] as const;
-
-const getChecklistDurationPresetMinutes = (presetId?: string | null) =>
-  CHECKLIST_DURATION_PRESETS.find((preset) => preset.id === presetId)?.minutes ?? null;
-
-const getChecklistDurationPresetId = (durationMinutes?: number | null) =>
-  CHECKLIST_DURATION_PRESETS.find((preset) => preset.minutes === durationMinutes)?.id ?? '';
-
-const formatChecklistDuration = (durationMinutes?: number | null) => {
-  if (!durationMinutes || durationMinutes <= 0) return '';
-  const preset = CHECKLIST_DURATION_PRESETS.find((item) => item.minutes === durationMinutes);
-  if (preset) return preset.labelTr;
-  const days = Math.floor(durationMinutes / (24 * 60));
-  if (days > 0) return `${days} gün`;
-  const hours = Math.floor(durationMinutes / 60);
-  if (hours > 0) return `${hours} saat`;
-  return `${durationMinutes} dk`;
-};
-
-const formatChecklistRemainingTime = (item: WeeklyChecklistItem, language: 'tr' | 'en') => {
-  if (!item.durationMinutes || !item.createdAt) return '';
-  const dueAt = item.createdAt + item.durationMinutes * 60 * 1000;
-  const diff = dueAt - Date.now();
-  const absMinutes = Math.max(1, Math.ceil(Math.abs(diff) / (60 * 1000)));
-  const dayMinutes = 24 * 60;
-  const weekMinutes = 7 * dayMinutes;
-  const monthMinutes = 30 * dayMinutes;
-  const hourMinutes = 60;
-  const units = language === 'en'
-    ? [
-        { size: monthMinutes, singular: 'month', plural: 'months' },
-        { size: weekMinutes, singular: 'week', plural: 'weeks' },
-        { size: dayMinutes, singular: 'day', plural: 'days' },
-        { size: hourMinutes, singular: 'hour', plural: 'hours' },
-        { size: 1, singular: 'minute', plural: 'minutes' },
-      ]
-    : [
-        { size: monthMinutes, singular: 'ay', plural: 'ay' },
-        { size: weekMinutes, singular: 'hafta', plural: 'hafta' },
-        { size: dayMinutes, singular: 'gün', plural: 'gün' },
-        { size: hourMinutes, singular: 'saat', plural: 'saat' },
-        { size: 1, singular: 'dk', plural: 'dk' },
-      ];
-
-  let remaining = absMinutes;
-  const parts: string[] = [];
-  for (const unit of units) {
-    if (remaining < unit.size) continue;
-    const value = Math.floor(remaining / unit.size);
-    remaining -= value * unit.size;
-    parts.push(`${value} ${value === 1 ? unit.singular : unit.plural}`);
-    if (parts.length === 3) break;
-  }
-
-  const label = parts.join(' ') || `1 ${language === 'en' ? 'minute' : 'dk'}`;
-
-  if (diff >= 0) {
-    return language === 'en' ? `${label} left` : `${label} kaldı`;
-  }
-  return language === 'en' ? `${label} overdue` : `${label} gecikti`;
-};
-
-const CHECKLIST_CATEGORY_TONES = [
-  { backgroundColor: '#1D324D', borderColor: '#5A92D6', textColor: '#E4F0FF', activeBackgroundColor: '#21446D', activeBorderColor: '#84B9FF' },
-  { backgroundColor: '#243924', borderColor: '#58A56A', textColor: '#DBFBE3', activeBackgroundColor: '#2C5031', activeBorderColor: '#7BD68F' },
-  { backgroundColor: '#463221', borderColor: '#C8944D', textColor: '#FFEAD2', activeBackgroundColor: '#5B4129', activeBorderColor: '#F2B76B' },
-  { backgroundColor: '#3F263F', borderColor: '#B777C6', textColor: '#F9E1FF', activeBackgroundColor: '#55305C', activeBorderColor: '#D99AE8' },
-  { backgroundColor: '#2D3446', borderColor: '#7F94C7', textColor: '#E3EBFF', activeBackgroundColor: '#37415B', activeBorderColor: '#A1B5F2' },
-  { backgroundColor: '#3C2828', borderColor: '#CA7272', textColor: '#FFE1E1', activeBackgroundColor: '#553232', activeBorderColor: '#F29A9A' },
-] as const;
-
-const getChecklistCategoryTone = (category?: string) => {
-  const normalized = normalizeChecklistCategory(category);
-  if (!normalized) return CHECKLIST_CATEGORY_TONES[0];
-  const hash = Array.from(normalized).reduce((total, char) => total + char.charCodeAt(0), 0);
-  return CHECKLIST_CATEGORY_TONES[hash % CHECKLIST_CATEGORY_TONES.length];
-};
-
-const getTomorrowStart = (timestamp = Date.now()) => {
-  const tomorrow = new Date(timestamp);
-  tomorrow.setHours(0, 0, 0, 0);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  return tomorrow.getTime();
-};
-
-const getDayEnd = (mode: 'today' | 'tomorrow', timestamp = Date.now()) => {
-  const date = new Date(timestamp);
-  date.setHours(23, 59, 59, 999);
-  if (mode === 'tomorrow') {
-    date.setDate(date.getDate() + 1);
-  }
-  return date.getTime();
-};
-
-const isChecklistItemDeferred = (item: WeeklyChecklistItem, now = Date.now()) =>
-  !item.done && (item.dateOverrideMode === 'tomorrow' || (typeof item.deferredUntil === 'number' && item.deferredUntil > now));
-
-const clearChecklistDateOverride = (item: WeeklyChecklistItem): WeeklyChecklistItem => ({
-  ...item,
-  createdAt: typeof item.dateOverrideOriginalCreatedAt === 'number' ? item.dateOverrideOriginalCreatedAt : item.createdAt,
-  deferredUntil: undefined,
-  dateOverrideOriginalCreatedAt: undefined,
-  dateOverrideMode: undefined,
-  focusToday: false,
-});
-
-const applyChecklistDateOverride = (item: WeeklyChecklistItem, mode: 'today' | 'tomorrow', now = Date.now()): WeeklyChecklistItem => {
-  const dueAt = getDayEnd(mode, now);
-  const durationMs = (item.durationMinutes || 0) * 60 * 1000;
-  return {
-    ...item,
-    createdAt: dueAt - durationMs,
-    deferredUntil: mode === 'tomorrow' ? getTomorrowStart(now) : undefined,
-    dateOverrideOriginalCreatedAt: typeof item.dateOverrideOriginalCreatedAt === 'number' ? item.dateOverrideOriginalCreatedAt : item.createdAt,
-    dateOverrideMode: mode,
-    focusToday: mode === 'today',
-  };
-};
-
-const formatChecklistHistoryTime = (timestamp: number, language: 'tr' | 'en') => {
-  const locale = language === 'en' ? 'en-US' : 'tr-TR';
-  return new Date(timestamp).toLocaleString(locale, {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
-
-const normalizeGoalItem = (goal: unknown, index: number): GoalItem | null => {
-  if (typeof goal === 'string') {
-    const text = goal.trim();
-    if (!text) return null;
-    return {
-      id: `goal-migrated-${index}-${text}`,
-      text,
-      isPinned: false,
-      createdAt: Date.now() - index * 1000,
-    };
-  }
-  const typed = goal as Partial<GoalItem> | null;
-  if (!typed || typeof typed.text !== 'string' || !typed.text.trim()) return null;
-  return {
-    id: String(typed.id || `goal-${index}-${typed.text.trim()}`),
-    text: typed.text.trim(),
-    isPinned: Boolean(typed.isPinned),
-    createdAt: typeof typed.createdAt === 'number' ? typed.createdAt : Date.now() - index * 1000,
-  };
-};
-
-const normalizeChecklistItem = (item: Partial<WeeklyChecklistItem> | null | undefined, index: number): WeeklyChecklistItem | null => {
-  if (typeof item?.text !== 'string' || !item.text.trim()) return null;
-  return {
-    id: String(item.id || `checklist-${index}-${item.text.trim()}`),
-    text: item.text.trim(),
-    done: Boolean(item.done),
-    category: normalizeChecklistCategory(item.category),
-    note: normalizeChecklistNote(item.note),
-    focusToday: Boolean(item.focusToday),
-    durationMinutes: normalizeChecklistDurationMinutes(item.durationMinutes),
-    createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now() - index * 1000,
-    completedAt: typeof item.completedAt === 'number' ? item.completedAt : undefined,
-    deferredUntil: typeof item.deferredUntil === 'number' ? item.deferredUntil : undefined,
-    dateOverrideOriginalCreatedAt: typeof item.dateOverrideOriginalCreatedAt === 'number' ? item.dateOverrideOriginalCreatedAt : undefined,
-    dateOverrideMode: item.dateOverrideMode === 'today' || item.dateOverrideMode === 'tomorrow' ? item.dateOverrideMode : undefined,
-    restorePendingIndex: typeof item.restorePendingIndex === 'number' ? item.restorePendingIndex : undefined,
-    migratedFromGoalId: typeof item.migratedFromGoalId === 'string' ? item.migratedFromGoalId : undefined,
-  };
-};
-
-const sortChecklistByCompletion = (items: WeeklyChecklistItem[]) => items
-  .map((item, index) => ({ item, index }))
-  .sort((left, right) => {
-    if (left.item.done === right.item.done) return left.index - right.index;
-    return left.item.done ? 1 : -1;
-  })
-  .map(({ item }) => item);
-
-const toggleChecklistItemWithRestore = (items: WeeklyChecklistItem[], id: string) => {
-  const currentIndex = items.findIndex((item) => item.id === id);
-  if (currentIndex < 0) return items;
-  const currentItem = items[currentIndex];
-
-  if (!currentItem.done) {
-    const next = [...items];
-    next[currentIndex] = {
-      ...currentItem,
-      done: true,
-      completedAt: Date.now(),
-      restorePendingIndex: currentIndex,
-    };
-    return sortChecklistByCompletion(next);
-  }
-
-  const restoredItem: WeeklyChecklistItem = {
-    ...currentItem,
-    done: false,
-    completedAt: undefined,
-    restorePendingIndex: undefined,
-  };
-  const remaining = items.filter((item) => item.id !== id);
-  const pending = remaining.filter((item) => !item.done);
-  const completed = remaining.filter((item) => item.done);
-  const restoreIndex = typeof currentItem.restorePendingIndex === 'number' ? currentItem.restorePendingIndex : pending.length;
-  const boundedIndex = Math.max(0, Math.min(restoreIndex, pending.length));
-  const nextPending = [...pending];
-  nextPending.splice(boundedIndex, 0, restoredItem);
-  return [...nextPending, ...completed];
-};
-
-const mergeGoalsIntoChecklist = (checklist: WeeklyChecklistItem[], goals: GoalItem[]) => {
-  if (goals.length === 0) return checklist;
-  const existingIds = new Set(checklist.map((item) => item.id));
-  return [
-    ...checklist,
-    ...goals
-      .map((goal) => ({
-        id: `goal-migrated-${goal.id}`,
-        text: goal.text.trim(),
-        done: false,
-        category: '',
-        note: '',
-        focusToday: false,
-        durationMinutes: null,
-        createdAt: goal.createdAt,
-        migratedFromGoalId: goal.id,
-      }))
-      .filter((item) => item.text && !existingIds.has(item.id)),
-  ];
-};
-
-const isChecklistItemOverdue = (item: WeeklyChecklistItem, now = Date.now()) => {
-  if (item.done) return false;
-  if (!item.durationMinutes || !item.createdAt) return false;
-  return item.createdAt + item.durationMinutes * 60 * 1000 < now;
-};
-
-const getSeasonInfo = (language: 'tr' | 'en', date = new Date()) => {
-  const month = date.getMonth() + 1;
-  if (month === 12 || month <= 2) return { season: language === 'en' ? 'Winter' : 'Kış', icon: 'snow-outline' as const };
-  if (month >= 3 && month <= 5) return { season: language === 'en' ? 'Spring' : 'İlkbahar', icon: 'leaf-outline' as const };
-  if (month >= 6 && month <= 8) return { season: language === 'en' ? 'Summer' : 'Yaz', icon: 'sunny-outline' as const };
-  return { season: language === 'en' ? 'Autumn' : 'Sonbahar', icon: 'partly-sunny-outline' as const };
-};
-
-const getUpcomingCollectionLabel = (collectionId: CalendarCollectionId, language: 'tr' | 'en') => {
-  const found = CALENDAR_COLLECTIONS.find((item) => item.id === collectionId) || CALENDAR_COLLECTIONS[0];
-  return language === 'en' ? found.labelEn : found.labelTr;
-};
-
-const getUpcomingCollectionColors = (collectionId: CalendarCollectionId) => {
-  const color = CALENDAR_COLLECTIONS.find((item) => item.id === collectionId)?.color || '#3B82F6';
-  return {
-    borderColor: `${color}66`,
-    backgroundColor: `${color}1A`,
-    textColor: color,
-  };
-};
-
-const formatEventDateLabel = (startDate: string, language: 'tr' | 'en', endDate?: string) => {
-  const locale = language === 'en' ? 'en-US' : 'tr-TR';
-  const start = new Date(`${startDate}T00:00:00`);
-  if (Number.isNaN(start.getTime())) return startDate;
-
-  if (!endDate || endDate === startDate) {
-    return start.toLocaleDateString(locale, { day: 'numeric', month: 'long' });
-  }
-
-  const end = new Date(`${endDate}T00:00:00`);
-  if (Number.isNaN(end.getTime())) {
-    return start.toLocaleDateString(locale, { day: 'numeric', month: 'long' });
-  }
-
-  if (start.getFullYear() === end.getFullYear() && start.getMonth() === end.getMonth()) {
-    return `${start.getDate()}-${end.getDate()} ${end.toLocaleDateString(locale, { month: 'long' })}`;
-  }
-
-  return `${start.toLocaleDateString(locale, { day: 'numeric', month: 'long' })} - ${end.toLocaleDateString(locale, { day: 'numeric', month: 'long' })}`;
-};
-
-const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
-
-const addDays = (date: Date, days: number) => {
-  const result = new Date(date);
-  result.setDate(result.getDate() + days);
-  return result;
-};
-
-const getDayDifference = (fromDateKey: string, toDateKey: string) => {
-  const from = new Date(`${fromDateKey}T00:00:00`);
-  const to = new Date(`${toDateKey}T00:00:00`);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
-  return Math.round((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
-};
-
-const getUpcomingWindowLabel = (todayKey: string, eventDateKey: string, language: 'tr' | 'en') => {
-  const diff = getDayDifference(todayKey, eventDateKey);
-  if (diff === null) return language === 'en' ? 'Upcoming' : 'Yakında';
-  if (diff <= 7) return language === 'en' ? 'This week' : 'Bu hafta';
-  if (diff <= 14) return language === 'en' ? 'Next week' : 'Gelecek hafta';
-  if (diff <= 21) return language === 'en' ? 'In 2-3 weeks' : '2-3 hafta içinde';
-  return language === 'en' ? 'Later this month' : 'Ay bitmeden';
-};
-
-const getUpcomingSourceLabel = (source: UpcomingMonthlyEvent['source'], language: 'tr' | 'en') => {
-  if (source === 'Google') return 'Google';
-  if (source === 'Kişisel') return language === 'en' ? 'Personal' : 'Kişisel';
-  if (source === 'Özel Gün') return language === 'en' ? 'Special Day' : 'Özel Gün';
-  return source;
-};
-
-const getUpcomingFilterLabel = (filter: UpcomingEventFilter, language: 'tr' | 'en') => {
-  if (filter === 'Hepsi') return language === 'en' ? 'All' : 'Hepsi';
-  return getUpcomingSourceLabel(filter, language);
-};
-
+import {
+  GOAL_KEY, WEEKLY_CHECKLIST_KEY, CHECKLIST_EXPANDED_KEY, COUNTDOWNS_ARRAY_KEY,
+  CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, SPECIAL_EVENTS_KEY, BUILT_IN_SPECIAL_OVERRIDES_KEY,
+  SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION, NEW_DEFAULT_SPECIAL_SOURCE_IDS, HOME_USER_NAME_KEY,
+  CountdownItem, GoalItem, WeeklyChecklistItem, FixedAnnualEvent,
+  UpcomingMonthlyEvent, UpcomingEventFilter, UPCOMING_FILTER_ORDER, TodaySpecialEvent,
+  ManagedSpecialEvent, getAnnualSpecialDateForYear, getAnnualBuiltInSpecialSourceId, buildDefaultManagedSpecialEvents,
+  upgradeManagedSpecialEventRules, mergeNewDefaultManagedSpecialEvents, loadManagedSpecialEventsFromStorage, expandManagedSpecialEventsForYears,
+  TURKISH_HOLIDAYS_CALENDAR_ID_INDEX, NotificationsModule, loadNotificationsModule, HourlyForecastItem,
+  WeatherData, weatherCodeToDescription, weatherCodeToIcon, BIRTHDAY_KEY,
+  formatDateTime, normalizeChecklistCategory, normalizeChecklistDurationMinutes, normalizeChecklistNote,
+  CHECKLIST_DURATION_PRESETS, getChecklistDurationPresetMinutes, getChecklistDurationPresetId, formatChecklistDuration,
+  formatChecklistRemainingTime, CHECKLIST_CATEGORY_TONES, getChecklistCategoryTone, getTomorrowStart,
+  getDayEnd, isChecklistItemDeferred, clearChecklistDateOverride, applyChecklistDateOverride,
+  formatChecklistHistoryTime, normalizeGoalItem, normalizeChecklistItem, sortChecklistByCompletion,
+  toggleChecklistItemWithRestore, mergeGoalsIntoChecklist, isChecklistItemOverdue, getSeasonInfo,
+  getUpcomingCollectionLabel, getUpcomingCollectionColors, formatEventDateLabel, startOfDay,
+  addDays, getDayDifference, getUpcomingWindowLabel, getUpcomingSourceLabel,
+  getUpcomingFilterLabel
+} from '@/components/screens/home/HomeScreenModel';
 export default function HomeScreen() {
   const { tx, language } = useLanguage();
   const { user, isGuest, loading: authLoading } = useAuth();
@@ -578,7 +56,7 @@ export default function HomeScreen() {
   //   { id: 'hardcoded-birthday-07-15', month: '07', day: '15', title: 'Doğum Günüm' }
   // ];
 
-  const userName = "Ahmet";
+  const [userName, setUserName] = useState('Ahmet');
   const [greeting, setGreeting] = useState('');
   const [goals, setGoals] = useState<GoalItem[]>([]); // Hedefler artık GoalItem objeleri olacak
   const [tempGoal, setTempGoal] = useState('');
@@ -607,6 +85,21 @@ export default function HomeScreen() {
   const [upcomingMonthlyEvents, setUpcomingMonthlyEvents] = useState<UpcomingMonthlyEvent[]>([]);
   const [activeUpcomingFilter, setActiveUpcomingFilter] = useState<UpcomingEventFilter>('Hepsi');
   const getOutfitSuggestionRef = useRef<(temp?: string, description?: string, feelsLike?: number, windSpeed?: number, humidity?: number, rainProbability?: number) => string>(() => '');
+
+  useFocusEffect(
+    useCallback(() => {
+      let isActive = true;
+      const loadUserName = async () => {
+        const storedName = await getStorageItem(HOME_USER_NAME_KEY);
+        if (!isActive) return;
+        setUserName(storedName || user?.displayName || 'Ahmet');
+      };
+      void loadUserName();
+      return () => {
+        isActive = false;
+      };
+    }, [user?.displayName]),
+  );
 
   useEffect(() => {
     const loadChecklistExpandedState = async () => {
@@ -943,7 +436,7 @@ export default function HomeScreen() {
     const fetchWeather = async () => {
       if (authLoading) return;
       if (WORKER_WEATHER_API_URL && (!user || isGuest)) {
-        setLocationError('Hava durumu iÃ§in oturum aÃ§Ä±k olmalÄ±.');
+        setLocationError('Hava durumu için oturum açık olmalı.');
         return;
       }
       let { status } = await Location.requestForegroundPermissionsAsync();
@@ -974,12 +467,12 @@ export default function HomeScreen() {
             console.warn("Reverse geocoding failed:", e);
         }
 
-        if (!WORKER_WEATHER_API_URL && !WEATHER_API_KEY) {
-          throw new Error('Hava durumu için Worker URL veya OpenWeather anahtarı gerekli.');
+        if (!WORKER_WEATHER_API_URL) {
+          throw new Error('Hava durumu için Worker adresi gerekli.');
         }
 
         let data: any;
-        if (WORKER_WEATHER_API_URL) {
+        {
           const params = new URLSearchParams({
             lat: String(latitude),
             lon: String(longitude),
@@ -1033,10 +526,6 @@ export default function HomeScreen() {
                 };
               }),
           };
-        } else {
-          const response = await fetch(WEATHER_API_URL(latitude, longitude, language));
-          if (!response.ok) { throw new Error('Hava durumu verisi alınamadı. API anahtarınızı veya One Call API 3.0 aboneliğinizi kontrol edin.'); }
-          data = await response.json();
         }
 
         if (data && data.current && data.hourly) { // One Call API yanıt yapısını kontrol et
@@ -1083,8 +572,8 @@ export default function HomeScreen() {
           console.error("Beklenmedik API yanıt yapısı veya One Call API hatası:", data);
           throw new Error(
             data.message && typeof data.message === 'string' && data.message.toLowerCase().includes("api key") ?
-            `API Anahtar Hatası: ${data.message}. Lütfen One Call API 3.0 için anahtarınızı kontrol edin.` :
-            'Hava durumu tahmin verisi formatı beklenenden farklı veya API anahtarı geçersiz.');
+            `Hava durumu servisi hatası: ${data.message}.` :
+            'Hava durumu tahmin verisi beklenen biçimde alınamadı.');
         }
       } catch (error: any) {
         console.error("Hava durumu hatası:", error);
@@ -1098,7 +587,7 @@ export default function HomeScreen() {
       }
     };
     fetchWeather();
-  }, [authLoading, isGuest, language, user?.uid]);
+  }, [authLoading, isGuest, language, tx, user]);
 
   const getOutfitSuggestion = useCallback((
     temp: string | undefined,
@@ -1293,16 +782,14 @@ export default function HomeScreen() {
           specialEvents.push({ id: `builtin-${event.id}`, date: event.date, title: event.title });
         });
 
-      if (GOOGLE_CALENDAR_API_URL || GOOGLE_CALENDAR_API_KEY_INDEX) {
+      if (GOOGLE_CALENDAR_API_URL) {
         if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
           setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
           return;
         }
         const todayStart = new Date(today.setHours(0, 0, 0, 0)).toISOString();
         const todayEnd = new Date(today.setHours(23, 59, 59, 999)).toISOString();
-        const url = GOOGLE_CALENDAR_API_URL
-          ? `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(todayStart)}&timeMax=${encodeURIComponent(todayEnd)}`
-          : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${todayStart}&timeMax=${todayEnd}&singleEvents=true&orderBy=startTime&maxResults=10`;
+        const url = `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(todayStart)}&timeMax=${encodeURIComponent(todayEnd)}`;
         try {
           const response = await fetchWithWorkerAuth(url);
           if (response.ok) {
@@ -1320,10 +807,10 @@ export default function HomeScreen() {
             }
           } else { console.error('Anasayfa Google Calendar API hatası:', response.status); }
         } catch (apiError) { console.error('Anasayfa Google Calendar tatilleri çekilirken hata:', apiError); }
-      } else { console.warn("Anasayfa: Google Calendar API Anahtarı girilmemiş."); }
+      } else { console.warn("Anasayfa: Google Calendar Worker adresi tanımlı değil."); }
     } catch (e) { console.error("Anasayfa için özel etkinlikler yüklenirken hata:", e); }
     setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
-  }, [authLoading, birthday, isGuest, language, tx, user?.uid]);
+  }, [authLoading, birthday, isGuest, language, tx, user]);
 
   const loadUpcomingMonthlyEvents = useCallback(async () => {
     const today = startOfDay(new Date());
@@ -1416,7 +903,7 @@ export default function HomeScreen() {
           });
         });
 
-      if (GOOGLE_CALENDAR_API_URL || GOOGLE_CALENDAR_API_KEY_INDEX) {
+      if (GOOGLE_CALENDAR_API_URL) {
         if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
           const uniqueSorted = Array.from(
             new Map(
@@ -1430,9 +917,7 @@ export default function HomeScreen() {
         }
         const rangeStart = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0);
         const rangeEnd = new Date(rangeEndDate.getFullYear(), rangeEndDate.getMonth(), rangeEndDate.getDate(), 23, 59, 59, 999);
-        const monthUrl = GOOGLE_CALENDAR_API_URL
-          ? `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(rangeStart.toISOString())}&timeMax=${encodeURIComponent(rangeEnd.toISOString())}`
-          : `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}/events?key=${GOOGLE_CALENDAR_API_KEY_INDEX}&timeMin=${rangeStart.toISOString()}&timeMax=${rangeEnd.toISOString()}&singleEvents=true&orderBy=startTime&maxResults=120`;
+        const monthUrl = `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(rangeStart.toISOString())}&timeMax=${encodeURIComponent(rangeEnd.toISOString())}`;
         try {
           const response = await fetchWithWorkerAuth(monthUrl);
           if (response.ok) {
@@ -1474,7 +959,7 @@ export default function HomeScreen() {
       ).values()
     );
     setUpcomingMonthlyEvents(uniqueSorted);
-  }, [authLoading, birthday, isGuest, user?.uid]);
+  }, [authLoading, birthday, isGuest, user]);
 
   useFocusEffect(
     useCallback(() => {
@@ -2285,827 +1770,4 @@ export default function HomeScreen() {
     </AppScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  screenContent: {
-    paddingHorizontal: 0,
-    paddingTop: 0,
-  },
-  container: { flex: 1, backgroundColor: '#000000', justifyContent: 'center' },
-  scrollContent: { flexGrow: 1, justifyContent: 'center' },
-  inner: { padding: 24, alignItems: 'center' },
-  mainAppIcon: {
-    width: 120,
-    height: 120,
-    marginBottom: -30,
-    resizeMode: 'contain',
-  },
-  greetingText: { fontSize: 26, fontWeight: '600', color: '#FFFFFF', textAlign: 'center', marginBottom: 30 },
-  hiddenLegacySection: { display: 'none' },
-  sectionContainer: { width: '100%', backgroundColor: '#1C1C1E', borderRadius: 10, padding: 20, marginBottom: 25 },
-  sectionTitle: { fontSize: 20, fontWeight: 'bold', color: '#007AFF', marginBottom: 15 },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 12,
-  },
-  sectionHeaderTitle: {
-    marginBottom: 0,
-  },
-  sectionToggleButton: {
-    minHeight: 32,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#343844',
-    backgroundColor: '#252528',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sectionToggleButtonText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#B7C2D6',
-  },
-  goalInput: { backgroundColor: '#2C2C2E', color: '#FFFFFF', paddingHorizontal: 15, paddingVertical: 12, borderRadius: 8, fontSize: 16, marginBottom: 10 },
-  saveGoalButton: { backgroundColor: '#007AFF', paddingVertical: 10, borderRadius: 8, alignItems: 'center', marginTop: 5, marginBottom: 10 },
-  infoBox: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8 },
-  infoText: { fontSize: 16, color: '#E0E0E0', marginLeft: 10, flexShrink: 1 },
-  upcomingEventsHint: {
-    fontSize: 13,
-    color: '#9AA7BD',
-    marginTop: -4,
-    marginBottom: 14,
-    lineHeight: 18,
-  },
-  upcomingFiltersScroll: {
-    marginBottom: 12,
-  },
-  upcomingFiltersRow: {
-    paddingRight: 8,
-  },
-  upcomingFilterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#343844',
-    color: '#B7C2D6',
-    fontSize: 13,
-    fontWeight: '700',
-    marginRight: 8,
-    overflow: 'hidden',
-  },
-  upcomingFilterChipActive: {
-    backgroundColor: '#1D324D',
-    borderColor: '#5A92D6',
-    color: '#E4F0FF',
-  },
-  upcomingEventsScrollContent: {
-    paddingRight: 8,
-  },
-  upcomingEventCard: {
-    width: 228,
-    minHeight: 172,
-    marginRight: 12,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#31343A',
-  },
-  upcomingEventCardTop: {
-    gap: 10,
-    marginBottom: 12,
-  },
-  upcomingEventDatePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#1D324D',
-  },
-  upcomingEventDateText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: '#D9E9FF',
-  },
-  upcomingEventWindowLabel: {
-    alignSelf: 'flex-start',
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#8FD0FF',
-    letterSpacing: 0.3,
-    textTransform: 'uppercase',
-  },
-  upcomingEventTitle: {
-    fontSize: 16,
-    fontWeight: '700',
-    color: '#F5F7FB',
-    lineHeight: 22,
-    flex: 1,
-  },
-  upcomingEventFooter: {
-    marginTop: 14,
-    flexDirection: 'row',
-    justifyContent: 'flex-start',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  upcomingEmptyState: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#31343A',
-  },
-  upcomingEmptyStateText: {
-    color: '#C3D3EA',
-    fontSize: 14,
-    flex: 1,
-    lineHeight: 20,
-  },
-  upcomingEventSourceBadge: {
-    marginLeft: 0,
-    alignSelf: 'flex-start',
-  },
-  upcomingHiddenBadge: {
-    display: 'none',
-  },
-  upcomingEventCollectionBadge: {
-    alignSelf: 'flex-start',
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
-  upcomingEventCollectionText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  upcomingRecurringBadge: {
-    marginLeft: 0,
-    alignSelf: 'flex-start',
-    backgroundColor: '#1E2F47',
-    color: '#A5B4FC',
-  },
-  eventSourceBadge: {
-    marginLeft: 8,
-    fontSize: 11,
-    fontWeight: '700',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    overflow: 'hidden',
-  },
-  eventSourceGoogle: {
-    backgroundColor: '#172A46',
-    color: '#93C5FD',
-  },
-  eventSourcePersonal: {
-    backgroundColor: '#281447',
-    color: '#DDD6FE',
-  },
-  eventSourceSpecialDay: {
-    backgroundColor: '#4B1832',
-    color: '#F9A8D4',
-  },
-  eventSourceSpecialWeek: {
-    backgroundColor: '#083344',
-    color: '#7DD3FC',
-  },
-  errorText: { fontSize: 14, color: '#ff3b30', marginLeft: 10, marginTop: 5 },
-  countdownItemContainer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#2C2C2E', padding: 15, borderRadius: 8, marginBottom: 10 },
-  countdownInfo: { flex: 1 },
-  countdownTitle: { fontSize: 17, fontWeight: '600', color: '#FFFFFF' },
-  countdownDisplay: { fontSize: 22, fontWeight: 'bold', color: '#00CF57', textAlign: 'center', marginVertical: 10 },
-  setCountdownButton: { backgroundColor: '#007AFF', paddingVertical: 12, borderRadius: 8, alignItems: 'center', marginTop: 10 },
-  instructions: { fontSize: 15, color: '#999', textAlign: 'center', marginTop: 40 },
-  modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0, 0, 0, 0.7)' },
-  modalView: { margin: 20, backgroundColor: '#1C1C1E', borderRadius: 20, padding: 25, alignItems: 'stretch', shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.25, shadowRadius: 4, elevation: 5, width: '90%' },
-  modalTitle: { fontSize: 22, fontWeight: 'bold', color: '#FFFFFF', marginBottom: 20, textAlign: 'center' },
-  modalInput: { height: 50, backgroundColor: '#2C2C2E', color: '#FFFFFF', paddingHorizontal: 15, borderRadius: 10, fontSize: 16, marginBottom: 15 },
-  modalButtonContainer: { flexDirection: 'row', gap: 10, marginTop: 20 },
-  modalButtonHalf: { flex: 1 },
-  datePickerButton: { height: 50, backgroundColor: '#2C2C2E', borderRadius: 10, justifyContent: 'center', paddingHorizontal: 15, marginBottom: 15 },
-  timePickerButton: { height: 50, backgroundColor: '#2C2C2E', borderRadius: 10, justifyContent: 'center', paddingHorizontal: 15, marginBottom: 15 },
-  dateTimePickerButtonText: { fontSize: 16, color: '#FFFFFF' },
-  deleteCountdownButton: { paddingLeft: 10 },
-  hourlyForecastContainer: { marginTop: 20 },
-  hourlyForecastTitle: { fontSize: 18, fontWeight: '600', color: '#FFFFFF', marginBottom: 10 },
-  hourlyItem: { backgroundColor: '#2C2C2E', borderRadius: 10, padding: 12, marginRight: 10, alignItems: 'center', width: 130, minHeight: 220 },
-  hourlyTime: { fontSize: 16, fontWeight: 'bold', color: '#FFFFFF' },
-  hourlyIcon: { marginVertical: 8 },
-  hourlyTemp: { fontSize: 18, fontWeight: '600', color: '#FFFFFF' },
-  hourlyDescription: { fontSize: 13, color: '#b0b0b0', textAlign: 'center', marginTop: 4, minHeight: 30 },
-  hourlyOutfitBox: { marginTop: 'auto', alignItems: 'center' },
-  hourlyOutfitSuggestion: { fontSize: 12, color: '#00CF57', textAlign: 'center', marginTop: 5 },
-  outingPlannerBox: {
-    marginTop: 12,
-    backgroundColor: '#252528',
-    borderRadius: 8,
-    padding: 10,
-  },
-  outingPlannerTitle: {
-    color: '#8FB9FF',
-    fontSize: 14,
-    fontWeight: '700',
-    marginBottom: 8,
-  },
-  outingInputsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  outingInput: {
-    flex: 1,
-    height: 42,
-    backgroundColor: '#2C2C2E',
-    color: '#FFFFFF',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    fontSize: 14,
-  },
-  outingAdviceRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginTop: 8,
-  },
-  outingAdviceText: {
-    color: '#DDE9FF',
-    fontSize: 13,
-    marginLeft: 8,
-    flex: 1,
-  },
-  goalsListContainer: {
-    marginTop: 15,
-  },
-  checklistListContainer: {
-    marginTop: 10,
-  },
-  checklistComposerCard: {
-    backgroundColor: '#18191C',
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 10,
-  },
-  checklistComposerRow: {
-    flexDirection: 'row',
-    gap: 8,
-    alignItems: 'center',
-  },
-  checklistComposerOptionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 10,
-  },
-  checklistPrimaryInput: {
-    marginBottom: 8,
-    paddingVertical: 10,
-  },
-  checklistCategoryInput: {
-    flex: 1,
-    marginBottom: 0,
-    paddingVertical: 10,
-  },
-  checklistQuickAddButton: {
-    minWidth: 88,
-    paddingVertical: 10,
-    marginTop: 0,
-    marginBottom: 0,
-  },
-  checklistNoteInput: {
-    marginTop: 8,
-    minHeight: 76,
-    paddingTop: 12,
-  },
-  checklistOptionChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#20252D',
-    borderWidth: 1,
-    borderColor: '#364152',
-  },
-  checklistOptionChipActive: {
-    backgroundColor: '#22405E',
-    borderColor: '#7DB7FF',
-  },
-  checklistOptionChipText: {
-    color: '#9FB0CA',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  checklistOptionChipTextActive: {
-    color: '#EAF4FF',
-  },
-  checklistCategoryPresetScroll: {
-    marginBottom: 10,
-  },
-  checklistCategoryPresetRow: {
-    paddingRight: 8,
-  },
-  checklistPresetChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#343844',
-    marginRight: 8,
-  },
-  checklistPresetChipActive: {
-    backgroundColor: '#1D324D',
-    borderColor: '#5A92D6',
-  },
-  checklistPresetChipText: {
-    color: '#B7C2D6',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  checklistPresetChipTextActive: {
-    color: '#E4F0FF',
-  },
-  goalListItem: {
-    flexDirection: 'row',
-    alignItems: 'flex-start', // Uzun metinler için daha iyi
-    backgroundColor: '#2C2C2E',
-    padding: 12,
-    borderRadius: 8,
-    marginBottom: 8,
-  },
-  goalText: {
-    fontSize: 16,
-    color: '#E0E0E0',
-  },
-  checklistDoneText: {
-    textDecorationLine: 'line-through',
-    color: '#7FA38A',
-  },
-  checklistItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#2C2C2E',
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    marginBottom: 8,
-  },
-  checklistText: {
-    fontSize: 15,
-    color: '#E0E0E0',
-    lineHeight: 20,
-  },
-  checklistToggleButton: {
-    marginRight: 8,
-    padding: 0,
-  },
-  checklistCategoriesScroll: {
-    marginBottom: 10,
-  },
-  checklistDurationScroll: {
-    marginBottom: 10,
-  },
-  checklistCategoriesRow: {
-    paddingRight: 8,
-  },
-  checklistDurationRow: {
-    paddingRight: 8,
-  },
-  checklistDurationPresetChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#343844',
-    marginRight: 8,
-  },
-  checklistDurationPresetChipActive: {
-    backgroundColor: '#193526',
-    borderColor: '#3FA767',
-  },
-  checklistDurationPresetText: {
-    color: '#B7C2D6',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  checklistDurationPresetTextActive: {
-    color: '#DDFBE8',
-  },
-  checklistCategoryChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#343844',
-    marginRight: 8,
-  },
-  checklistCategoryChipActive: {
-    backgroundColor: '#1D324D',
-    borderColor: '#5A92D6',
-  },
-  checklistCategoryLabelButton: {
-    paddingRight: 6,
-  },
-  checklistCategoryDeleteButton: {
-    width: 20,
-    height: 20,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#30343C',
-  },
-  checklistCategoryChipText: {
-    color: '#B7C2D6',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  checklistCategoryChipTextActive: {
-    color: '#E4F0FF',
-  },
-  checklistFilterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: '#252528',
-    borderWidth: 1,
-    borderColor: '#343844',
-    marginRight: 8,
-  },
-  checklistFilterChipActive: {
-    backgroundColor: '#213047',
-    borderColor: '#6AA4F8',
-  },
-  checklistFilterChipText: {
-    color: '#B7C2D6',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  checklistFilterChipTextActive: {
-    color: '#E6F0FF',
-  },
-  checklistTodayPanel: {
-    backgroundColor: '#141C28',
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: '#2B405B',
-    padding: 14,
-    marginBottom: 12,
-  },
-  checklistTodayPanelHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: 10,
-    gap: 10,
-  },
-  checklistTodayPanelTitleWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  checklistTodayPanelIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#3C341A',
-    borderWidth: 1,
-    borderColor: '#72652B',
-  },
-  checklistTodayPanelTitle: {
-    color: '#F4F8FF',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  checklistTodayPanelSubtitle: {
-    marginTop: 2,
-    color: '#92A7C6',
-    fontSize: 12,
-  },
-  checklistTodayPanelCount: {
-    color: '#DDEBFF',
-    fontSize: 12,
-    fontWeight: '700',
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#1F3048',
-    overflow: 'hidden',
-  },
-  checklistTodayStatsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 10,
-  },
-  checklistTodayStatCard: {
-    flex: 1,
-    borderRadius: 14,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    backgroundColor: '#1A2432',
-    borderWidth: 1,
-    borderColor: '#27364A',
-  },
-  checklistTodayStatValue: {
-    color: '#F4F8FF',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  checklistTodayStatLabel: {
-    marginTop: 4,
-    color: '#8FA5C4',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  checklistTodayPanelItemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: '#1A2432',
-    borderWidth: 1,
-    borderColor: '#243347',
-    marginTop: 6,
-  },
-  checklistTodayPanelBullet: {
-    width: 8,
-    height: 8,
-    borderRadius: 999,
-    backgroundColor: '#FFD770',
-  },
-  checklistTodayPanelItem: {
-    color: '#D5E3F8',
-    fontSize: 13,
-    lineHeight: 20,
-    flex: 1,
-  },
-  checklistCancelButton: {
-    marginTop: -2,
-    marginBottom: 10,
-  },
-  checklistDraggableItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#232427',
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    marginBottom: 7,
-  },
-  checklistDraggableItemActive: {
-    backgroundColor: '#323238',
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 3,
-  },
-  checklistOverdueItem: {
-    borderWidth: 1,
-    borderColor: '#8F3A3A',
-    backgroundColor: '#3A2326',
-  },
-  checklistMoveButtons: {
-    marginRight: 4,
-    gap: 4,
-  },
-  checklistMoveButton: {
-    width: 28,
-    height: 22,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#252A33',
-  },
-  checklistMoveButtonDisabled: {
-    backgroundColor: '#1A1E24',
-  },
-  checklistEditButton: {
-    padding: 0,
-    marginLeft: 4,
-  },
-  checklistMetaRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 8,
-  },
-  checklistNoteText: {
-    color: '#A4B6D1',
-    fontSize: 13,
-    lineHeight: 18,
-    marginTop: 4,
-    backgroundColor: '#1B212C',
-    borderWidth: 1,
-    borderColor: '#273243',
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  checklistMetaChip: {
-    backgroundColor: '#1D324D',
-    color: '#D9E9FF',
-    fontSize: 12,
-    fontWeight: '700',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    overflow: 'hidden',
-  },
-  checklistDurationChip: {
-    backgroundColor: '#1C3A2A',
-    color: '#B8F5D0',
-  },
-  checklistRemainingChip: {
-    backgroundColor: '#1D324D',
-    color: '#D9E9FF',
-  },
-  checklistTodayChip: {
-    backgroundColor: '#3D3A1E',
-    color: '#FFF2B3',
-  },
-  checklistDeferredChip: {
-    backgroundColor: '#2D3446',
-    color: '#D7E4FF',
-  },
-  checklistOverdueChip: {
-    backgroundColor: '#6A1E24',
-    color: '#FFD5D8',
-  },
-  checklistInlineActionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 10,
-  },
-  checklistInlineActionChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: '#1B212A',
-    borderWidth: 1,
-    borderColor: '#303B4A',
-  },
-  checklistInlineActionChipActive: {
-    backgroundColor: '#22405E',
-    borderColor: '#7DB7FF',
-  },
-  checklistInlineActionText: {
-    color: '#9FB0CA',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  checklistInlineActionTextActive: {
-    color: '#EAF4FF',
-  },
-  checklistHintText: {
-    fontSize: 13,
-    color: '#9AA7BD',
-    lineHeight: 19,
-    marginTop: 10,
-  },
-  checklistCollapsedHintText: {
-    fontSize: 12,
-    color: '#7F8CA3',
-    lineHeight: 18,
-    marginTop: 10,
-  },
-  checklistSummaryRow: {
-    marginTop: 12,
-    gap: 6,
-  },
-  checklistSummaryText: {
-    color: '#D7E1F1',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  checklistHistoryCard: {
-    marginTop: 12,
-    padding: 14,
-    borderRadius: 18,
-    backgroundColor: '#151A22',
-    borderWidth: 1,
-    borderColor: '#283241',
-    gap: 8,
-  },
-  checklistHistoryHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 4,
-    gap: 10,
-  },
-  checklistHistoryTitleWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flex: 1,
-  },
-  checklistHistoryIcon: {
-    width: 30,
-    height: 30,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#1E2940',
-    borderWidth: 1,
-    borderColor: '#31425E',
-  },
-  checklistHistoryTitle: {
-    color: '#F4F8FF',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  checklistHistorySubtitle: {
-    marginTop: 2,
-    color: '#8EA1BF',
-    fontSize: 12,
-  },
-  checklistHistoryCount: {
-    minWidth: 28,
-    textAlign: 'center',
-    color: '#E7EEF9',
-    fontSize: 12,
-    fontWeight: '800',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#202A38',
-    overflow: 'hidden',
-  },
-  checklistHistoryItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: '#1A202A',
-    borderWidth: 1,
-    borderColor: '#252F3C',
-  },
-  checklistHistoryCheck: {
-    width: 24,
-    height: 24,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#1E3D2D',
-    borderWidth: 1,
-    borderColor: '#33664A',
-  },
-  checklistHistoryItemTitle: {
-    color: '#E7EEF9',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  checklistHistoryItemMeta: {
-    color: '#8EA1BF',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  goalTextContainer: {
-    flex: 1,
-  },
-  goalCreatedAtText: {
-    color: '#A0A0A0',
-    fontSize: 12,
-    marginTop: 6,
-  },
-  deleteGoalButton: {
-    marginLeft: 'auto', // Sağa yaslamak için
-    padding: 0,
-  },
-  flagPinButton: {
-    marginRight: 6,
-    padding: 0,
-  },
-});
 

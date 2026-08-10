@@ -2,7 +2,7 @@
   "expo": {
     "name": "Ahmet's App",
     "slug": "recto",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "recto",
@@ -13,7 +13,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#080B10"
       },
       "edgeToEdgeEnabled": true,
       "package": "com.recthor.recto"
@@ -31,7 +31,7 @@
           "image": "./assets/images/icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff"
+          "backgroundColor": "#080B10"
         }
       ],
       [

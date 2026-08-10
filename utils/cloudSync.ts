@@ -26,6 +26,30 @@ export type RestorableBackupSummary = {
   approxBytes: number;
   changedKeys: string[];
   counts: Record<string, number>;
+  hasChecksum: boolean;
+};
+export type SnapshotChangeStatus = 'added' | 'removed' | 'changed' | 'unchanged';
+export type SnapshotComparisonEntry = {
+  key: string;
+  label: string;
+  status: SnapshotChangeStatus;
+  currentCount: number | null;
+  targetCount: number | null;
+};
+export type SnapshotComparison = {
+  entries: SnapshotComparisonEntry[];
+  addedCount: number;
+  removedCount: number;
+  changedCount: number;
+  unchangedCount: number;
+};
+export type SyncDecisionEntry = {
+  key: string;
+  label: string;
+  decision: 'device' | 'cloud' | 'same';
+  detail: string;
+  deviceCount: number | null;
+  cloudCount: number | null;
 };
 
 type CloudSyncDescriptor = {
@@ -83,9 +107,51 @@ const KEY_VERSION_RETENTION_COUNT = 30;
 const AUTO_BACKUP_MIN_INTERVAL_MS = 30 * 60 * 1000;
 const KEY_VERSION_MIN_INTERVAL_MS = 10 * 60 * 1000;
 const BACKUP_SCHEMA_VERSION = 4;
+const MAX_FIRESTORE_VALUE_BYTES = 900 * 1024;
 const KEY_DOC_ID_PREFIX = 'k_';
 const AUTO_BACKUP_THROTTLE_KEY = '@Backup:lastAutomaticBackupAt';
 const KEY_VERSION_THROTTLE_PREFIX = '@Backup:lastKeyVersionAt:';
+
+const STORAGE_KEY_LABELS: Partial<Record<SyncStorageKey, string>> = {
+  '@Archive:items': 'Arşiv',
+  '@HomeScreen:goal': 'Ana hedef',
+  '@HomeScreen:weeklyChecklist': 'Checklist',
+  '@HomeScreen:countdownsArray': 'Sayaçlar',
+  '@HomeScreen:draft': 'Ana sayfa taslağı',
+  '@HomeScreen:weatherCity': 'Hava durumu şehri',
+  '@HomeScreen:weatherDistrict': 'Hava durumu ilçesi',
+  '@HomeScreen:weatherNeighborhood': 'Hava durumu mahallesi',
+  '@HomeScreen:userName': 'Profil adı',
+  '@TakvimScreen:customEvents': 'Takvim etkinlikleri',
+  '@TakvimScreen:fixedAnnualEvents': 'Yıllık sabit tarihler',
+  '@TakvimScreen:specialEvents': 'Özel gün ve haftalar',
+  '@TakvimScreen:builtInSpecialOverrides': 'Özel gün tercihleri',
+  '@TakvimScreen:draft': 'Takvim taslağı',
+  '@Settings:birthday': 'Doğum günü ayarı',
+  '@Settings:language': 'Dil ayarı',
+  '@CeviriScreen:learnedWords': 'Öğrenilen kelimeler',
+  '@CeviriScreen:recentSearches': 'Çeviri geçmişi',
+  '@AhmetGPT:chats': 'Sohbetler',
+  '@AhmetGPT:currentChatId': 'Aktif sohbet',
+  '@TtsScreen:text': 'Metin okuma metni',
+  '@TtsScreen:settings': 'Metin okuma ayarları',
+  '@AhmetApp:notesArray': 'Notlar',
+  '@AhmetApp:notesTrash': 'Not çöp kutusu',
+  '@AhmetApp:notesDraft': 'Not taslağı',
+  '@Kitaplik:books': 'Kitaplık',
+  '@Kitaplik:draft': 'Kitaplık taslağı',
+  '@OrtalamaApp:vizeYuzde': 'Vize yüzdesi',
+  '@OrtalamaApp:finalYuzde': 'Final yüzdesi',
+  '@OrtalamaApp:passingAverage': 'Geçme notu',
+  '@OrtalamaApp:minFinalGrade': 'Minimum final notu',
+  '@MetinAnaliz:text': 'Metin analizi',
+  '@Cekilis:state': 'Çekilişler',
+  '@Sinema:list': 'Sinema listesi',
+  '@Sinema:draft': 'Sinema taslağı',
+  '@Finance:krediKartiAsgariDraft': 'Asgari ödeme taslağı',
+  '@Finance:krediKartiGecikmeDraft': 'Gecikme faizi taslağı',
+  '@Finance:taksitliNakitAvansDraft': 'Nakit avans taslağı',
+};
 
 const keyToDocId = (key: string) => `${KEY_DOC_ID_PREFIX}${encodeURIComponent(key).replace(/\./g, '%2E')}`;
 
@@ -133,6 +199,41 @@ const shouldCreateKeyVersion = async (key: SyncStorageKey) => {
 
 export const hasSnapshotData = (snapshot: StorageSnapshot) => Object.keys(snapshot).length > 0;
 
+const getUtf8ByteLength = (value: string) => {
+  let bytes = 0;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0) || 0;
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+};
+
+export const getSnapshotChecksum = (snapshot: StorageSnapshot) => {
+  let hash = 0x811c9dc5;
+  const input = Object.keys(snapshot)
+    .sort((left, right) => left.localeCompare(right))
+    .map((key) => `${key}\u0000${snapshot[key]}\u0000`)
+    .join('');
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `fnv1a32:${hash.toString(16).padStart(8, '0')}`;
+};
+
+export const validateStorageSnapshot = (snapshot: StorageSnapshot) => {
+  const knownKeys = new Set<string>(SYNC_STORAGE_KEYS);
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (!knownKeys.has(key)) throw new Error(`Yedekte desteklenmeyen bir bölüm var: ${key}`);
+    if (typeof value !== 'string') throw new Error(`Yedek bölümü metin biçiminde değil: ${key}`);
+    const valueBytes = getUtf8ByteLength(value);
+    if (valueBytes > MAX_FIRESTORE_VALUE_BYTES) {
+      throw new Error(`${key} bölümü Firestore belge sınırına çok yakın (${Math.ceil(valueBytes / 1024)} KB). Kayıt güvenlik için durduruldu.`);
+    }
+  }
+  return snapshot;
+};
+
 export const parseReadableValue = (value: string): FirestoreReadableValue => {
   try {
     return JSON.parse(value) as FirestoreReadableValue;
@@ -162,6 +263,102 @@ export const snapshotsEqual = (left: StorageSnapshot, right: StorageSnapshot) =>
   const rightKeys = Object.keys(right);
   if (leftKeys.length !== rightKeys.length) return false;
   return leftKeys.every((key) => right[key] === left[key]);
+};
+
+export const getStorageKeyLabel = (key: string) =>
+  STORAGE_KEY_LABELS[key as SyncStorageKey] || key.replace(/^@/, '').replace(':', ' / ');
+
+export const getStorageValueCount = (value?: string): number | null => {
+  if (typeof value !== 'string') return 0;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (Array.isArray(parsed)) return parsed.length;
+    if (parsed && typeof parsed === 'object') return Object.keys(parsed as Record<string, unknown>).length;
+  } catch {
+    // Plain text settings are represented without an item count.
+  }
+  return null;
+};
+
+export const compareStorageSnapshots = (
+  currentSnapshot: StorageSnapshot,
+  targetSnapshot: StorageSnapshot,
+): SnapshotComparison => {
+  const keys = [...new Set([...SYNC_STORAGE_KEYS, ...Object.keys(currentSnapshot), ...Object.keys(targetSnapshot)])];
+  const entries = keys.map<SnapshotComparisonEntry>((key) => {
+    const currentValue = currentSnapshot[key];
+    const targetValue = targetSnapshot[key];
+    let status: SnapshotChangeStatus = 'unchanged';
+    if (typeof currentValue !== 'string' && typeof targetValue === 'string') status = 'added';
+    else if (typeof currentValue === 'string' && typeof targetValue !== 'string') status = 'removed';
+    else if (currentValue !== targetValue) status = 'changed';
+    return {
+      key,
+      label: getStorageKeyLabel(key),
+      status,
+      currentCount: getStorageValueCount(currentValue),
+      targetCount: getStorageValueCount(targetValue),
+    };
+  });
+
+  return {
+    entries,
+    addedCount: entries.filter((entry) => entry.status === 'added').length,
+    removedCount: entries.filter((entry) => entry.status === 'removed').length,
+    changedCount: entries.filter((entry) => entry.status === 'changed').length,
+    unchangedCount: entries.filter((entry) => entry.status === 'unchanged').length,
+  };
+};
+
+export const buildSyncDecisionEntries = (
+  deviceSnapshot: StorageSnapshot,
+  cloudSnapshot: StorageSnapshot,
+  pendingKeys: ReadonlySet<string>,
+): SyncDecisionEntry[] => {
+  const entries: SyncDecisionEntry[] = [];
+  for (const key of SYNC_STORAGE_KEYS) {
+    const deviceValue = deviceSnapshot[key];
+    const cloudValue = cloudSnapshot[key];
+    if (typeof deviceValue !== 'string' && typeof cloudValue !== 'string') continue;
+
+    if (deviceValue === cloudValue) {
+      entries.push({
+        key,
+        label: getStorageKeyLabel(key),
+        decision: 'same',
+        detail: 'Cihaz ve bulut aynı.',
+        deviceCount: getStorageValueCount(deviceValue),
+        cloudCount: getStorageValueCount(cloudValue),
+      });
+      continue;
+    }
+
+    if (pendingKeys.has(key)) {
+      entries.push({
+        key,
+        label: getStorageKeyLabel(key),
+        decision: 'device',
+        detail: typeof deviceValue === 'string'
+          ? 'Cihazdaki bekleyen değişiklik korunacak ve buluta gönderilecek.'
+          : 'Cihazdaki silme işlemi korunacak ve buluta uygulanacak.',
+        deviceCount: getStorageValueCount(deviceValue),
+        cloudCount: getStorageValueCount(cloudValue),
+      });
+      continue;
+    }
+
+    entries.push({
+      key,
+      label: getStorageKeyLabel(key),
+      decision: 'cloud',
+      detail: typeof cloudValue === 'string'
+        ? 'Bekleyen yerel değişiklik olmadığı için buluttaki kayıt korunacak.'
+        : 'Bulutta kayıt olmadığı için cihazdaki eski kopya kaldırılacak.',
+      deviceCount: getStorageValueCount(deviceValue),
+      cloudCount: getStorageValueCount(cloudValue),
+    });
+  }
+  return entries;
 };
 
 const getSnapshotApproxBytes = (snapshot: StorageSnapshot) => JSON.stringify(snapshot).length;
@@ -198,6 +395,7 @@ export const createRestorableBackup = async (
   changedKeys: string[] = Object.keys(snapshot),
 ) => {
   if (!firestoreDB || !hasSnapshotData(snapshot)) return null;
+  validateStorageSnapshot(snapshot);
   const backupId = createBackupId();
   const backupRef = doc(firestoreDB, 'users', uid, 'backups', backupId);
   const keys = Object.keys(snapshot).sort((left, right) => left.localeCompare(right, 'tr'));
@@ -211,6 +409,7 @@ export const createRestorableBackup = async (
     changedKeys: [...new Set(changedKeys)].sort((left, right) => left.localeCompare(right, 'tr')),
     counts: getSnapshotCounts(snapshot),
     approxBytes: getSnapshotApproxBytes(snapshot),
+    checksum: getSnapshotChecksum(snapshot),
     createdAt: serverTimestamp(),
   });
 
@@ -311,19 +510,45 @@ export const fetchRestorableBackups = async (uid: string): Promise<RestorableBac
       approxBytes: typeof data.approxBytes === 'number' ? data.approxBytes : 0,
       changedKeys: Array.isArray(data.changedKeys) ? data.changedKeys.filter((key): key is string => typeof key === 'string') : [],
       counts: data.counts && typeof data.counts === 'object' ? data.counts as Record<string, number> : {},
+      hasChecksum: typeof data.checksum === 'string' && data.checksum.length > 0,
     };
   });
 };
 
 export const fetchRestorableBackupSnapshot = async (uid: string, backupId: string): Promise<StorageSnapshot> => {
   if (!firestoreDB) return {};
-  const itemsSnapshot = await getDocs(collection(firestoreDB, 'users', uid, 'backups', backupId, 'items'));
+  const backupRef = doc(firestoreDB, 'users', uid, 'backups', backupId);
+  const [backupDoc, itemsSnapshot] = await Promise.all([
+    getDoc(backupRef),
+    getDocs(collection(backupRef, 'items')),
+  ]);
+  if (!backupDoc.exists()) throw new Error('Yedek üst bilgisi bulunamadı.');
+  const metadata = backupDoc.data();
   const snapshot: StorageSnapshot = {};
+  const seenKeys = new Set<string>();
   itemsSnapshot.forEach((itemDoc) => {
     const data = itemDoc.data();
     const key = typeof data.key === 'string' ? data.key : docIdToKey(itemDoc.id);
-    if (typeof data.value === 'string') snapshot[key] = data.value;
+    if (seenKeys.has(key)) throw new Error(`Yedekte yinelenen bölüm var: ${key}`);
+    seenKeys.add(key);
+    if (typeof data.value !== 'string') throw new Error(`Yedek bölümü okunamadı: ${key}`);
+    snapshot[key] = data.value;
   });
+  const expectedKeyCount = typeof metadata.keyCount === 'number' ? metadata.keyCount : null;
+  if (expectedKeyCount !== null && expectedKeyCount !== itemsSnapshot.size) {
+    throw new Error(`Yedek eksik: ${expectedKeyCount} bölüm beklenirken ${itemsSnapshot.size} bölüm bulundu.`);
+  }
+  if (Array.isArray(metadata.keys)) {
+    const expectedKeys = metadata.keys.filter((key): key is string => typeof key === 'string').sort();
+    const actualKeys = Object.keys(snapshot).sort();
+    if (expectedKeys.length !== actualKeys.length || expectedKeys.some((key, index) => key !== actualKeys[index])) {
+      throw new Error('Yedek bölüm listesi bütünlük kontrolünden geçemedi.');
+    }
+  }
+  validateStorageSnapshot(snapshot);
+  if (typeof metadata.checksum === 'string' && metadata.checksum !== getSnapshotChecksum(snapshot)) {
+    throw new Error('Yedek içerik bütünlüğü doğrulanamadı.');
+  }
   return snapshot;
 };
 
@@ -376,6 +601,7 @@ export const uploadSnapshotToCollections = async (
   previousSnapshot: StorageSnapshot,
 ) => {
   if (!firestoreDB) return { uploaded: false };
+  validateStorageSnapshot(nextSnapshot);
   const batch = writeBatch(firestoreDB);
   let hasChanges = false;
   const versionedKeys: SyncStorageKey[] = [];
@@ -425,6 +651,7 @@ export const uploadSnapshotToCollections = async (
 
 export const restoreSnapshotToCloud = async (uid: string, snapshot: StorageSnapshot, reason = 'manual-restore') => {
   if (!firestoreDB || !hasSnapshotData(snapshot)) return { restored: false };
+  validateStorageSnapshot(snapshot);
   const currentSnapshot = await fetchModularCloudSnapshot(uid);
   if (hasSnapshotData(currentSnapshot)) {
     await createRestorableBackup(uid, currentSnapshot, `${reason}-pre-restore`, Object.keys(snapshot));
@@ -459,6 +686,7 @@ export const transactManagedJsonValue = async <T,>(
     }
 
     const nextValue = updater(currentValue);
+    validateStorageSnapshot({ [key]: JSON.stringify(nextValue) });
     if (typeof rawValue === 'string') {
       transaction.set(doc(collection(firestoreDB, 'users', uid, 'keyVersions', keyToDocId(key), 'versions')), {
         key,

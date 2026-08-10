@@ -1,4 +1,4 @@
-﻿import { Platform, StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 
 const CALENDAR_SYSTEM_FONT = Platform.OS === 'ios' ? 'System' : 'sans-serif';
 
