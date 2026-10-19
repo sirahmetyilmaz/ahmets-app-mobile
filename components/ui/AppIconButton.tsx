@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleProp, StyleSheet, TouchableOpacity, View, ViewStyle } from 'react-native';
+import { Insets, StyleProp, StyleSheet, TouchableOpacity, View, ViewStyle } from 'react-native';
 
 import { uiColors, uiRadius } from '@/constants/uiTheme';
 
@@ -14,7 +14,10 @@ interface AppIconButtonProps {
   size?: AppIconButtonSize;
   variant?: AppIconButtonVariant;
   style?: StyleProp<ViewStyle>;
+  /** Strongly recommended: icon-only buttons need a label for screen readers. */
   accessibilityLabel?: string;
+  accessibilityHint?: string;
+  hitSlop?: number | Insets;
 }
 
 export function AppIconButton({
@@ -26,14 +29,19 @@ export function AppIconButton({
   variant = 'ghost',
   style,
   accessibilityLabel,
+  accessibilityHint,
+  hitSlop = 8,
 }: AppIconButtonProps) {
   return (
     <TouchableOpacity
       onPress={onPress}
       onLongPress={onLongPress}
       disabled={disabled}
+      hitSlop={hitSlop}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled }}
       style={[styles.base, sizeStyles[size], variantStyles[variant], disabled ? styles.disabled : null, style]}
     >
       <View style={styles.iconWrap}>{icon}</View>
@@ -43,6 +51,8 @@ export function AppIconButton({
 
 const styles = StyleSheet.create({
   base: {
+    minWidth: 44,
+    minHeight: 44,
     borderRadius: uiRadius.md,
     alignItems: 'center',
     justifyContent: 'center',
@@ -56,14 +66,16 @@ const styles = StyleSheet.create({
   },
 });
 
+// minWidth/minHeight (44) in `base` keep the touch target accessible for both sizes;
+// hitSlop extends it further without changing layout.
 const sizeStyles = StyleSheet.create({
   md: {
-    width: 38,
-    height: 38,
+    width: 44,
+    height: 44,
   },
   sm: {
-    width: 32,
-    height: 32,
+    width: 44,
+    height: 44,
   },
 });
 

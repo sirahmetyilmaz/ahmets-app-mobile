@@ -1,33 +1,63 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
+import { NoteActionsMenu, type NoteMenuItem } from '@/components/screens/notes/NoteActionsMenu';
 import { AppCard } from '@/components/ui/AppCard';
 import { AppHeader } from '@/components/ui/AppHeader';
+import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { useSnackbar } from '@/components/ui/Snackbar';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import {
+  ARCHIVE_AUTO_CLEANUP_OPTIONS,
+  ARCHIVE_ITEMS_KEY,
+  ARCHIVE_SOURCE_ROUTES,
   COUNTDOWNS_ARRAY_KEY,
   CUSTOM_EVENTS_KEY,
   KITAPLIK_BOOKS_KEY,
+  NOTES_TRASH_KEY,
   SINEMA_LIST_KEY,
   WEEKLY_CHECKLIST_KEY,
   buildDynamicArchiveItems,
   getArchiveReasonLabel,
   getArchiveSourceLabel,
   loadArchiveItems,
-  saveArchiveItems,
+  pruneStoredArchiveItems,
+  markArchiveAutoCleanupRun,
+  readArchiveAutoCleanupDays,
+  reinsertStoredArchiveItems,
+  removeStoredArchiveItems,
+  shouldRunArchiveAutoCleanup,
+  writeArchiveAutoCleanupDays,
+  type ArchiveAutoCleanupDays,
   type ArchiveItem,
   type ArchiveReason,
   type ArchiveSource,
 } from '@/utils/archive';
-import { getStorageJson, setStorageJson } from '@/utils/storage';
+import { haptic } from '@/utils/haptics';
+import {
+  NOTES_ARRAY_KEY,
+  isNotesListWritable,
+  loadNotes,
+  normalizeNote,
+  notifyNotesChanged,
+  restoreNoteFromTrash,
+  saveNotes,
+  type DeletedNoteItem,
+  type NoteItem,
+} from '@/utils/notesStorage';
+import { getStorageItem, notifyCloudDataUpdated, setStorageJson } from '@/utils/storage';
 
 const GOAL_KEY = '@HomeScreen:goal';
 const FIXED_ANNUAL_EVENTS_KEY = '@TakvimScreen:fixedAnnualEvents';
 
-const SOURCE_FILTERS: Array<'all' | ArchiveSource> = ['all', 'goal', 'checklist', 'countdown', 'calendar', 'note', 'book', 'cinema'];
-const REASON_FILTERS: Array<'all' | ArchiveReason> = ['all', 'deleted', 'completed', 'expired', 'past', 'trash'];
+const SOURCE_FILTERS: ('all' | ArchiveSource)[] = ['all', 'goal', 'checklist', 'countdown', 'calendar', 'note', 'book', 'cinema'];
+const REASON_FILTERS: ('all' | ArchiveReason)[] = ['all', 'deleted', 'completed', 'expired', 'past', 'trash'];
+const RELOAD_KEYS = [ARCHIVE_ITEMS_KEY, WEEKLY_CHECKLIST_KEY, COUNTDOWNS_ARRAY_KEY, CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, NOTES_TRASH_KEY, KITAPLIK_BOOKS_KEY, SINEMA_LIST_KEY, GOAL_KEY];
 
 const getArchiveSignature = (item: Pick<ArchiveItem, 'source' | 'originalId'>) => `${item.source}:${item.originalId}`;
 
@@ -41,28 +71,130 @@ const isFixedAnnualPayload = (value: unknown): value is { id?: string; month: st
   'day' in value &&
   !('date' in value);
 
+const isDeletedNotePayload = (value: unknown): value is DeletedNoteItem =>
+  typeof value === 'object' && value !== null && 'note' in value && typeof (value as DeletedNoteItem).note === 'object' && (value as DeletedNoteItem).note !== null;
+
+const isNotePayload = (value: unknown): value is NoteItem =>
+  typeof value === 'object' && value !== null && 'content' in value && typeof (value as NoteItem).content === 'string';
+
+const canRestore = (item: ArchiveItem, isStored: boolean) => {
+  if (!item.payload) return false;
+  if (item.source === 'note') return isDeletedNotePayload(item.payload) || (isStored && isNotePayload(item.payload));
+  return isStored;
+};
+
+const monthKey = (timestamp: number) => {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? 'none' : `${date.getFullYear()}-${date.getMonth()}`;
+};
+
 export default function ArsivScreen() {
-  const { tx } = useLanguage();
+  const { tx, language } = useLanguage();
+  const { showSnackbar } = useSnackbar();
+  const router = useRouter();
+  const dateLocale = language === 'en' ? 'en-US' : 'tr-TR';
+  const sourceLabel = useCallback(
+    (source: ArchiveSource) => {
+      if (language !== 'en') return getArchiveSourceLabel(source);
+      const labels: Record<ArchiveSource, string> = {
+        goal: 'Goal',
+        checklist: 'Checklist',
+        countdown: 'Countdown',
+        calendar: 'Calendar',
+        note: 'Note',
+        book: 'Library',
+        cinema: 'Cinema',
+      };
+      return labels[source] ?? getArchiveSourceLabel(source);
+    },
+    [language],
+  );
+  const reasonLabel = useCallback(
+    (reason: ArchiveReason) => {
+      if (language !== 'en') return getArchiveReasonLabel(reason);
+      const labels: Record<ArchiveReason, string> = {
+        deleted: 'Deleted',
+        completed: 'Completed',
+        expired: 'Expired',
+        past: 'Past',
+        trash: 'Trash',
+      };
+      return labels[reason] ?? getArchiveReasonLabel(reason);
+    },
+    [language],
+  );
   const [sourceFilter, setSourceFilter] = useState<'all' | ArchiveSource>('all');
   const [reasonFilter, setReasonFilter] = useState<'all' | ArchiveReason>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [storedItems, setStoredItems] = useState<ArchiveItem[]>([]);
   const [dynamicItems, setDynamicItems] = useState<ArchiveItem[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [autoCleanupDays, setAutoCleanupDays] = useState<ArchiveAutoCleanupDays>(0);
+  const [cleanupMenuVisible, setCleanupMenuVisible] = useState(false);
+  const mountedRef = useRef(true);
 
-  const loadData = useCallback(async () => {
-    setRefreshing(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadData = useCallback(async (options?: { showSpinner?: boolean }) => {
+    if (options?.showSpinner) setRefreshing(true);
     try {
       const [stored, dynamic] = await Promise.all([loadArchiveItems(), buildDynamicArchiveItems()]);
-      setStoredItems(stored);
+      if (!mountedRef.current) return;
+      setStoredItems(Array.isArray(stored) ? stored : []);
       setDynamicItems(dynamic);
+    } catch (error) {
+      console.error('Arşiv yüklenemedi:', error);
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current) setRefreshing(false);
     }
   }, []);
 
+  const undoRemoval = useCallback(async (items: ArchiveItem[]) => {
+    await reinsertStoredArchiveItems(items);
+    await loadData();
+    showSnackbar({ message: tx(`${items.length} kayıt geri getirildi.`, `${items.length} entries brought back.`), tone: 'success' });
+  }, [loadData, showSnackbar, tx]);
+
+  // First load + auto-cleanup (device setting; only stored entries, dynamic ones mirror live data).
   useEffect(() => {
+    void (async () => {
+      const days = await readArchiveAutoCleanupDays();
+      if (!mountedRef.current) return;
+      setAutoCleanupDays(days);
+      // The setting is per device but the archive is synced: prune at most once a day, never on every visit.
+      let removed: ArchiveItem[] = [];
+      if (days && (await shouldRunArchiveAutoCleanup())) {
+        removed = await pruneStoredArchiveItems(days);
+        await markArchiveAutoCleanupRun();
+      }
+      await loadData();
+      if (removed.length) {
+        showSnackbar({
+          message: tx(`${days} günden eski ${removed.length} kayıt otomatik temizlendi (tüm cihazlarda).`, `${removed.length} entries older than ${days} days were cleaned up (on all devices).`),
+          action: { label: tx('Geri al', 'Undo'), onAction: () => void undoRemoval(removed) },
+        });
+      }
+    })();
+    // Runs once on mount; later changes go through changeAutoCleanup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadData();
+    }, [loadData]),
+  );
+
+  useCloudDataReload(RELOAD_KEYS, () => {
     void loadData();
-  }, [loadData]);
+  });
 
   const storedItemIds = useMemo(() => new Set(storedItems.map((item) => item.id)), [storedItems]);
   const storedItemSignatures = useMemo(
@@ -70,145 +202,454 @@ export default function ArsivScreen() {
     [storedItems],
   );
 
-  const items = useMemo(() => {
+  const allItems = useMemo(() => {
     const combined = [
       ...storedItems,
       ...dynamicItems.filter((item) => !storedItemSignatures.has(getArchiveSignature(item))),
     ];
-    const unique = Array.from(new Map(combined.map((item) => [item.id, item])).values());
-    return unique
-      .filter((item) => (sourceFilter === 'all' ? true : item.source === sourceFilter))
-      .filter((item) => (reasonFilter === 'all' ? true : item.reason === reasonFilter))
-      .sort((a, b) => b.archivedAt - a.archivedAt);
-  }, [dynamicItems, reasonFilter, sourceFilter, storedItemSignatures, storedItems]);
+    return Array.from(new Map(combined.map((item) => [item.id, item])).values());
+  }, [dynamicItems, storedItemSignatures, storedItems]);
 
-  const removeStoredArchiveItem = useCallback(
-    async (archiveItemId: string) => {
-      const nextItems = storedItems.filter((item) => item.id !== archiveItemId);
-      setStoredItems(nextItems);
-      await saveArchiveItems(nextItems);
-      await loadData();
-    },
-    [loadData, storedItems],
+  const query = searchQuery.trim().toLocaleLowerCase('tr-TR');
+  const matchesQuery = useCallback(
+    (item: ArchiveItem) => !query || `${item.title || ''} ${item.description || ''}`.toLocaleLowerCase('tr-TR').includes(query),
+    [query],
   );
+
+  const sourceCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    allItems.forEach((item) => {
+      if (reasonFilter !== 'all' && item.reason !== reasonFilter) return;
+      if (!matchesQuery(item)) return;
+      counts.set(item.source, (counts.get(item.source) || 0) + 1);
+      counts.set('all', (counts.get('all') || 0) + 1);
+    });
+    return counts;
+  }, [allItems, matchesQuery, reasonFilter]);
+
+  const reasonCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    allItems.forEach((item) => {
+      if (sourceFilter !== 'all' && item.source !== sourceFilter) return;
+      if (!matchesQuery(item)) return;
+      counts.set(item.reason, (counts.get(item.reason) || 0) + 1);
+      counts.set('all', (counts.get('all') || 0) + 1);
+    });
+    return counts;
+  }, [allItems, matchesQuery, sourceFilter]);
+
+  const items = useMemo(() => allItems
+    .filter((item) => (sourceFilter === 'all' ? true : item.source === sourceFilter))
+    .filter((item) => (reasonFilter === 'all' ? true : item.reason === reasonFilter))
+    .filter(matchesQuery)
+    .sort((a, b) => b.archivedAt - a.archivedAt), [allItems, matchesQuery, reasonFilter, sourceFilter]);
+
+  const sections = useMemo(() => {
+    const result: { key: string; title: string; data: ArchiveItem[] }[] = [];
+    items.forEach((item) => {
+      const key = monthKey(item.archivedAt);
+      const last = result[result.length - 1];
+      if (last && last.key === key) {
+        last.data.push(item);
+        return;
+      }
+      const date = new Date(item.archivedAt);
+      const label = Number.isNaN(date.getTime()) ? tx('Tarihsiz', 'Undated') : date.toLocaleDateString(dateLocale, { month: 'long', year: 'numeric' });
+      result.push({ key, title: label.charAt(0).toLocaleUpperCase(dateLocale) + label.slice(1), data: [item] });
+    });
+    return result;
+  }, [dateLocale, items, tx]);
+
+  const visibleStoredItems = useMemo(() => items.filter((item) => storedItemIds.has(item.id)), [items, storedItemIds]);
+  const selectedItems = visibleStoredItems.filter((item) => selectedIds.has(item.id));
+  const filtersActive = sourceFilter !== 'all' || reasonFilter !== 'all' || Boolean(query);
+
+  const deleteItems = useCallback(async (targets: ArchiveItem[]) => {
+    const removed = await removeStoredArchiveItems(new Set(targets.map((item) => item.id)));
+    setSelectedIds(new Set());
+    setSelectMode(false);
+    await loadData();
+    if (!removed.length) return;
+    haptic('light');
+    showSnackbar({
+      message: removed.length === 1 ? tx('Arşiv kaydı silindi.', 'Archive entry deleted.') : tx(`${removed.length} arşiv kaydı silindi.`, `${removed.length} archive entries deleted.`),
+      action: { label: tx('Geri al', 'Undo'), onAction: () => void undoRemoval(removed) },
+    });
+  }, [loadData, showSnackbar, tx, undoRemoval]);
+
+  const confirmDelete = useCallback((targets: ArchiveItem[], scope: 'one' | 'selected' | 'filter') => {
+    if (!targets.length) return;
+    const message = scope === 'one'
+      ? tx(`“${targets[0].title}” arşivden silinecek.`, `“${targets[0].title}” will be removed from the archive.`)
+      : scope === 'filter'
+        ? tx(`Bu filtredeki ${targets.length} saklanan kayıt silinecek. Canlı kayıtlar etkilenmez.`, `${targets.length} stored entries in this filter will be deleted. Live entries are not affected.`)
+        : tx(`Seçilen ${targets.length} kayıt silinecek.`, `${targets.length} selected entries will be deleted.`);
+    Alert.alert(
+      targets.length === 1 ? tx('Kalıcı sil', 'Delete permanently') : tx(`${targets.length} kayıt silinsin mi?`, `Delete ${targets.length} entries?`),
+      `${message}\n\n${tx('Ardından çıkan bildirimden geri alabilirsin.', 'You can undo it from the following notice.')}`,
+      [
+        { text: tx('İptal', 'Cancel'), style: 'cancel' },
+        { text: tx('Sil', 'Delete'), style: 'destructive', onPress: () => void deleteItems(targets) },
+      ],
+    );
+  }, [deleteItems, tx]);
+
+  const goToSource = useCallback((item: ArchiveItem) => {
+    router.push(ARCHIVE_SOURCE_ROUTES[item.source]);
+  }, [router]);
+
+  const restoreNoteEntry = useCallback(async (item: ArchiveItem) => {
+    const payload = item.payload;
+    const isStored = storedItemIds.has(item.id);
+    let restored: NoteItem | null = null;
+    // The notes list holds something that is not a readable list: never overwrite it.
+    if (!(await isNotesListWritable())) {
+      showSnackbar({ message: tx('Not listesi okunamadığı için geri yükleme yapılmadı (veri korunuyor).', 'The notes list could not be read, so nothing was restored (your data is kept).'), tone: 'error' });
+      return;
+    }
+    if (isDeletedNotePayload(payload)) {
+      restored = await restoreNoteFromTrash(payload.id);
+      if (!restored && isStored) {
+        const notes = await loadNotes();
+        const note = normalizeNote(payload.note);
+        if (!notes.some((entry) => entry.id === note.id)) {
+          await saveNotes([note, ...notes]);
+          restored = note;
+        }
+      }
+    } else if (isNotePayload(payload)) {
+      const notes = await loadNotes();
+      const note = normalizeNote(payload);
+      if (!notes.some((entry) => entry.id === note.id)) {
+        await saveNotes([note, ...notes]);
+        restored = note;
+      }
+    }
+    if (restored) {
+      notifyNotesChanged();
+      notifyCloudDataUpdated([NOTES_ARRAY_KEY, NOTES_TRASH_KEY]);
+    }
+    if (isStored) await removeStoredArchiveItems(new Set([item.id]));
+    await loadData();
+    showSnackbar(restored
+      ? { message: tx('Not geri yüklendi.', 'Note restored.'), tone: 'success', action: { label: tx('Notlara git', 'Open notes'), onAction: () => goToSource(item) } }
+      : { message: tx('Bu not zaten listede ya da artık çöp kutusunda değil.', 'This note is already in the list or no longer in the trash.') });
+  }, [goToSource, loadData, showSnackbar, storedItemIds, tx]);
 
   const restoreArchiveItem = useCallback(
     async (item: ArchiveItem) => {
-      if (item.source === 'note' || !item.payload) return;
-
-      const restoreIntoKey = async (key: string) => {
-        const existingItems = await getStorageJson<unknown[]>(key as never, []);
-        const alreadyExists = existingItems.some((entry) => isRecordWithId(entry) && entry.id === item.originalId);
-        if (!alreadyExists) {
-          await setStorageJson(key as never, [item.payload, ...existingItems]);
-        }
-      };
-
-      if (item.source === 'goal') await restoreIntoKey(GOAL_KEY);
-      if (item.source === 'checklist') await restoreIntoKey(WEEKLY_CHECKLIST_KEY);
-      if (item.source === 'countdown') await restoreIntoKey(COUNTDOWNS_ARRAY_KEY);
-      if (item.source === 'calendar') {
-        await restoreIntoKey(isFixedAnnualPayload(item.payload) ? FIXED_ANNUAL_EVENTS_KEY : CUSTOM_EVENTS_KEY);
+      if (!item.payload) return;
+      if (item.source === 'note') {
+        await restoreNoteEntry(item);
+        return;
       }
-      if (item.source === 'book') await restoreIntoKey(KITAPLIK_BOOKS_KEY);
-      if (item.source === 'cinema') await restoreIntoKey(SINEMA_LIST_KEY);
+      try {
+        let alreadyExisted = false;
+        let reopened = false;
+        let blocked = false;
+        const restoreIntoKey = async (key: string, value: unknown) => {
+          // Fresh read right before writing, so nothing another screen saved meanwhile is lost.
+          // A stored value that is not a list (or cannot be read) is never replaced: restore is aborted.
+          const raw = await getStorageItem(key as never);
+          let existingItems: unknown[] = [];
+          if (raw !== null && raw.trim() !== '') {
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(raw);
+            } catch {
+              blocked = true;
+              return;
+            }
+            if (parsed !== null && !Array.isArray(parsed)) {
+              blocked = true;
+              return;
+            }
+            existingItems = Array.isArray(parsed) ? parsed : [];
+          }
+          const alreadyExists = existingItems.some((entry) => isRecordWithId(entry) && entry.id === item.originalId);
+          if (alreadyExists) {
+            alreadyExisted = true;
+            return;
+          }
+          await setStorageJson(key as never, [value, ...existingItems]);
+          // Open screens (Takvim, Ana Sayfa…) reload; otherwise their next save would overwrite the restore.
+          notifyCloudDataUpdated([key]);
+        };
 
-      await removeStoredArchiveItem(item.id);
+        if (item.source === 'goal') await restoreIntoKey(GOAL_KEY, item.payload);
+        if (item.source === 'checklist') {
+          const payload = item.payload as Record<string, unknown>;
+          if (payload && typeof payload === 'object' && payload.done) {
+            // A completed task comes back as an open task.
+            const reopenedPayload: Record<string, unknown> = { ...payload, done: false };
+            delete reopenedPayload.completedAt;
+            reopened = true;
+            await restoreIntoKey(WEEKLY_CHECKLIST_KEY, reopenedPayload);
+          } else {
+            await restoreIntoKey(WEEKLY_CHECKLIST_KEY, item.payload);
+          }
+        }
+        if (item.source === 'countdown') await restoreIntoKey(COUNTDOWNS_ARRAY_KEY, item.payload);
+        if (item.source === 'calendar') {
+          await restoreIntoKey(isFixedAnnualPayload(item.payload) ? FIXED_ANNUAL_EVENTS_KEY : CUSTOM_EVENTS_KEY, item.payload);
+        }
+        if (item.source === 'book') await restoreIntoKey(KITAPLIK_BOOKS_KEY, item.payload);
+        if (item.source === 'cinema') await restoreIntoKey(SINEMA_LIST_KEY, item.payload);
+
+        if (blocked) {
+          // Nothing was written; the archive entry stays so it can be restored later.
+          showSnackbar({ message: tx('Hedef liste okunamadığı için geri yükleme yapılmadı (veri korunuyor).', 'The target list could not be read, so nothing was restored (your data is kept).'), tone: 'error' });
+          return;
+        }
+        await removeStoredArchiveItems(new Set([item.id]));
+        await loadData();
+        showSnackbar({
+          message: alreadyExisted
+            ? tx('Kayıt zaten listede vardı; arşivden kaldırıldı.', 'The entry was already in the list; removed from the archive.')
+            : reopened
+              ? tx('Görev açık olarak geri yüklendi.', 'The task was restored as open.')
+              : tx('Kayıt geri yüklendi.', 'Entry restored.'),
+          tone: 'success',
+          action: alreadyExisted ? undefined : { label: tx('Kaynağa git', 'Go to source'), onAction: () => goToSource(item) },
+        });
+      } catch (error) {
+        console.error('Arşiv kaydı geri yüklenemedi:', error);
+        showSnackbar({ message: tx('Kayıt geri yüklenemedi.', 'Could not restore the entry.'), tone: 'error' });
+      }
     },
-    [removeStoredArchiveItem],
+    [goToSource, loadData, restoreNoteEntry, showSnackbar, tx],
   );
 
-  const confirmPermanentDelete = useCallback(
-    (item: ArchiveItem) => {
-      Alert.alert(
-        tx('Kalıcı sil', 'Delete permanently'),
-        tx('Bu arşiv kaydını kalıcı olarak silmek istiyor musun?', 'Do you want to permanently delete this archive record?'),
-        [
-          { text: tx('İptal', 'Cancel'), style: 'cancel' },
-          {
-            text: tx('Kalıcı Sil', 'Delete Permanently'),
-            style: 'destructive',
-            onPress: () => {
-              void removeStoredArchiveItem(item.id);
-            },
-          },
-        ],
-      );
-    },
-    [removeStoredArchiveItem, tx],
+  const applyAutoCleanup = async (days: ArchiveAutoCleanupDays) => {
+    await writeArchiveAutoCleanupDays(days);
+    setAutoCleanupDays(days);
+    if (!days) {
+      showSnackbar({ message: tx('Otomatik temizlik kapatıldı.', 'Auto-cleanup turned off.') });
+      return;
+    }
+    const removed = await pruneStoredArchiveItems(days);
+    await markArchiveAutoCleanupRun();
+    await loadData();
+    showSnackbar(removed.length
+      ? {
+          message: tx(`${removed.length} eski kayıt temizlendi (tüm cihazlarda).`, `${removed.length} old entries cleaned up (on all devices).`),
+          action: { label: tx('Geri al', 'Undo'), onAction: () => void undoRemoval(removed) },
+        }
+      : { message: tx(`${days} günden eski kayıtlar bundan sonra otomatik silinecek (arşiv eşitlendiği için tüm cihazlardan).`, `Entries older than ${days} days will be removed automatically (from all devices, the archive is synced).`) });
+  };
+
+  const cleanupMenuItems: NoteMenuItem[] = ARCHIVE_AUTO_CLEANUP_OPTIONS.map((days) => ({
+    key: String(days),
+    label: days ? tx(`${days} günden eskileri sil`, `Delete older than ${days} days`) : tx('Kapalı', 'Off'),
+    icon: days === autoCleanupDays ? 'checkmark-circle' : 'ellipse-outline',
+    iconColor: days === autoCleanupDays ? uiColors.primary : undefined,
+    onPress: () => void applyAutoCleanup(days),
+  }));
+
+  const changeAutoCleanup = () => setCleanupMenuVisible(true);
+
+  const toggleSelected = (id: string) => {
+    haptic('selection');
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const renderChip = (key: string, label: string, count: number, active: boolean, onPress: () => void) => (
+    <TouchableOpacity
+      key={key}
+      hitSlop={{ top: 6, bottom: 6 }}
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      style={[styles.chip, active ? styles.chipActive : null]}
+      onPress={onPress}
+    >
+      <Text style={[styles.chipText, active ? styles.chipTextActive : null]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{label}</Text>
+      <View style={[styles.chipCount, active ? styles.chipCountActive : null]}>
+        <Text style={[styles.chipCountText, active ? styles.chipTextActive : null]}>{count}</Text>
+      </View>
+    </TouchableOpacity>
   );
+
+  const header = (
+    <View>
+      <AppHeader title={tx('Arşiv', 'Archive')} icon="archive-outline" subtitle={tx('Silinenleri, tamamlananları ve geçmiş kayıtları burada gör.', 'See deleted, completed and past records here.')} />
+      <View style={styles.summaryRow}>
+        <View style={styles.summaryPill}>
+          <Text style={styles.summaryValue}>{items.length}<Text style={styles.summaryTotal}> / {allItems.length}</Text></Text>
+          <Text style={styles.summaryLabel}>{tx('Gösterilen / Toplam', 'Shown / Total')}</Text>
+        </View>
+        <View style={styles.summaryPill}>
+          <Text style={styles.summaryValue}>{storedItems.length}</Text>
+          <Text style={styles.summaryLabel}>{tx('Saklanan', 'Stored')}</Text>
+        </View>
+        <View style={styles.summaryPill}>
+          <Text style={styles.summaryValue}>{allItems.length - storedItems.length}</Text>
+          <Text style={styles.summaryLabel}>{tx('Canlı', 'Live')}</Text>
+        </View>
+      </View>
+      <AppInput
+        style={styles.searchInput}
+        placeholder={tx('Başlık veya açıklamada ara...', 'Search title or description...')}
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        returnKeyType="search"
+        clearButtonMode="while-editing"
+      />
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+        {SOURCE_FILTERS.map((filter) =>
+          renderChip(`s-${filter}`, filter === 'all' ? tx('Tümü', 'All') : sourceLabel(filter), sourceCounts.get(filter) || 0, sourceFilter === filter, () => setSourceFilter(filter)),
+        )}
+      </ScrollView>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+        {REASON_FILTERS.map((filter) =>
+          renderChip(`r-${filter}`, filter === 'all' ? tx('Tüm durumlar', 'All statuses') : reasonLabel(filter), reasonCounts.get(filter) || 0, reasonFilter === filter, () => setReasonFilter(filter)),
+        )}
+      </ScrollView>
+      <View style={styles.toolsRow}>
+        <TouchableOpacity style={styles.toolButton} onPress={changeAutoCleanup} accessibilityRole="button">
+          <Ionicons name="time-outline" size={15} color={uiColors.textSecondary} />
+          <Text style={styles.toolButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            {tx('Otomatik temizlik', 'Auto-cleanup')}: {autoCleanupDays ? tx(`${autoCleanupDays} gün`, `${autoCleanupDays} days`) : tx('Kapalı', 'Off')}
+          </Text>
+        </TouchableOpacity>
+        {visibleStoredItems.length ? (
+          <TouchableOpacity
+            style={styles.toolButton}
+            onPress={() => {
+              setSelectMode((prev) => !prev);
+              setSelectedIds(new Set());
+            }}
+            accessibilityRole="button"
+          >
+            <Ionicons name={selectMode ? 'close-outline' : 'checkmark-done-outline'} size={15} color={uiColors.textSecondary} />
+            <Text style={styles.toolButtonText}>{selectMode ? tx('Seçimi bitir', 'Done') : tx('Seç', 'Select')}</Text>
+          </TouchableOpacity>
+        ) : null}
+        {filtersActive && visibleStoredItems.length && !selectMode ? (
+          <TouchableOpacity style={[styles.toolButton, styles.toolButtonDanger]} onPress={() => confirmDelete(visibleStoredItems, 'filter')} accessibilityRole="button">
+            <Ionicons name="trash-outline" size={15} color="#F6A6B2" />
+            <Text style={[styles.toolButtonText, styles.toolButtonDangerText]}>{tx(`Filtredekileri sil (${visibleStoredItems.length})`, `Delete filtered (${visibleStoredItems.length})`)}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+    </View>
+  );
+
+  const renderItem = ({ item }: { item: ArchiveItem }) => {
+    const isStoredItem = storedItemIds.has(item.id);
+    const selected = selectedIds.has(item.id);
+    const restorable = canRestore(item, isStoredItem);
+    const onCardPress = selectMode && isStoredItem ? () => toggleSelected(item.id) : undefined;
+    return (
+      <TouchableOpacity
+        activeOpacity={onCardPress ? 0.7 : 1}
+        disabled={!onCardPress && !isStoredItem}
+        onPress={onCardPress}
+        onLongPress={isStoredItem && !selectMode ? () => {
+          haptic('medium');
+          setSelectMode(true);
+          setSelectedIds(new Set([item.id]));
+        } : undefined}
+        accessibilityState={selectMode && isStoredItem ? { selected } : undefined}
+      >
+        <AppCard style={[styles.itemCard, selected ? styles.itemCardSelected : null]}>
+          <View style={styles.itemTop}>
+            {selectMode && isStoredItem ? (
+              <Ionicons name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={selected ? uiColors.primary : uiColors.textMuted} style={styles.selectIcon} />
+            ) : null}
+            <Text style={styles.itemTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{item.title}</Text>
+            <View style={styles.badges}>
+              <View style={[styles.badge, styles.badgeSource]}><Text style={[styles.badgeText, styles.badgeSourceText]}>{sourceLabel(item.source)}</Text></View>
+              <View style={styles.badge}><Text style={styles.badgeText}>{reasonLabel(item.reason)}</Text></View>
+              {!isStoredItem ? <View style={[styles.badge, styles.badgeLive]}><Text style={[styles.badgeText, styles.badgeLiveText]}>{tx('Canlı', 'Live')}</Text></View> : null}
+            </View>
+          </View>
+          {item.description ? <Text style={styles.itemDescription} numberOfLines={3}>{item.description}</Text> : null}
+          <Text style={styles.itemMeta}>
+            {new Date(item.archivedAt).toLocaleString(dateLocale, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
+            {item.date ? ` • ${item.date}${item.endDate && item.endDate !== item.date ? ` - ${item.endDate}` : ''}` : ''}
+            {item.time ? ` • ${item.time}${item.endTime ? ` - ${item.endTime}` : ''}` : ''}
+          </Text>
+          {!selectMode ? (
+            <View style={styles.actionRow}>
+              {restorable ? (
+                <TouchableOpacity style={styles.restoreButton} hitSlop={{ top: 4, bottom: 4 }} accessibilityRole="button" onPress={() => void restoreArchiveItem(item)}>
+                  <Ionicons name="arrow-undo-outline" size={14} color="#FFFFFF" />
+                  <Text style={styles.restoreButtonText}>{tx('Geri Yükle', 'Restore')}</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity style={styles.secondaryButton} hitSlop={{ top: 4, bottom: 4 }} accessibilityRole="button" onPress={() => goToSource(item)}>
+                <Ionicons name="open-outline" size={14} color={uiColors.textPrimary} />
+                <Text style={styles.secondaryButtonText}>{tx('Kaynağa git', 'Go to source')}</Text>
+              </TouchableOpacity>
+              {isStoredItem ? (
+                <TouchableOpacity style={styles.deleteButton} hitSlop={{ top: 4, bottom: 4 }} accessibilityRole="button" onPress={() => confirmDelete([item], 'one')}>
+                  <Text style={styles.deleteButtonText}>{tx('Sil', 'Delete')}</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+        </AppCard>
+      </TouchableOpacity>
+    );
+  };
 
   return (
     <AppScreen>
-      <FlatList
-        data={items}
+      <SectionList
+        sections={sections}
         keyExtractor={(item) => item.id}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadData()} tintColor={uiColors.primary} />}
-        ListHeaderComponent={(
-          <View>
-            <AppHeader title={tx('Arşiv', 'Archive')} icon="archive-outline" subtitle={tx('Silinenleri, tamamlananları ve geçmiş kayıtları burada gör.', 'See deleted, completed and past records here.')} />
-            <AppCard style={styles.summaryCard}>
-              <Text style={styles.summaryLabel}>{tx('Toplam kayıt', 'Total entries')}</Text>
-              <Text style={styles.summaryValue}>{items.length}</Text>
-            </AppCard>
-            <AppCard style={styles.filterCard}>
-              <Text style={styles.filterTitle}>{tx('Kaynak', 'Source')}</Text>
-              <View style={styles.chipsWrap}>
-                {SOURCE_FILTERS.map((filter) => (
-                  <TouchableOpacity key={filter} style={[styles.chip, sourceFilter === filter ? styles.chipActive : null]} onPress={() => setSourceFilter(filter)}>
-                    <Text style={[styles.chipText, sourceFilter === filter ? styles.chipTextActive : null]}>
-                      {filter === 'all' ? tx('Tümü', 'All') : getArchiveSourceLabel(filter)}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-              <Text style={styles.filterTitle}>{tx('Durum', 'Status')}</Text>
-              <View style={styles.chipsWrap}>
-                {REASON_FILTERS.map((filter) => (
-                  <TouchableOpacity key={filter} style={[styles.chip, reasonFilter === filter ? styles.chipActive : null]} onPress={() => setReasonFilter(filter)}>
-                    <Text style={[styles.chipText, reasonFilter === filter ? styles.chipTextActive : null]}>
-                      {filter === 'all' ? tx('Tümü', 'All') : getArchiveReasonLabel(filter)}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </AppCard>
+        stickySectionHeadersEnabled={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadData({ showSpinner: true })} tintColor={uiColors.primary} />}
+        ListHeaderComponent={header}
+        renderSectionHeader={({ section }) => (
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionHeaderText}>{section.title}</Text>
+            <Text style={styles.sectionHeaderCount}>{section.data.length}</Text>
           </View>
         )}
-        renderItem={({ item }) => {
-          const isStoredItem = storedItemIds.has(item.id);
-          return (
-            <AppCard style={styles.itemCard}>
-              <View style={styles.itemTop}>
-                <Text style={styles.itemTitle}>{item.title}</Text>
-                <View style={styles.badges}>
-                  <View style={styles.badge}><Text style={styles.badgeText}>{getArchiveSourceLabel(item.source)}</Text></View>
-                  <View style={styles.badge}><Text style={styles.badgeText}>{getArchiveReasonLabel(item.reason)}</Text></View>
-                </View>
-              </View>
-              {item.description ? <Text style={styles.itemDescription} numberOfLines={2}>{item.description}</Text> : null}
-              <Text style={styles.itemMeta}>
-                {new Date(item.archivedAt).toLocaleString('tr-TR')}
-                {item.date ? ` • ${item.date}${item.endDate && item.endDate !== item.date ? ` - ${item.endDate}` : ''}` : ''}
-                {item.time ? ` • ${item.time}${item.endTime ? ` - ${item.endTime}` : ''}` : ''}
-              </Text>
-              {isStoredItem ? (
-                <View style={styles.actionRow}>
-                  {item.source !== 'note' ? (
-                    <TouchableOpacity style={styles.restoreButton} onPress={() => void restoreArchiveItem(item)}>
-                      <Text style={styles.restoreButtonText}>{tx('Geri Yükle', 'Restore')}</Text>
-                    </TouchableOpacity>
-                  ) : null}
-                  <TouchableOpacity style={styles.deleteButton} onPress={() => confirmPermanentDelete(item)}>
-                    <Text style={styles.deleteButtonText}>{tx('Kalıcı Sil', 'Delete Permanently')}</Text>
-                  </TouchableOpacity>
-                </View>
-              ) : null}
-            </AppCard>
-          );
-        }}
-        ListEmptyComponent={<Text style={styles.emptyText}>{tx('Arşivde gösterilecek kayıt yok.', 'There are no archive entries to show.')}</Text>}
-        contentContainerStyle={styles.content}
+        renderItem={renderItem}
+        ListEmptyComponent={
+          <Text style={styles.emptyText}>
+            {filtersActive ? tx('Filtrelerle eşleşen kayıt yok.', 'No entries match the filters.') : tx('Arşivde gösterilecek kayıt yok.', 'There are no archive entries to show.')}
+          </Text>
+        }
+        contentContainerStyle={[styles.content, selectMode ? styles.contentWithBar : null]}
+        keyboardShouldPersistTaps="handled"
+      />
+      {selectMode ? (
+        <View style={styles.selectionBar}>
+          <Text style={styles.selectionText}>{tx(`${selectedItems.length} seçili`, `${selectedItems.length} selected`)}</Text>
+          <TouchableOpacity
+            style={styles.selectionButton}
+            onPress={() => setSelectedIds(selectedItems.length === visibleStoredItems.length ? new Set() : new Set(visibleStoredItems.map((item) => item.id)))}
+            accessibilityRole="button"
+          >
+            <Text style={styles.selectionButtonText}>
+              {selectedItems.length === visibleStoredItems.length ? tx('Hiçbiri', 'None') : tx('Tümü', 'All')}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.selectionButton, styles.selectionDelete, !selectedItems.length ? styles.disabled : null]}
+            disabled={!selectedItems.length}
+            onPress={() => confirmDelete(selectedItems, 'selected')}
+            accessibilityRole="button"
+          >
+            <Ionicons name="trash-outline" size={16} color="#FFFFFF" />
+            <Text style={styles.selectionButtonText}>{tx('Sil', 'Delete')}</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      <NoteActionsMenu
+        visible={cleanupMenuVisible}
+        onClose={() => setCleanupMenuVisible(false)}
+        items={cleanupMenuItems}
+        title={tx('Otomatik temizlik (bu cihazda açılır; silinenler tüm cihazlardan kalkar, günde en fazla bir kez)', 'Auto-cleanup (set on this device; removes entries on all devices, at most once a day)')}
+        placement="sheet"
       />
     </AppScreen>
   );
@@ -218,62 +659,150 @@ const styles = StyleSheet.create({
   content: {
     paddingBottom: 28,
   },
-  summaryCard: {
-    marginBottom: 14,
+  contentWithBar: {
+    paddingBottom: 96,
   },
-  summaryLabel: {
-    color: uiColors.textSecondary,
-    fontSize: 13,
+  summaryRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  summaryPill: {
+    flex: 1,
+    backgroundColor: '#141C28',
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: '#243347',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
   },
   summaryValue: {
     color: uiColors.textPrimary,
-    fontSize: 30,
+    fontSize: 20,
     fontWeight: '800',
-    marginTop: 6,
   },
-  filterCard: {
-    marginBottom: 14,
+  summaryTotal: {
+    color: uiColors.textMuted,
+    fontSize: 14,
+    fontWeight: '600',
   },
-  filterTitle: {
-    color: uiColors.textSecondary,
-    fontSize: 13,
+  summaryLabel: {
+    color: '#9FB0CA',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  searchInput: {
     marginBottom: 10,
-    marginTop: 4,
   },
-  chipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 10,
+  chipsRow: {
+    gap: 6,
+    paddingBottom: 8,
+    paddingRight: 8,
   },
   chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 34,
     borderWidth: 1,
-    borderColor: uiColors.border,
+    borderColor: '#2C3A4F',
     borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    backgroundColor: uiColors.surfaceSecondary,
+    paddingLeft: 12,
+    paddingRight: 6,
+    backgroundColor: '#1A2230',
   },
   chipActive: {
-    backgroundColor: uiColors.primary,
-    borderColor: uiColors.primary,
+    backgroundColor: '#1D324D',
+    borderColor: '#5A92D6',
   },
   chipText: {
-    color: uiColors.textSecondary,
+    color: '#B7C2D6',
     fontSize: 12,
     fontWeight: '600',
   },
   chipTextActive: {
-    color: '#FFFFFF',
+    color: '#E4F0FF',
+  },
+  chipCount: {
+    minWidth: 22,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    alignItems: 'center',
+  },
+  chipCountActive: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
+  chipCountText: {
+    color: '#B7C2D6',
+    fontSize: 11,
+    fontWeight: '800',
+    lineHeight: 18,
+  },
+  toolsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 2,
+    marginBottom: 6,
+  },
+  toolButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: uiRadius.md,
+    borderWidth: 1,
+    borderColor: uiColors.border,
+    backgroundColor: uiColors.surface,
+  },
+  toolButtonText: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  toolButtonDanger: {
+    borderColor: '#A43D4E',
+    backgroundColor: '#3A1F23',
+  },
+  toolButtonDangerText: {
+    color: '#F6A6B2',
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    marginBottom: 8,
+  },
+  sectionHeaderText: {
+    color: '#9FB0CA',
+    fontSize: 13,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  sectionHeaderCount: {
+    color: uiColors.textMuted,
+    fontSize: 12,
+    fontWeight: '700',
   },
   itemCard: {
-    marginBottom: 12,
+    marginBottom: 10,
+  },
+  itemCardSelected: {
+    borderColor: uiColors.primary,
+    backgroundColor: '#10213B',
   },
   itemTop: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     gap: 10,
     alignItems: 'flex-start',
+  },
+  selectIcon: {
+    marginTop: -1,
   },
   itemTitle: {
     flex: 1,
@@ -286,6 +815,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: 6,
     justifyContent: 'flex-end',
+    maxWidth: '50%',
   },
   badge: {
     backgroundColor: uiColors.surfaceSecondary,
@@ -297,6 +827,18 @@ const styles = StyleSheet.create({
     color: uiColors.textSecondary,
     fontSize: 11,
     fontWeight: '700',
+  },
+  badgeSource: {
+    backgroundColor: '#1A2230',
+  },
+  badgeSourceText: {
+    color: '#CFE0FB',
+  },
+  badgeLive: {
+    backgroundColor: '#1C3A2A',
+  },
+  badgeLiveText: {
+    color: '#B8F5D0',
   },
   itemDescription: {
     color: uiColors.textSecondary,
@@ -316,21 +858,39 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   restoreButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
     backgroundColor: uiColors.primary,
     borderRadius: uiRadius.md,
     paddingHorizontal: 12,
-    paddingVertical: 8,
   },
   restoreButtonText: {
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '700',
   },
+  secondaryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    backgroundColor: uiColors.surfaceSecondary,
+    borderRadius: uiRadius.md,
+    paddingHorizontal: 12,
+  },
+  secondaryButtonText: {
+    color: uiColors.textPrimary,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   deleteButton: {
+    minHeight: 40,
+    justifyContent: 'center',
     backgroundColor: '#3A1F23',
     borderRadius: uiRadius.md,
     paddingHorizontal: 12,
-    paddingVertical: 8,
     borderWidth: 1,
     borderColor: '#A43D4E',
   },
@@ -344,5 +904,46 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 18,
     fontSize: 14,
+  },
+  selectionBar: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    bottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: uiRadius.xl,
+    borderWidth: 1,
+    borderColor: '#33343A',
+    backgroundColor: uiColors.surfaceRaised,
+    elevation: 8,
+  },
+  selectionText: {
+    flex: 1,
+    color: uiColors.textPrimary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  selectionButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: uiRadius.md,
+    backgroundColor: uiColors.surfaceSecondary,
+  },
+  selectionDelete: {
+    backgroundColor: '#B3261E',
+  },
+  selectionButtonText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  disabled: {
+    opacity: 0.5,
   },
 });

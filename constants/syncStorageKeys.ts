@@ -37,6 +37,12 @@ export const SYNC_STORAGE_KEYS = [
   '@Finance:krediKartiAsgariDraft',
   '@Finance:krediKartiGecikmeDraft',
   '@Finance:taksitliNakitAvansDraft',
+  // Added later; older app builds simply ignore these keys.
+  '@Finance:debtPlanner',
+  '@Kitaplik:goal',
+  '@OrtalamaApp:agno',
+  '@TtsScreen:library',
+  '@Wallet:holdings',
 ] as const;
 
 export type SyncStorageKey = (typeof SYNC_STORAGE_KEYS)[number];

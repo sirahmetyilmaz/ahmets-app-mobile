@@ -37,10 +37,20 @@ export const CARD_RATES_API_URL = String(
   process.env.EXPO_PUBLIC_CARD_RATES_API_URL || (WORKER_BASE_URL ? `${WORKER_BASE_URL}/card-rates` : '')
 ).trim();
 
+export const MARKET_RATES_API_URL = String(
+  process.env.EXPO_PUBLIC_MARKET_RATES_API_URL || (WORKER_BASE_URL ? `${WORKER_BASE_URL}/market-rates` : '')
+).trim();
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const waitForCurrentUser = async () => {
   if (auth?.currentUser) return auth.currentUser;
+  // Resolves as soon as Firebase restored (or failed to restore) the session, so guests fail
+  // fast instead of waiting the full timeout; the timeout only guards a stuck init.
+  if (typeof auth?.authStateReady === 'function') {
+    await Promise.race([auth.authStateReady().catch(() => undefined), sleep(WORKER_AUTH_WAIT_MS)]);
+    return auth.currentUser ?? null;
+  }
   const startedAt = Date.now();
   while (Date.now() - startedAt < WORKER_AUTH_WAIT_MS) {
     await sleep(WORKER_AUTH_POLL_MS);
@@ -49,15 +59,27 @@ const waitForCurrentUser = async () => {
   return null;
 };
 
+/** Thrown when a Worker feature is used without a signed-in account (e.g. guest mode). */
+export class WorkerAuthRequiredError extends Error {
+  constructor() {
+    super('Bu özellik için hesabınla giriş yapmalısın.');
+    this.name = 'WorkerAuthRequiredError';
+  }
+}
+
+export const isWorkerAuthRequiredError = (error: unknown): error is WorkerAuthRequiredError =>
+  error instanceof WorkerAuthRequiredError || (error as { name?: string } | null)?.name === 'WorkerAuthRequiredError';
+
 export const fetchWithWorkerAuth = async (input: string, init?: RequestInit) => {
   const headers = new Headers(init?.headers || {});
   if (WORKER_BASE_URL && input.startsWith(WORKER_BASE_URL) && firebaseEnabled) {
     const currentUser = await waitForCurrentUser();
     if (!currentUser) {
-      throw new Error('Oturum hazır değil. API isteği için giriş yapılmış olmalı.');
+      throw new WorkerAuthRequiredError();
     }
     const token = await currentUser.getIdToken();
     headers.set('Authorization', `Bearer ${token}`);
   }
-  return fetch(input, { ...init, headers });
+  // Live data (weather, rates, AI): always go to the network, never the HTTP cache.
+  return fetch(input, { cache: 'no-store', ...init, headers });
 };

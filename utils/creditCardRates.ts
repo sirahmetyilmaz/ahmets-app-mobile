@@ -1,4 +1,15 @@
-import { CARD_RATES_API_URL, fetchWithWorkerAuth } from '@/utils/workerApi';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+import {
+  createDefaultRateInfo,
+  DEFAULT_RATES,
+  normalizeCachedRateInfo,
+  normalizeRatePayload,
+  parseTcmbRatesHtml,
+  toIsoDate,
+  type CardRateInfo,
+} from '@/components/screens/finance/financeMath';
+import { CARD_RATES_API_URL, fetchWithWorkerAuth, isWorkerAuthRequiredError } from '@/utils/workerApi';
 
 export type CreditCardRates = {
   monthlyContractRate: number;
@@ -6,85 +17,90 @@ export type CreditCardRates = {
   monthlyCashAdvanceRate: number;
 };
 
-const DEFAULT_RATES: CreditCardRates = {
-  monthlyContractRate: 3.25,
-  monthlyDelayRate: 3.55,
-  monthlyCashAdvanceRate: 4.25,
-};
-
 const TCMB_RATES_URL = 'https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Istatistikler/Bankacilik+Verileri/Kredi_Karti_Islemlerinde_Uygulanacak_Azami_Faiz_Oranlari';
+/** Local-only cache (not a synced key): public rate data, refreshed when older than ~1 month. */
+const RATE_CACHE_KEY = 'recto:cardRateInfo';
 
-export const getDefaultCreditCardRates = () => DEFAULT_RATES;
+export const getDefaultCreditCardRates = (): CreditCardRates => ({ ...DEFAULT_RATES });
 
-const toDecimal = (value: string) => Number(value.replace(',', '.').trim());
-
-const parseRatesFromHtml = (html: string): CreditCardRates | null => {
-  const rows = html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-  for (const row of rows) {
-    if (!/\d{1,2}\/\d{1,2}\/\d{4}/.test(row)) continue;
-    const cleaned = row
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const values = cleaned.match(/\d+,\d+/g) || [];
-    if (values.length < 8) continue;
-    const parsed = values.map(toDecimal).filter((item) => Number.isFinite(item));
-    if (parsed.length < 8) continue;
-    return {
-      monthlyContractRate: parsed[1],
-      monthlyDelayRate: parsed[2],
-      monthlyCashAdvanceRate: parsed[7],
-    };
+export async function readCachedRateInfo(): Promise<CardRateInfo | null> {
+  try {
+    const raw = await AsyncStorage.getItem(RATE_CACHE_KEY);
+    return raw ? normalizeCachedRateInfo(JSON.parse(raw)) : null;
+  } catch {
+    return null;
   }
-  return null;
-};
+}
 
-const fetchRatesFromTcmb = async (): Promise<CreditCardRates> => {
-  const response = await fetch(TCMB_RATES_URL);
-  if (!response.ok) {
-    throw new Error(`TCMB request failed: ${response.status}`);
+async function writeCachedRateInfo(info: CardRateInfo) {
+  try {
+    await AsyncStorage.setItem(RATE_CACHE_KEY, JSON.stringify(info));
+  } catch {
+    // The in-memory value is still used.
   }
-  const html = await response.text();
-  const parsedRates = parseRatesFromHtml(html);
-  if (!parsedRates) {
-    throw new Error('TCMB page parse failed');
-  }
-  return parsedRates;
-};
+}
 
-const isValidRates = (rates: CreditCardRates) =>
-  Number.isFinite(rates.monthlyContractRate) &&
-  Number.isFinite(rates.monthlyDelayRate) &&
-  Number.isFinite(rates.monthlyCashAdvanceRate);
+/**
+ * What happened during a refresh (screens turn it into tx() text, so language changes never refetch):
+ * - tcmb: live TCMB rates (+ rule) from the worker
+ * - workerDefault: worker reachable but TCMB unreadable -> built-in rates, rule updated
+ * - keptPrevious: worker reachable but TCMB unreadable -> last real TCMB snapshot kept, rule updated
+ * - directTcmb: worker unavailable, TCMB page read directly (rule = last known)
+ * - authRequired / failed: nothing new; cached or built-in values stay
+ */
+export type RateFetchStatus = 'tcmb' | 'workerDefault' | 'keptPrevious' | 'directTcmb' | 'authRequired' | 'failed';
 
-export const fetchCreditCardRates = async (): Promise<CreditCardRates> => {
+export type RateFetchOutcome = { info: CardRateInfo; status: RateFetchStatus };
+
+export async function fetchCardRateInfo(previous: CardRateInfo | null): Promise<RateFetchOutcome> {
+  const fetchedAt = new Date().toISOString();
+  let authRequired = false;
   if (CARD_RATES_API_URL) {
     try {
       const response = await fetchWithWorkerAuth(CARD_RATES_API_URL);
-      if (!response.ok) {
-        throw new Error(`Rate request failed: ${response.status}`);
-      }
-      const data = await response.json();
-      const apiRates: CreditCardRates = {
-        monthlyContractRate: Number(data?.monthlyContractRate),
-        monthlyDelayRate: Number(data?.monthlyDelayRate),
-        monthlyCashAdvanceRate: Number(data?.monthlyCashAdvanceRate),
-      };
-      if (isValidRates(apiRates)) {
-        return apiRates;
+      if (response.ok) {
+        const info = normalizeRatePayload(await response.json(), fetchedAt);
+        if (info) {
+          if (info.rateSource === 'default' && previous?.rateSource === 'tcmb') {
+            const merged: CardRateInfo = { ...previous, minPaymentRule: info.minPaymentRule, ruleSource: info.ruleSource };
+            await writeCachedRateInfo(merged);
+            return { info: merged, status: 'keptPrevious' };
+          }
+          await writeCachedRateInfo(info);
+          return { info, status: info.rateSource === 'tcmb' ? 'tcmb' : 'workerDefault' };
+        }
       }
     } catch (error) {
-      console.warn('Worker oranları alınamadı, TCMB fallback deneniyor.', error);
+      authRequired = isWorkerAuthRequiredError(error);
     }
   }
   try {
-    const tcmbRates = await fetchRatesFromTcmb();
-    if (isValidRates(tcmbRates)) {
-      return tcmbRates;
+    const response = await fetch(TCMB_RATES_URL);
+    if (response.ok) {
+      const parsed = parseTcmbRatesHtml(await response.text(), toIsoDate(new Date()));
+      if (parsed) {
+        const base = previous || createDefaultRateInfo();
+        const info: CardRateInfo = { ...parsed, minPaymentRule: base.minPaymentRule, ruleSource: base.ruleSource, fetchedAt };
+        await writeCachedRateInfo(info);
+        return { info, status: 'directTcmb' };
+      }
     }
-  } catch (error) {
-    console.warn('TCMB oranları alınamadı, varsayılan oranlar kullanılacak.', error);
+  } catch {
+    // Offline or blocked.
   }
-  return DEFAULT_RATES;
-};
+  return { info: previous || createDefaultRateInfo(), status: authRequired ? 'authRequired' : 'failed' };
+}
+
+/** Rates plus where they came from; `source` is 'online' only for real TCMB data (never for defaults). */
+export async function fetchCreditCardRatesWithSource(): Promise<{ rates: CreditCardRates; source: 'online' | 'default' }> {
+  const { info } = await fetchCardRateInfo(await readCachedRateInfo());
+  return {
+    rates: { monthlyContractRate: info.monthlyContractRate, monthlyDelayRate: info.monthlyDelayRate, monthlyCashAdvanceRate: info.monthlyCashAdvanceRate },
+    source: info.rateSource === 'tcmb' ? 'online' : 'default',
+  };
+}
+
+/** Backward-compatible: lowest-tier rates (defaults when nothing could be fetched). */
+export async function fetchCreditCardRates(): Promise<CreditCardRates> {
+  return (await fetchCreditCardRatesWithSource()).rates;
+}

@@ -13,9 +13,18 @@ import { syncCalendarEventReminderNotifications } from '@/utils/calendar/notific
 import {
   backupSnapshotToAppMeta,
   buildSyncDecisionEntries,
+  clearCloudBaseHashes,
+  fetchCloudValuesForKeys,
   fetchLegacyAppDataSnapshot,
   fetchModularCloudSnapshot,
   hasSnapshotData,
+  hashStorageValue,
+  isAutomaticBackupDue,
+  readCloudBaseHashes,
+  saveKeyVersions,
+  updateCloudBaseHashes,
+  isShrinkingStorageValue,
+  mergeConflictingStorageValues,
   migrateLegacySnapshotToCollections,
   snapshotsEqual,
   type SyncDecisionEntry,
@@ -27,6 +36,7 @@ import {
   multiGetStorageItems,
   multiRemoveStorageItems,
   multiSetStorageItems,
+  notifyCloudDataUpdated,
   removeStorageItem,
   setStorageItem,
   subscribeToStorageChanges,
@@ -40,6 +50,7 @@ const HOME_USER_NAME_KEY = '@HomeScreen:userName';
 const SPECIAL_EVENTS_KEY = '@TakvimScreen:specialEvents';
 const AUTO_SYNC_DEBOUNCE_MS = 900;
 const PERIODIC_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+const MIN_AUTO_HYDRATION_INTERVAL_MS = 60 * 1000;
 const CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS = 1200;
 
 type ManagedSpecialEvent = {
@@ -215,6 +226,16 @@ async function clearLocalSyncKeys(): Promise<void> {
   await multiRemoveStorageItems(SYNC_STORAGE_KEYS);
 }
 
+// AsyncStorage is async, so read-modify-write of the sync bookkeeping keys is serialized;
+// otherwise simultaneous change events (multiSet) can drop pending keys.
+let syncBookkeepingQueue: Promise<unknown> = Promise.resolve();
+
+function withSyncBookkeepingLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = syncBookkeepingQueue.then(task, task);
+  syncBookkeepingQueue = run.catch(() => undefined);
+  return run;
+}
+
 async function readPendingSyncKeys(): Promise<Set<string>> {
   const raw = await getStorageItem(PENDING_SYNC_KEYS_KEY);
   if (!raw) return new Set();
@@ -235,20 +256,24 @@ async function writePendingSyncKeys(keys: Set<string>) {
   await setStorageItem(PENDING_SYNC_KEYS_KEY, JSON.stringify([...keys]));
 }
 
-async function markPendingSyncKey(key: string) {
-  const nextKeys = await readPendingSyncKeys();
-  nextKeys.add(key);
-  await writePendingSyncKeys(nextKeys);
+function markPendingSyncKey(key: string) {
+  return withSyncBookkeepingLock(async () => {
+    const nextKeys = await readPendingSyncKeys();
+    nextKeys.add(key);
+    await writePendingSyncKeys(nextKeys);
+  });
 }
 
-async function clearPendingSyncKeys(keys?: Iterable<string>) {
-  if (!keys) {
-    await removeStorageItem(PENDING_SYNC_KEYS_KEY);
-    return;
-  }
-  const nextKeys = await readPendingSyncKeys();
-  Array.from(keys).forEach((key) => nextKeys.delete(key));
-  await writePendingSyncKeys(nextKeys);
+function clearPendingSyncKeys(keys?: Iterable<string>) {
+  return withSyncBookkeepingLock(async () => {
+    if (!keys) {
+      await removeStorageItem(PENDING_SYNC_KEYS_KEY);
+      return;
+    }
+    const nextKeys = await readPendingSyncKeys();
+    Array.from(keys).forEach((key) => nextKeys.delete(key));
+    await writePendingSyncKeys(nextKeys);
+  });
 }
 
 function buildResolvedSnapshot(
@@ -282,54 +307,91 @@ function buildResolvedSnapshot(
   return nextSnapshot;
 }
 
+type UploadOptions = {
+  cloudSnapshot?: StorageSnapshot;
+  reason?: string;
+  allowEmpty?: boolean;
+  force?: boolean;
+};
+
 async function uploadLocalToCloud(
   userId: string,
-  options?: {
-    cloudSnapshot?: StorageSnapshot;
-    reason?: string;
-    allowEmpty?: boolean;
-    force?: boolean;
-  },
-): Promise<boolean> {
-  const localSnapshot = await readLocalSnapshot();
-  const cloudSnapshot = options?.cloudSnapshot ?? (await fetchModularCloudSnapshot(userId));
+  options?: UploadOptions,
+): Promise<{ uploaded: boolean; mergedValues: StorageSnapshot }> {
   const pendingKeys = await readPendingSyncKeys();
-  const hasLocal = hasSnapshotData(localSnapshot);
-  const hasCloud = hasSnapshotData(cloudSnapshot);
-
   if (!options?.force && pendingKeys.size === 0) {
-    return false;
+    return { uploaded: false, mergedValues: {} };
   }
 
-  if (!hasLocal && hasCloud && !options?.allowEmpty && !options?.force) {
+  const localSnapshot = await readLocalSnapshot();
+  if (!hasSnapshotData(localSnapshot) && !options?.allowEmpty && !options?.force) {
+    // Never let an empty device wipe the cloud copy.
     if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
-    return false;
+    return { uploaded: false, mergedValues: {} };
   }
 
-  if (!hasLocal && !hasCloud && !options?.allowEmpty && !options?.force) {
-    if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
-    return false;
-  }
+  // Only keys changed on this device are written; untouched keys can never overwrite
+  // newer data from another device.
+  const keysToSync = SYNC_STORAGE_KEYS.filter((key) => options?.force || pendingKeys.has(key));
+  const reason = options?.reason || 'pre-upload';
+  const backupDue = await isAutomaticBackupDue(reason);
+  const cloudSnapshot =
+    options?.cloudSnapshot ??
+    (backupDue ? await fetchModularCloudSnapshot(userId) : await fetchCloudValuesForKeys(userId, keysToSync));
+  const baseHashes = await readCloudBaseHashes();
+  const nextValues: StorageSnapshot = {};
+  const previousValues: StorageSnapshot = {};
+  const finalValues: Record<string, string | undefined> = {};
+  const mergedValues: StorageSnapshot = {};
+  const forceVersionKeys = new Set<string>();
+  let hasChanges = false;
 
-  if (hasCloud && snapshotsEqual(localSnapshot, cloudSnapshot)) {
-    if (pendingKeys.size) await clearPendingSyncKeys(pendingKeys);
-    return false;
-  }
+  for (const key of keysToSync) {
+    const localValue = localSnapshot[key];
+    const cloudValue = cloudSnapshot[key];
+    const baseHash = baseHashes[key];
+    let nextValue = localValue;
 
-  if (hasCloud && !snapshotsEqual(localSnapshot, cloudSnapshot)) {
-    try {
-      await backupSnapshotToAppMeta(userId, cloudSnapshot, options?.reason || 'pre-upload');
-    } catch (error) {
-      console.warn('Cloud snapshot backup skipped after a write error.', error);
+    if (baseHash !== undefined && baseHash !== hashStorageValue(cloudValue) && typeof cloudValue === 'string') {
+      nextValue = typeof localValue === 'string' ? mergeConflictingStorageValues(cloudValue, localValue) : cloudValue;
+      if (typeof nextValue === 'string' && nextValue !== localValue) mergedValues[key] = nextValue;
+      forceVersionKeys.add(key);
     }
+
+    finalValues[key] = nextValue;
+    if (nextValue === cloudValue) continue;
+    if (typeof cloudValue === 'string' && (typeof nextValue !== 'string' || isShrinkingStorageValue(cloudValue, nextValue))) {
+      forceVersionKeys.add(key);
+    }
+    hasChanges = true;
+    if (typeof nextValue === 'string') nextValues[key] = nextValue;
+    if (typeof cloudValue === 'string') previousValues[key] = cloudValue;
   }
 
-  await uploadSnapshotToCollections(userId, localSnapshot, cloudSnapshot);
-  if (pendingKeys.size) {
-    await clearPendingSyncKeys(pendingKeys);
+  if (hasChanges) {
+    if (backupDue && hasSnapshotData(cloudSnapshot)) {
+      try {
+        await backupSnapshotToAppMeta(userId, cloudSnapshot, reason);
+      } catch (error) {
+        console.warn('Cloud snapshot backup skipped after a write error.', error);
+      }
+    }
+    await uploadSnapshotToCollections(userId, nextValues, previousValues, { forceVersionKeys });
   }
 
-  return true;
+  // A key edited again while the upload was running stays pending. The cloud now holds
+  // finalValues, so that becomes the base, except when a merge result was edited over
+  // locally: then the old base stays so the next upload merges the cloud items in again.
+  const latestLocalSnapshot = await readLocalSnapshot();
+  const settledKeys = keysToSync.filter((key) => latestLocalSnapshot[key] === localSnapshot[key]);
+  const rebasedKeys = keysToSync.filter((key) => settledKeys.includes(key) || !(key in mergedValues));
+  await updateCloudBaseHashes(Object.fromEntries(rebasedKeys.map((key) => [key, finalValues[key]])));
+  await clearPendingSyncKeys([...settledKeys, ...[...pendingKeys].filter((key) => !isManagedSyncKey(key))]);
+  const settledMergedValues = Object.fromEntries(
+    Object.entries(mergedValues).filter(([key]) => settledKeys.includes(key as (typeof SYNC_STORAGE_KEYS)[number])),
+  ) as StorageSnapshot;
+
+  return { uploaded: hasChanges, mergedValues: settledMergedValues };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -341,11 +403,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(true);
-  const syncInFlightRef = useRef(false);
   const userRef = useRef<User | null>(null);
   const suppressAutoSyncRef = useRef(false);
   const wasOfflineRef = useRef(false);
   const autoSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleManagedSyncRef = useRef<(reason: string) => void>(() => undefined);
+  const hydrationRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+  const lastHydratedAtRef = useRef(0);
+  const syncLockRef = useRef<Promise<unknown>>(Promise.resolve());
   const calendarNotificationRefreshTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -402,31 +467,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS);
   }, [clearCalendarNotificationRefresh]);
 
-  const runManagedSync = useCallback(async (
-    userId: string,
-    options?: {
-      cloudSnapshot?: StorageSnapshot;
-      reason?: string;
-      allowEmpty?: boolean;
-      force?: boolean;
-    },
-  ) => {
-    if (syncInFlightRef.current) return false;
-    syncInFlightRef.current = true;
+  // Uploads and hydrations run one at a time; an overlapping hydration could otherwise read the
+  // cloud before an upload commits and then roll the device back to that older value.
+  const withSyncLock = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = syncLockRef.current.then(task, task);
+    syncLockRef.current = run.catch(() => undefined);
+    return run;
+  }, []);
+
+  // Caller must hold the sync lock.
+  const performUpload = useCallback(async (userId: string, options?: UploadOptions) => {
     setIsSyncing(true);
+    let succeeded = false;
     try {
       const result = await uploadLocalToCloud(userId, options);
+      succeeded = true;
+      const mergedEntries = Object.entries(result.mergedValues);
+      if (mergedEntries.length) {
+        const previousSuppress = suppressAutoSyncRef.current;
+        suppressAutoSyncRef.current = true;
+        try {
+          await multiSetStorageItems(mergedEntries);
+        } finally {
+          suppressAutoSyncRef.current = previousSuppress;
+        }
+        notifyCloudDataUpdated(mergedEntries.map(([key]) => key));
+      }
       await refreshSyncStatus();
-      return result;
+      return result.uploaded;
     } catch (error) {
       console.error('Managed sync failed.', error);
       await refreshSyncStatus(error);
       return false;
     } finally {
-      syncInFlightRef.current = false;
       setIsSyncing(false);
+      // Changes made while this upload was running are picked up by a follow-up sync.
+      // Not after a failure, so a persistent error cannot loop and burn Firestore quota.
+      if (succeeded && (await readPendingSyncKeys()).size > 0) {
+        scheduleManagedSyncRef.current('follow-up');
+      }
     }
   }, [refreshSyncStatus]);
+
+  const runManagedSync = useCallback(
+    (userId: string, options?: UploadOptions) => withSyncLock(() => performUpload(userId, options)),
+    [performUpload, withSyncLock],
+  );
 
   const scheduleManagedSync = useCallback((reason: string) => {
     if (suppressAutoSyncRef.current) return;
@@ -439,29 +525,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void runManagedSync(activeUser.uid, { reason });
     }, AUTO_SYNC_DEBOUNCE_MS);
   }, [clearScheduledSync, runManagedSync]);
+  scheduleManagedSyncRef.current = scheduleManagedSync;
 
-  const hydrateLocalFromCloudIfNeeded = useCallback(async (userId: string) => {
+  const performHydration = useCallback(async (userId: string) => {
     setIsSyncing(true);
-    suppressAutoSyncRef.current = true;
     try {
-      const [previousUserId, guestModeFlag, localSnapshot, pendingKeys] = await Promise.all([
+      const [previousUserId, guestModeFlag] = await Promise.all([
         getStorageItem(ACTIVE_USER_ID_KEY),
         getStorageItem(GUEST_MODE_KEY),
-        readLocalSnapshot(),
-        readPendingSyncKeys(),
       ]);
 
       const isUserChanged = previousUserId !== userId;
       const shouldKeepLocalOnFirstSignIn = previousUserId === null && guestModeFlag === 'true';
-      let resolvedLocalSnapshot = localSnapshot;
-      let hasLocal = hasSnapshotData(resolvedLocalSnapshot);
-
-      if (isUserChanged && !shouldKeepLocalOnFirstSignIn) {
-        await clearLocalSyncKeys();
-        await clearPendingSyncKeys();
-        resolvedLocalSnapshot = {};
-        hasLocal = false;
-      }
 
       let cloudSnapshot = await fetchModularCloudSnapshot(userId);
       if (!hasSnapshotData(cloudSnapshot)) {
@@ -472,57 +547,112 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      if (isUserChanged && !shouldKeepLocalOnFirstSignIn) {
+        // Data on this device belongs to another account; the cloud copy is authoritative.
+        suppressAutoSyncRef.current = true;
+        try {
+          await clearLocalSyncKeys();
+          await clearPendingSyncKeys();
+          await clearCloudBaseHashes();
+        } finally {
+          suppressAutoSyncRef.current = false;
+        }
+      }
+
       const hasCloud = hasSnapshotData(cloudSnapshot);
+      const mode = shouldKeepLocalOnFirstSignIn ? 'merge-pending' : 'local-pending';
 
       if (hasCloud) {
-        if (shouldKeepLocalOnFirstSignIn || !isUserChanged) {
-          const resolvedSnapshot = buildResolvedSnapshot(
-            cloudSnapshot,
-            resolvedLocalSnapshot,
-            pendingKeys,
-            shouldKeepLocalOnFirstSignIn ? 'merge-pending' : 'local-pending',
-          );
-          if (hasLocal && !snapshotsEqual(resolvedLocalSnapshot, resolvedSnapshot)) {
-            try {
-              await backupSnapshotToAppMeta(userId, resolvedLocalSnapshot, 'pre-cloud-hydration-local');
-            } catch (error) {
-              console.error('Local recovery backup could not be created before cloud hydration.', error);
-              throw error;
-            }
+        const initialLocalSnapshot = await readLocalSnapshot();
+        const initialPendingKeys = await readPendingSyncKeys();
+        const initialResolvedSnapshot = buildResolvedSnapshot(cloudSnapshot, initialLocalSnapshot, initialPendingKeys, mode);
+        if (hasSnapshotData(initialLocalSnapshot) && !snapshotsEqual(initialLocalSnapshot, initialResolvedSnapshot)) {
+          try {
+            await backupSnapshotToAppMeta(userId, initialLocalSnapshot, 'pre-cloud-hydration-local');
+          } catch (error) {
+            console.error('Local recovery backup could not be created before cloud hydration.', error);
+            throw error;
           }
-          await replaceLocalSnapshot(resolvedSnapshot);
-
-          if (pendingKeys.size > 0 || (shouldKeepLocalOnFirstSignIn && hasLocal && !snapshotsEqual(resolvedSnapshot, cloudSnapshot))) {
-            await runManagedSync(userId, {
-              cloudSnapshot,
-              reason: shouldKeepLocalOnFirstSignIn ? 'merge-guest-local-with-cloud' : 'merge-local-with-cloud',
-              force: shouldKeepLocalOnFirstSignIn && hasLocal,
-            });
-          }
-        } else {
-          await replaceLocalSnapshot(cloudSnapshot);
-          if (pendingKeys.size) {
-            await clearPendingSyncKeys(pendingKeys);
+          // The full backup above is throttled; a list that is about to lose items (or disappear)
+          // locally is always kept as a key version, e.g. if an older app build deleted them.
+          const shrinkingLocalValues = Object.fromEntries(
+            SYNC_STORAGE_KEYS.filter((key) => {
+              const localValue = initialLocalSnapshot[key];
+              const nextValue = initialResolvedSnapshot[key];
+              if (initialPendingKeys.has(key) || typeof localValue !== 'string' || localValue === nextValue) return false;
+              return typeof nextValue !== 'string' || isShrinkingStorageValue(localValue, nextValue);
+            }).map((key) => [key, initialLocalSnapshot[key]]),
+          ) as StorageSnapshot;
+          try {
+            await saveKeyVersions(userId, shrinkingLocalValues, 'pre-hydration-shrink');
+          } catch (error) {
+            console.warn('Pre-hydration key versions skipped.', error);
           }
         }
-      } else if (hasLocal) {
-        await runManagedSync(userId, {
+
+        // Re-read right before replacing so edits made during the network calls are kept.
+        const localSnapshot = await readLocalSnapshot();
+        const pendingKeys = await readPendingSyncKeys();
+        const resolvedSnapshot = buildResolvedSnapshot(cloudSnapshot, localSnapshot, pendingKeys, mode);
+        suppressAutoSyncRef.current = true;
+        try {
+          await replaceLocalSnapshot(resolvedSnapshot);
+        } finally {
+          suppressAutoSyncRef.current = false;
+        }
+        // Pending keys keep their previous base hash so a concurrent cloud change is merged on upload.
+        await updateCloudBaseHashes(
+          Object.fromEntries(
+            SYNC_STORAGE_KEYS.filter((key) => !pendingKeys.has(key)).map((key) => [key, cloudSnapshot[key]]),
+          ),
+        );
+        notifyCloudDataUpdated(SYNC_STORAGE_KEYS.filter((key) => resolvedSnapshot[key] !== localSnapshot[key]));
+
+        const hasLocal = hasSnapshotData(localSnapshot);
+        const forceGuestMerge = shouldKeepLocalOnFirstSignIn && hasLocal;
+        if (pendingKeys.size > 0 || (forceGuestMerge && !snapshotsEqual(resolvedSnapshot, cloudSnapshot))) {
+          await performUpload(userId, {
+            // A forced upload covers every key, so the full snapshot is reused; otherwise only
+            // the pending keys are re-read (the snapshot above may be seconds old).
+            cloudSnapshot: forceGuestMerge ? cloudSnapshot : undefined,
+            reason: shouldKeepLocalOnFirstSignIn ? 'merge-guest-local-with-cloud' : 'merge-local-with-cloud',
+            force: forceGuestMerge,
+          });
+        }
+      } else if (hasSnapshotData(await readLocalSnapshot())) {
+        await performUpload(userId, {
           cloudSnapshot,
           reason: shouldKeepLocalOnFirstSignIn ? 'seed-from-guest-local' : 'initial-seed',
           force: true,
         });
-      } else if (pendingKeys.size) {
-        await clearPendingSyncKeys(pendingKeys);
+      } else {
+        await clearPendingSyncKeys();
       }
 
       await setStorageItem(ACTIVE_USER_ID_KEY, userId);
       await refreshSyncStatus();
       scheduleCalendarNotificationRefresh();
     } finally {
-      suppressAutoSyncRef.current = false;
       setIsSyncing(false);
     }
-  }, [refreshSyncStatus, runManagedSync, scheduleCalendarNotificationRefresh]);
+  }, [performUpload, refreshSyncStatus, scheduleCalendarNotificationRefresh]);
+
+  // Concurrent triggers (interval, foreground, reconnect, manual button) share one hydration run per account.
+  const hydrateLocalFromCloudIfNeeded = useCallback((userId: string, options?: { automatic?: boolean }) => {
+    if (hydrationRef.current?.userId === userId) return hydrationRef.current.promise;
+    if (options?.automatic && Date.now() - lastHydratedAtRef.current < MIN_AUTO_HYDRATION_INTERVAL_MS) {
+      return Promise.resolve();
+    }
+    lastHydratedAtRef.current = Date.now();
+    const run: Promise<void> = withSyncLock(() => performHydration(userId)).finally(() => {
+      if (hydrationRef.current?.promise === run) hydrationRef.current = null;
+      void readPendingSyncKeys().then((keys) => {
+        if (keys.size > 0) scheduleManagedSyncRef.current('post-hydration');
+      });
+    });
+    hydrationRef.current = { userId, promise: run };
+    return run;
+  }, [performHydration, withSyncLock]);
 
   const syncNow = useCallback(async () => {
     if (!auth.currentUser) return;
@@ -565,14 +695,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!firebaseReady) {
-      void (async () => {
-        setUser(null);
-        await clearLocalSyncKeys();
-        await clearPendingSyncKeys();
-        await removeStorageItem(ACTIVE_USER_ID_KEY);
-        setIsGuest(true);
-        setLoading(false);
-      })();
+      // A build without Firebase config must never wipe the data stored on the device.
+      setUser(null);
+      setIsGuest(true);
+      setLoading(false);
       return;
     }
 
@@ -580,15 +706,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(true);
       try {
         if (!currentUser) {
+          // Local data is not cleared here: explicit logout already clears it, and a failed
+          // session restore must not delete changes that were not uploaded yet. When another
+          // account signs in, hydration replaces the local copy with that account's data.
           setUser(null);
           const guestModeFlag = await getStorageItem(GUEST_MODE_KEY);
-          const inGuestMode = guestModeFlag === 'true';
-          setIsGuest(inGuestMode);
-          if (!inGuestMode) {
-            await clearLocalSyncKeys();
-            await clearPendingSyncKeys();
-            await removeStorageItem(ACTIVE_USER_ID_KEY);
-          }
+          setIsGuest(guestModeFlag === 'true');
           return;
         }
 
@@ -610,8 +733,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) return;
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        clearScheduledSync();
-        hydrateLocalFromCloudIfNeeded(user.uid).catch((error) => {
+        hydrateLocalFromCloudIfNeeded(user.uid, { automatic: true }).catch((error) => {
           console.error('Ön plana dönüş senkron hatası:', error);
         });
       }
@@ -632,8 +754,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) return;
 
     const intervalId = setInterval(() => {
-      if (!isOnline || AppState.currentState !== 'active' || suppressAutoSyncRef.current) return;
-      void hydrateLocalFromCloudIfNeeded(user.uid).catch((error) => {
+      if (!isOnline || AppState.currentState !== 'active') return;
+      void hydrateLocalFromCloudIfNeeded(user.uid, { automatic: true }).catch((error) => {
         console.error('Periyodik senkron hatası:', error);
       });
     }, PERIODIC_SYNC_INTERVAL_MS);
@@ -644,6 +766,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [hydrateLocalFromCloudIfNeeded, isOnline, user]);
 
   const continueAsGuest = useCallback(async () => {
+    const previousUserId = await getStorageItem(ACTIVE_USER_ID_KEY);
+    if (previousUserId) {
+      // The device still holds a signed-out account's data. Keep unsent changes safe, and
+      // otherwise remove that account's copy (it is in the cloud) before starting a guest session.
+      if ((await readPendingSyncKeys()).size > 0) {
+        Alert.alert(
+          'Önce Giriş Yap',
+          'Bu cihazda hesabına ait, henüz buluta gönderilmemiş değişiklikler var. Kaybolmamaları için önce hesabına giriş yap.',
+        );
+        return;
+      }
+      suppressAutoSyncRef.current = true;
+      try {
+        await clearLocalSyncKeys();
+        await clearCloudBaseHashes();
+      } finally {
+        suppressAutoSyncRef.current = false;
+      }
+    }
     await setStorageItem(GUEST_MODE_KEY, 'true');
     await removeStorageItem(ACTIVE_USER_ID_KEY);
     setUser(null);
@@ -656,11 +797,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Giriş Yapılamadı', 'Firebase yapılandırması eksik veya başlatılamadı.');
       return;
     }
-    setLoading(true);
+    // `loading` is reserved for session bootstrap (onAuthStateChanged + hydration): toggling it
+    // here unmounted the whole navigator, wiping typed fields and inline errors.
     try {
       await signInWithEmailAndPassword(auth, email, password);
     } catch (error) {
-      setLoading(false);
       Alert.alert('Giriş Yapılamadı', getFirebaseAuthErrorMessage('login', error));
       throw error;
     }
@@ -671,14 +812,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Şifre Sıfırlama Başarısız', 'Firebase yapılandırması eksik veya başlatılamadı.');
       return;
     }
-    setLoading(true);
     try {
       await sendPasswordResetEmail(auth, email);
     } catch (error) {
       Alert.alert('Şifre Sıfırlama Hatası', getFirebaseAuthErrorMessage('forgotPassword', error));
       throw error;
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -687,7 +825,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Kayıt Oluşturulamadı', 'Firebase yapılandırması eksik veya başlatılamadı.');
       return;
     }
-    setLoading(true);
     try {
       const normalizedName = normalizeProfileName(userName || '');
       const defaultSpecialEventsValue = JSON.stringify(buildDefaultManagedSpecialEvents());
@@ -711,11 +848,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setStorageItem(SPECIAL_EVENTS_KEY, defaultSpecialEventsValue);
       await markPendingSyncKey(SPECIAL_EVENTS_KEY);
     } catch (error) {
-      setLoading(false);
       Alert.alert('Kayıt Oluşturulamadı', getFirebaseAuthErrorMessage('register', error));
       throw error;
     }
-  }, [refreshSyncStatus]);
+  }, []);
 
   const updateProfileName = useCallback(async (userName: string) => {
     if (!firebaseReady || !auth.currentUser) {
@@ -729,7 +865,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    setLoading(true);
     try {
       await updateProfile(auth.currentUser, { displayName: normalizedName });
       await setStorageItem(HOME_USER_NAME_KEY, normalizedName);
@@ -748,8 +883,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       Alert.alert('Ad Güncellenemedi', getFirebaseAuthErrorMessage('register', error));
       throw error;
-    } finally {
-      setLoading(false);
     }
   }, []);
 
@@ -781,6 +914,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     await clearLocalSyncKeys();
     await clearPendingSyncKeys();
+    await clearCloudBaseHashes();
     await multiRemoveStorageItems([ACTIVE_USER_ID_KEY, GUEST_MODE_KEY]);
     setIsGuest(false);
     if (firebaseEnabled) {
@@ -794,15 +928,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Şifre Değiştirilemedi', 'Şifre değiştirmek için oturum açık bir hesap gerekli.');
       return;
     }
-    setLoading(true);
     try {
       await sendPasswordResetEmail(auth, auth.currentUser.email);
       Alert.alert('Bağlantı Gönderildi', 'Şifre değiştirme bağlantısı e-posta adresine gönderildi.');
     } catch (error) {
       Alert.alert('Şifre Değiştirilemedi', getFirebaseAuthErrorMessage('forgotPassword', error));
       throw error;
-    } finally {
-      setLoading(false);
     }
   }, []);
 

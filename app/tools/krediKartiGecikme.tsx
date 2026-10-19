@@ -1,217 +1,153 @@
-import { useLanguage } from '@/context/LanguageContext';
-import { fetchCreditCardRates, getDefaultCreditCardRates } from '@/utils/creditCardRates';
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-    Alert,
-    Button,
-    Keyboard,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableWithoutFeedback,
-    View
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import React from 'react';
+import { Keyboard, ScrollView, View } from 'react-native';
 
-const KKDF_ORANI = 0.15; // %15
-const BSMV_ORANI = 0.15; // %15
+import { readAmount, readCount, readRate } from '@/components/screens/finance/financeInput';
+import { calcLateInterest, pickRateTier } from '@/components/screens/finance/financeMath';
+import {
+  Bullet,
+  describeTierRange,
+  Disclaimer,
+  Disclosure,
+  Field,
+  FinanceSection,
+  formatRate,
+  FText,
+  fStyles,
+  Hero,
+  RateInfoPanel,
+  ResultRow,
+} from '@/components/screens/finance/FinanceUi';
+import { autoRateState, rateText } from '@/components/screens/finance/useAutoRate';
+import { draftText, normalizeDraft, useCardRateInfo, usePersistentJson, withDraftFields } from '@/components/screens/finance/useFinanceData';
+import { AppButton } from '@/components/ui/AppButton';
+import { AppHeader } from '@/components/ui/AppHeader';
+import { AppScreen } from '@/components/ui/AppScreen';
+import { useLanguage } from '@/context/LanguageContext';
+import { formatNumberTr, formatTry } from '@/utils/numberFormat';
+
+// Synced with the web app: { anapara, gun, aylikAkdiFaiz, aylikGecikmeFaizi, donemBorcu?, rateManual?, rateDate?, rateTier? }.
+const DRAFT_KEY = '@Finance:krediKartiGecikmeDraft';
 
 export default function KrediKartiGecikmeScreen() {
-    const { tx } = useLanguage();
-    const [odenmeyenAnapara, setOdenmeyenAnapara] = useState('');
-    const [gecikmeGunSayisi, setGecikmeGunSayisi] = useState('');
-    const [aylikAkdiFaiz, setAylikAkdiFaiz] = useState('5.00'); // Örnek varsayılan değer
-    const [aylikGecikmeFaizi, setAylikGecikmeFaizi] = useState('5.30'); // Örnek varsayılan değer
+  const { tx } = useLanguage();
+  const draft = usePersistentJson(DRAFT_KEY, normalizeDraft, { debounceMs: 400 });
+  const rates = useCardRateInfo();
+  const anapara = draftText(draft.value, 'anapara');
+  const gun = draftText(draft.value, 'gun');
+  const donemBorcu = draftText(draft.value, 'donemBorcu');
 
-    const [sonuclar, setSonuclar] = useState<{
-        hesaplananFaiz: string;
-        kkdf: string;
-        bsmv: string;
-        toplamGecikmeBedeli: string;
-    } | null>(null);
-    const [rateStatus, setRateStatus] = useState(tx('Varsayılan oranlar kullanılıyor.', 'Default rates are used.'));
+  const principal = readAmount(anapara, tx);
+  const days = readCount(gun, tx, 1, 3650);
+  const statementDebt = readAmount(donemBorcu, tx);
+  const picked = pickRateTier(rates.info.tiers, statementDebt.value ?? principal.value ?? 0);
+  // The contract (akdi) rate is not used by the late-interest formula, so it has no input here; it is
+  // still kept in the synced draft (aylikAkdiFaiz) for the web app / older versions.
+  const rate = autoRateState({
+    draft: draft.value,
+    update: draft.update,
+    field: 'aylikGecikmeFaizi',
+    autoRate: picked.tier.monthlyDelayRate,
+    info: rates.info,
+    extraAuto: { aylikAkdiFaiz: rateText(picked.tier.monthlyContractRate), rateTier: picked.index },
+  });
+  const delayRate = readRate(rate.text, tx);
+  const result = principal.value !== null && days.value !== null && delayRate.value !== null ? calcLateInterest(principal.value, days.value, delayRate.value) : null;
 
-    const loadRates = useCallback(async () => {
-        try {
-            const rates = await fetchCreditCardRates();
-            setAylikAkdiFaiz(rates.monthlyContractRate.toFixed(2));
-            setAylikGecikmeFaizi(rates.monthlyDelayRate.toFixed(2));
-            setRateStatus(tx('Oranlar çevrimiçi kaynaktan güncellendi.', 'Rates updated from online source.'));
-        } catch {
-            const fallback = getDefaultCreditCardRates();
-            setAylikAkdiFaiz(fallback.monthlyContractRate.toFixed(2));
-            setAylikGecikmeFaizi(fallback.monthlyDelayRate.toFixed(2));
-            setRateStatus(tx('Çevrimiçi oran alınamadı, varsayılan oranlar kullanıldı.', 'Online rates unavailable, default rates used.'));
-        }
-    }, [tx]);
+  return (
+    <AppScreen>
+      <ScrollView contentContainerStyle={fStyles.scrollContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        <AppHeader title={tx('Gecikme Faizi', 'Late Interest')} icon="time-outline" subtitle={tx('Kredi kartı gecikme faizini hesapla.', 'Calculate credit card late interest.')} />
 
-    useEffect(() => {
-        loadRates();
-    }, [loadRates]);
+        <FinanceSection title={tx('Gecikme bilgileri', 'Delay details')} icon="time-outline">
+          <Field
+            label={tx('Ödenmeyen anapara (TL)', 'Unpaid principal (TL)')}
+            error={principal.error}
+            placeholder={tx('Örn: 1.000', 'Ex: 1000')}
+            keyboardType="decimal-pad"
+            value={anapara}
+            onChangeText={(text) => rate.setField('anapara', text)}
+            editable={draft.hydrated}
+          />
+          <Field
+            label={tx('Gecikme gün sayısı', 'Days late')}
+            hint={tx('Tam sayı, örn. 15.', 'Whole number, e.g. 15.')}
+            error={days.error}
+            placeholder={tx('Örn: 15', 'Ex: 15')}
+            keyboardType="number-pad"
+            value={gun}
+            onChangeText={(text) => rate.setField('gun', text)}
+            editable={draft.hydrated}
+          />
+          <Field
+            label={tx('Dönem borcu (opsiyonel, TL)', 'Statement balance (optional, TL)')}
+            hint={tx('Faiz kademesini seçmek için; boşsa anapara kullanılır.', 'Used to pick the rate tier; principal is used if empty.')}
+            error={statementDebt.error}
+            placeholder={tx('Örn: 45.000', 'Ex: 45000')}
+            keyboardType="decimal-pad"
+            value={donemBorcu}
+            onChangeText={(text) => rate.setField('donemBorcu', text.trim() ? text : undefined)}
+            editable={draft.hydrated}
+          />
+          <Field
+            label={tx('Aylık gecikme faizi (%)', 'Monthly late rate (%)')}
+            hint={rate.manual
+              ? tx('Elle girildi; otomatik güncellenmez.', 'Entered manually; not auto-updated.')
+              : tx(`Otomatik: ${describeTierRange(rates.info.tiers, picked.index, tx)} kademesi.`, `Auto: ${describeTierRange(rates.info.tiers, picked.index, tx)} tier.`)}
+            error={delayRate.error}
+            placeholder={tx('Örn: 3,55', 'Ex: 3.55')}
+            keyboardType="decimal-pad"
+            value={rate.text}
+            onChangeText={rate.onType}
+            editable={draft.hydrated}
+          />
+          <View style={fStyles.buttonRow}>
+            <AppButton
+              title={tx('Temizle', 'Clear')}
+              variant="secondary"
+              style={fStyles.buttonFlex}
+              onPress={() => {
+                Keyboard.dismiss();
+                draft.update((current) => withDraftFields(current, { anapara: '', gun: '', donemBorcu: undefined }));
+              }}
+            />
+            {rate.manual ? <AppButton title={tx('Otomatik orana dön', 'Use auto rate')} variant="secondary" style={fStyles.buttonFlex} onPress={rate.reset} /> : null}
+          </View>
+          <RateInfoPanel info={rates.info} status={rates.status} loading={rates.loading} onRefresh={() => void rates.refresh()} showRule={false} activeTierIndex={rate.manual ? undefined : picked.index} />
+        </FinanceSection>
 
-    const handleHesapla = () => {
-        Keyboard.dismiss();
-        const anapara = parseFloat(odenmeyenAnapara);
-        const gun = parseInt(gecikmeGunSayisi, 10);
-        const akdiFaizOrani = parseFloat(aylikAkdiFaiz) / 100; // Yüzdeyi ondalığa çevir
-        const gecikmeFaizOrani = parseFloat(aylikGecikmeFaizi) / 100; // Yüzdeyi ondalığa çevir
-
-        if (isNaN(anapara) || anapara <= 0) {
-            Alert.alert(tx('Hata', 'Error'), tx('Lütfen geçerli bir ödenmeyen anapara tutarı giriniz.', 'Please enter a valid unpaid principal amount.'));
-            setSonuclar(null);
-            return;
-        }
-        if (isNaN(gun) || gun <= 0) {
-            Alert.alert(tx('Hata', 'Error'), tx('Lütfen geçerli bir gecikme gün sayısı giriniz.', 'Please enter a valid number of delay days.'));
-            setSonuclar(null);
-            return;
-        }
-        if (isNaN(akdiFaizOrani) || akdiFaizOrani < 0) {
-            Alert.alert(tx('Hata', 'Error'), tx('Lütfen geçerli bir aylık akdi faiz oranı giriniz.', 'Please enter a valid monthly contract interest rate.'));
-            setSonuclar(null);
-            return;
-        }
-        if (isNaN(gecikmeFaizOrani) || gecikmeFaizOrani < 0) {
-            Alert.alert(tx('Hata', 'Error'), tx('Lütfen geçerli bir aylık gecikme faizi oranı giriniz.', 'Please enter a valid monthly late interest rate.'));
-            setSonuclar(null);
-            return;
-        }
-
-        // HangiKredi'nin basit hesaplayıcısı "Aylık Gecikme Faizi Oranı"nı kullanıyor gibi görünüyor.
-        // "Aylık Akdi Faiz Oranı" girdisi olmasına rağmen sonuçta doğrudan kullanılmıyor.
-        // Biz de bu basitliği takip edeceğiz.
-        const gunlukGecikmeFaiziOrani = gecikmeFaizOrani / 30;
-        const hesaplananToplamFaiz = anapara * gunlukGecikmeFaiziOrani * gun;
-
-        const kkdfTutari = hesaplananToplamFaiz * KKDF_ORANI;
-        const bsmvTutari = hesaplananToplamFaiz * BSMV_ORANI;
-        const toplamOdenecekGecikmeBedeli = hesaplananToplamFaiz + kkdfTutari + bsmvTutari;
-
-        setSonuclar({
-            hesaplananFaiz: `₺${hesaplananToplamFaiz.toFixed(2)}`,
-            kkdf: `₺${kkdfTutari.toFixed(2)}`,
-            bsmv: `₺${bsmvTutari.toFixed(2)}`,
-            toplamGecikmeBedeli: `₺${toplamOdenecekGecikmeBedeli.toFixed(2)}`,
-        });
-    };
-
-    const handleTemizle = () => {
-        setOdenmeyenAnapara('');
-        setGecikmeGunSayisi('');
-        // Faiz oranlarını varsayılana döndürmek isteğe bağlı
-        // setAylikAkdiFaiz('5.00');
-        // setAylikGecikmeFaizi('5.30');
-        setSonuclar(null);
-        Keyboard.dismiss();
-    };
-
-    return (
-        <SafeAreaView style={styles.container}>
-            <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
-                <ScrollView contentContainerStyle={styles.inner}>
-                    <Text style={styles.header}>{tx('Kredi Kartı Gecikme Faizi Hesaplama', 'Credit Card Late Interest Calculator')}</Text>
-
-                    <Text style={styles.label}>{tx('Ödenmeyen Anapara (TL):', 'Unpaid Principal (TL):')}</Text>
-                    <TextInput style={styles.input} placeholder="Örn: 1000" keyboardType="numeric" value={odenmeyenAnapara} onChangeText={setOdenmeyenAnapara} />
-
-                    <Text style={styles.label}>{tx('Gecikme Gün Sayısı:', 'Delay Days:')}</Text>
-                    <TextInput style={styles.input} placeholder="Örn: 15" keyboardType="numeric" value={gecikmeGunSayisi} onChangeText={setGecikmeGunSayisi} />
-
-                    <Text style={styles.label}>{tx('Aylık Akdi Faiz Oranı (%):', 'Monthly Contract Interest Rate (%):')}</Text>
-                    <TextInput style={styles.input} placeholder="Örn: 5.00" keyboardType="decimal-pad" value={aylikAkdiFaiz} onChangeText={setAylikAkdiFaiz} />
-
-                    <Text style={styles.label}>{tx('Aylık Gecikme Faizi Oranı (%):', 'Monthly Late Interest Rate (%):')}</Text>
-                    <TextInput style={styles.input} placeholder="Örn: 5.30" keyboardType="decimal-pad" value={aylikGecikmeFaizi} onChangeText={setAylikGecikmeFaizi} />
-                    <Button title={tx('Oranları Güncelle', 'Refresh Rates')} onPress={loadRates} color="#6C8DFF" />
-                    <Text style={styles.rateStatusText}>{rateStatus}</Text>
-
-                    <View style={styles.buttonContainer}>
-                        <Button title={tx('Temizle', 'Clear')} onPress={handleTemizle} color="#ff3b30" />
-                        <Button title={tx('Hesapla', 'Calculate')} onPress={handleHesapla} color="#007AFF" />
-                    </View>
-
-                    {sonuclar && (
-                        <View style={styles.resultContainer}>
-                            <Text style={styles.resultTitle}>{tx('Hesaplama Sonuçları', 'Calculation Results')}</Text>
-                            <View style={styles.resultRow}>
-                                <Text style={styles.resultLabel}>{tx('Hesaplanan Gecikme Faizi:', 'Calculated Late Interest:')}</Text>
-                                <Text style={styles.resultValue}>{sonuclar.hesaplananFaiz}</Text>
-                            </View>
-                            <View style={styles.resultRow}>
-                                <Text style={styles.resultLabel}>KKDF (%{KKDF_ORANI * 100}):</Text>
-                                <Text style={styles.resultValue}>{sonuclar.kkdf}</Text>
-                            </View>
-                            <View style={styles.resultRow}>
-                                <Text style={styles.resultLabel}>BSMV (%{BSMV_ORANI * 100}):</Text>
-                                <Text style={styles.resultValue}>{sonuclar.bsmv}</Text>
-                            </View>
-                            <View style={[styles.resultRow, styles.totalRow]}>
-                                <Text style={[styles.resultLabel, styles.totalLabel]}>{tx('Toplam Gecikme Bedeli:', 'Total Late Payment Cost:')}</Text>
-                                <Text style={[styles.resultValue, styles.totalValue]}>{sonuclar.toplamGecikmeBedeli}</Text>
-                            </View>
-                        </View>
-                    )}
-                     <Text style={styles.disclaimer}>
-                        Not: Faiz oranları ve vergiler güncel mevzuata göre değişiklik gösterebilir. Bu hesaplama aracı yalnızca bilgilendirme amaçlıdır.
-                    </Text>
-                </ScrollView>
-            </TouchableWithoutFeedback>
-        </SafeAreaView>
-    );
+        <FinanceSection title={tx('Sonuç', 'Result')} icon="calculator-outline">
+          {!result ? (
+            <FText style={fStyles.emptyText}>{tx('Anapara ve gün sayısını girince gecikme bedeli burada görünür.', 'Enter the principal and days to see the late cost.')}</FText>
+          ) : (
+            <>
+              <Hero
+                label={tx('Toplam gecikme bedeli', 'Total late cost')}
+                value={formatTry(result.total)}
+                sub={tx(
+                  `${formatRate(delayRate.value as number)} aylık · günlük %${formatNumberTr(result.dailyRatePercent, 4)} · ${days.value} gün${rate.manual ? ' · elle girilen oran' : ''}`,
+                  `${formatRate(delayRate.value as number)} monthly · daily ${formatNumberTr(result.dailyRatePercent, 4)}% · ${days.value} days${rate.manual ? ' · manual rate' : ''}`,
+                )}
+              />
+              <View>
+                <ResultRow
+                  label={tx('Gecikme faizi', 'Late interest')}
+                  value={formatTry(result.interest)}
+                  hint={tx(`${formatTry(principal.value as number)} × ${formatRate(delayRate.value as number)} ÷ 30 × ${days.value} gün`, `${formatTry(principal.value as number)} × ${formatRate(delayRate.value as number)} ÷ 30 × ${days.value} days`)}
+                />
+                <ResultRow label="KKDF (%15)" value={formatTry(result.kkdf)} />
+                <ResultRow label="BSMV (%15)" value={formatTry(result.bsmv)} />
+                <ResultRow label={tx('Toplam', 'Total')} value={formatTry(result.total)} total />
+              </View>
+              <Disclosure title={tx('Nasıl hesaplanıyor?', 'How is it calculated?')}>
+                <Bullet>{tx('Gecikme faizi = anapara × (aylık gecikme oranı ÷ 30) × gün.', 'Late interest = principal × (monthly late rate ÷ 30) × days.')}</Bullet>
+                <Bullet>{tx('TCMB azami gecikme oranı ekstre borcunun kademesine göre değişir; dönem borcunu girersen doğru kademe seçilir.', 'The TCMB maximum late rate depends on the statement balance tier; enter the balance to pick the right tier.')}</Bullet>
+                <Bullet>{tx('Faize KKDF %15 ve BSMV %15 eklenir.', 'KKDF 15% and BSMV 15% are added to the interest.')}</Bullet>
+              </Disclosure>
+            </>
+          )}
+          <Disclaimer />
+        </FinanceSection>
+      </ScrollView>
+    </AppScreen>
+  );
 }
-
-const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#000000' },
-    inner: { padding: 24, flexGrow: 1 },
-    header: { fontSize: 24, fontWeight: 'bold', color: '#FFFFFF', textAlign: 'center', marginBottom: 30, marginTop: 20 },
-    label: { fontSize: 16, color: '#999', marginBottom: 8 },
-    input: {
-        height: 50,
-        backgroundColor: '#1C1C1E',
-        color: '#FFFFFF',
-        paddingHorizontal: 15,
-        borderRadius: 10,
-        fontSize: 16,
-        marginBottom: 20,
-    },
-    buttonContainer: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        marginTop: 10,
-        marginBottom: 30,
-    },
-    resultContainer: {
-        marginTop: 20,
-        padding: 20,
-        backgroundColor: '#1C1C1E',
-        borderRadius: 10,
-    },
-    resultTitle: { fontSize: 20, fontWeight: 'bold', color: '#FFFFFF', textAlign: 'center', marginBottom: 15 },
-    resultRow: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        marginBottom: 10,
-        paddingVertical: 5,
-        borderBottomWidth: 1,
-        borderBottomColor: '#333',
-    },
-    resultLabel: { fontSize: 16, color: '#bbb' },
-    resultValue: { fontSize: 16, color: '#FFFFFF', fontWeight: '500' },
-    totalRow: { borderBottomWidth: 0, marginTop: 10, paddingTop: 10, borderTopWidth: 2, borderTopColor: '#007AFF' },
-    totalLabel: { fontWeight: 'bold', color: '#00CF57' },
-    totalValue: { fontWeight: 'bold', fontSize: 18, color: '#00CF57' },
-    disclaimer: {
-        fontSize: 12,
-        color: '#777',
-        textAlign: 'center',
-        marginTop: 20,
-        paddingHorizontal: 10,
-    },
-    rateStatusText: {
-        color: '#8E8E93',
-        fontSize: 12,
-        marginTop: 8,
-        marginBottom: 6,
-    },
-});

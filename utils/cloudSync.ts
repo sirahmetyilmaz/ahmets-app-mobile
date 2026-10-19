@@ -2,7 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -14,7 +16,7 @@ import {
 
 import { SYNC_STORAGE_KEYS, type SyncStorageKey } from '@/constants/syncStorageKeys';
 import { firestoreDB } from '@/firebaseConfig';
-import { getStorageItem, multiGetStorageItems, multiRemoveStorageItems, multiSetStorageItems, setStorageItem } from '@/utils/storage';
+import { getStorageItem, multiGetStorageItems, multiRemoveStorageItems, multiSetStorageItems, removeStorageItem, setStorageItem } from '@/utils/storage';
 
 export type StorageSnapshot = Record<string, string>;
 export type FirestoreReadableValue = null | string | number | boolean | FirestoreReadableValue[] | { [key: string]: FirestoreReadableValue };
@@ -97,12 +99,18 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
   { key: '@Finance:krediKartiAsgariDraft', collectionId: 'finance', docId: 'creditCardMinimumDraft' },
   { key: '@Finance:krediKartiGecikmeDraft', collectionId: 'finance', docId: 'creditCardDelayDraft' },
   { key: '@Finance:taksitliNakitAvansDraft', collectionId: 'finance', docId: 'cashAdvanceDraft' },
+  { key: '@Finance:debtPlanner', collectionId: 'finance', docId: 'debtPlanner' },
+  { key: '@Kitaplik:goal', collectionId: 'library', docId: 'goal' },
+  { key: '@OrtalamaApp:agno', collectionId: 'average', docId: 'agno' },
+  { key: '@TtsScreen:library', collectionId: 'tts', docId: 'library' },
+  { key: '@Wallet:holdings', collectionId: 'finance', docId: 'wallet' },
 ];
 
 const DESCRIPTOR_BY_KEY = new Map<SyncStorageKey, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [descriptor.key, descriptor]));
 const DESCRIPTOR_BY_PATH = new Map<string, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [`${descriptor.collectionId}/${descriptor.docId}`, descriptor]));
 const UNIQUE_COLLECTION_IDS = [...new Set(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => descriptor.collectionId))];
 const RESTORABLE_BACKUP_RETENTION_COUNT = 30;
+const PROTECTED_BACKUP_RETENTION_COUNT = 20;
 const KEY_VERSION_RETENTION_COUNT = 30;
 const AUTO_BACKUP_MIN_INTERVAL_MS = 30 * 60 * 1000;
 const KEY_VERSION_MIN_INTERVAL_MS = 10 * 60 * 1000;
@@ -151,6 +159,11 @@ const STORAGE_KEY_LABELS: Partial<Record<SyncStorageKey, string>> = {
   '@Finance:krediKartiAsgariDraft': 'Asgari ödeme taslağı',
   '@Finance:krediKartiGecikmeDraft': 'Gecikme faizi taslağı',
   '@Finance:taksitliNakitAvansDraft': 'Nakit avans taslağı',
+  '@Finance:debtPlanner': 'Borç planlayıcı',
+  '@Kitaplik:goal': 'Okuma hedefi',
+  '@OrtalamaApp:agno': 'AGNO dersleri',
+  '@TtsScreen:library': 'Kayıtlı okuma metinleri',
+  '@Wallet:holdings': 'Altın & döviz cüzdanı',
 };
 
 const keyToDocId = (key: string) => `${KEY_DOC_ID_PREFIX}${encodeURIComponent(key).replace(/\./g, '%2E')}`;
@@ -178,13 +191,18 @@ const writeLocalTimestamp = async (key: string, value: number) => {
   await setStorageItem(key as never, String(value));
 };
 
+const isProtectedBackupReason = (reason: string) =>
+  reason.includes('manual') || reason.includes('restore') || reason.includes('migration');
+
+export const isAutomaticBackupDue = async (reason: string) => {
+  if (isProtectedBackupReason(reason)) return true;
+  return Date.now() - (await readLocalTimestamp(AUTO_BACKUP_THROTTLE_KEY)) >= AUTO_BACKUP_MIN_INTERVAL_MS;
+};
+
 const shouldCreateAutomaticBackup = async (reason: string) => {
-  const protectedReason = reason.includes('manual') || reason.includes('restore') || reason.includes('migration');
-  if (protectedReason) return true;
-  const now = Date.now();
-  const lastBackupAt = await readLocalTimestamp(AUTO_BACKUP_THROTTLE_KEY);
-  if (now - lastBackupAt < AUTO_BACKUP_MIN_INTERVAL_MS) return false;
-  await writeLocalTimestamp(AUTO_BACKUP_THROTTLE_KEY, now);
+  if (isProtectedBackupReason(reason)) return true;
+  if (!(await isAutomaticBackupDue(reason))) return false;
+  await writeLocalTimestamp(AUTO_BACKUP_THROTTLE_KEY, Date.now());
   return true;
 };
 
@@ -240,6 +258,75 @@ export const parseReadableValue = (value: string): FirestoreReadableValue => {
   } catch {
     return value;
   }
+};
+
+export const SYNC_ABSENT_VALUE_HASH = 'absent';
+
+// Fingerprint of a stored value, used to detect cloud changes made by another device.
+export const hashStorageValue = (value?: string) =>
+  typeof value === 'string' ? getSnapshotChecksum({ value }) : SYNC_ABSENT_VALUE_HASH;
+
+const getMergeItemId = (item: unknown) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const id = (item as Record<string, unknown>).id;
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
+};
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Used when the same key changed on this device and in the cloud since the last sync.
+// Lists are unioned (local version wins for the same id) so no item is silently dropped.
+/** Items only present in the cloud copy (by id, or by content for items without an id). */
+const getCloudOnlyItems = (cloudArray: unknown[], localArray: unknown[]) => {
+  const localIds = new Set<string>();
+  const localSerialized = new Set<string>();
+  localArray.forEach((item) => {
+    const id = getMergeItemId(item);
+    if (id !== null) localIds.add(id);
+    else localSerialized.add(JSON.stringify(item));
+  });
+  return cloudArray.filter((item) => {
+    const id = getMergeItemId(item);
+    return id !== null ? !localIds.has(id) : !localSerialized.has(JSON.stringify(item));
+  });
+};
+
+export const mergeConflictingStorageValues = (cloudValue: string, localValue: string) => {
+  const cloudParsed = parseReadableValue(cloudValue);
+  const localParsed = parseReadableValue(localValue);
+
+  if (Array.isArray(cloudParsed) && Array.isArray(localParsed)) {
+    const cloudOnlyItems = getCloudOnlyItems(cloudParsed, localParsed);
+    if (!cloudOnlyItems.length) return localValue;
+    return JSON.stringify([...localParsed, ...cloudOnlyItems]);
+  }
+
+  if (isPlainObject(cloudParsed) && isPlainObject(localParsed)) {
+    // Objects holding lists (TTS library items, draw history, debt cards, AGNO semesters…):
+    // lists present on both sides are unioned too, so items added on the other device survive.
+    const merged: Record<string, unknown> = { ...cloudParsed, ...localParsed };
+    Object.keys(localParsed).forEach((key) => {
+      const cloudField = cloudParsed[key];
+      const localField = localParsed[key];
+      // Only id-keyed record lists are unioned; state-like arrays (draw winners, grade bands,
+      // plain strings) keep the local version, since mixing two versions would corrupt them.
+      const allHaveIds = (list: unknown[]) => list.every((item) => getMergeItemId(item) !== null);
+      if (Array.isArray(cloudField) && Array.isArray(localField) && allHaveIds(cloudField) && allHaveIds(localField)) {
+        const cloudOnlyItems = getCloudOnlyItems(cloudField, localField);
+        if (cloudOnlyItems.length) merged[key] = [...localField, ...cloudOnlyItems];
+      }
+    });
+    return JSON.stringify(merged);
+  }
+
+  return localValue;
+};
+
+export const isShrinkingStorageValue = (previousValue: string, nextValue: string) => {
+  const previousCount = getStorageValueCount(previousValue);
+  const nextCount = getStorageValueCount(nextValue);
+  return previousCount !== null && nextCount !== null && nextCount < previousCount;
 };
 
 export const buildStructuredSnapshot = (snapshot: StorageSnapshot) => {
@@ -377,7 +464,15 @@ const getSnapshotCounts = (snapshot: StorageSnapshot) =>
 const cleanupRestorableBackups = async (uid: string) => {
   if (!firestoreDB) return;
   const backupsSnapshot = await getDocs(query(collection(firestoreDB, 'users', uid, 'backups'), orderBy('createdAt', 'desc')));
-  const staleBackups = backupsSnapshot.docs.slice(RESTORABLE_BACKUP_RETENTION_COUNT);
+  // Manual / restore-safety / import backups are kept separately, so frequent automatic backups
+  // can never push them out (same rule on web).
+  const isProtected = (reason: unknown) => isProtectedBackupReason(String(reason || '')) || String(reason || '').includes('import');
+  const automatic = backupsSnapshot.docs.filter((docSnap) => !isProtected(docSnap.data()?.reason));
+  const protectedBackups = backupsSnapshot.docs.filter((docSnap) => isProtected(docSnap.data()?.reason));
+  const staleBackups = [
+    ...automatic.slice(RESTORABLE_BACKUP_RETENTION_COUNT),
+    ...protectedBackups.slice(PROTECTED_BACKUP_RETENTION_COUNT),
+  ];
 
   for (const backupDoc of staleBackups) {
     const itemsSnapshot = await getDocs(collection(backupDoc.ref, 'items'));
@@ -453,9 +548,11 @@ export const fetchLegacyAppDataSnapshot = async (uid: string): Promise<StorageSn
 export const fetchModularCloudSnapshot = async (uid: string): Promise<StorageSnapshot> => {
   if (!firestoreDB) return {};
   const snapshot: StorageSnapshot = {};
+  // Server-only reads: offline, getDocs would resolve with an empty cache, which sync would
+  // misread as "the cloud is empty" and then overwrite the cloud once the device reconnects.
   const collections = await Promise.all(
     UNIQUE_COLLECTION_IDS.map(async (collectionId) => {
-      const docsSnapshot = await getDocs(collection(firestoreDB, 'users', uid, collectionId));
+      const docsSnapshot = await getDocsFromServer(collection(firestoreDB, 'users', uid, collectionId));
       return { collectionId, docsSnapshot };
     }),
   );
@@ -470,6 +567,84 @@ export const fetchModularCloudSnapshot = async (uid: string): Promise<StorageSna
   });
 
   return snapshot;
+};
+
+// Reads only the given keys (one document read each) instead of every synced collection.
+export const fetchCloudValuesForKeys = async (uid: string, keys: readonly string[]): Promise<StorageSnapshot> => {
+  if (!firestoreDB || !keys.length) return {};
+  const snapshot: StorageSnapshot = {};
+  await Promise.all(
+    keys.map(async (key) => {
+      const descriptor = DESCRIPTOR_BY_KEY.get(key as SyncStorageKey);
+      if (!descriptor) return;
+      const docSnap = await getDocFromServer(doc(firestoreDB, 'users', uid, descriptor.collectionId, descriptor.docId));
+      const value = docSnap.data()?.value;
+      if (typeof value === 'string') snapshot[key] = value;
+    }),
+  );
+  return snapshot;
+};
+
+// Hash of each key's cloud value as this device last saw it. If the cloud hash differs at
+// upload time, another device changed the key in the meantime and the values are merged.
+const CLOUD_BASE_HASHES_KEY = '@Sync:cloudBaseHashes';
+let cloudBaseHashesQueue: Promise<unknown> = Promise.resolve();
+
+// AsyncStorage is async, so read-modify-write of the hash map is serialized.
+const withCloudBaseHashesLock = <T,>(task: () => Promise<T>): Promise<T> => {
+  const run = cloudBaseHashesQueue.then(task, task);
+  cloudBaseHashesQueue = run.catch(() => undefined);
+  return run;
+};
+
+const readCloudBaseHashesUnlocked = async (): Promise<Record<string, string>> => {
+  const raw = await getStorageItem(CLOUD_BASE_HASHES_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+};
+
+export const readCloudBaseHashes = () => withCloudBaseHashesLock(readCloudBaseHashesUnlocked);
+
+export const updateCloudBaseHashes = (values: Record<string, string | undefined>) => {
+  const keys = Object.keys(values);
+  if (!keys.length) return Promise.resolve();
+  return withCloudBaseHashesLock(async () => {
+    const hashes = await readCloudBaseHashesUnlocked();
+    keys.forEach((key) => {
+      hashes[key] = hashStorageValue(values[key]);
+    });
+    await setStorageItem(CLOUD_BASE_HASHES_KEY, JSON.stringify(hashes));
+  });
+};
+
+export const clearCloudBaseHashes = () => withCloudBaseHashesLock(() => removeStorageItem(CLOUD_BASE_HASHES_KEY));
+
+// Stores the given values as key versions (recoverable from the backups screen history).
+export const saveKeyVersions = async (uid: string, values: StorageSnapshot, reason: string) => {
+  if (!firestoreDB) return;
+  const keys = Object.keys(values).filter((key) => DESCRIPTOR_BY_KEY.has(key as SyncStorageKey));
+  if (!keys.length) return;
+  const batch = writeBatch(firestoreDB);
+  keys.forEach((key) => {
+    batch.set(doc(collection(firestoreDB, 'users', uid, 'keyVersions', keyToDocId(key), 'versions')), {
+      key,
+      value: values[key],
+      reason,
+      schemaVersion: BACKUP_SCHEMA_VERSION,
+      approxBytes: getSnapshotApproxBytes({ [key]: values[key] }),
+      counts: getSnapshotCounts({ [key]: values[key] }),
+      createdAt: serverTimestamp(),
+    });
+  });
+  await batch.commit();
+  void Promise.all(keys.map((key) => cleanupKeyVersions(uid, key as SyncStorageKey))).catch((error) =>
+    console.warn('Key version cleanup skipped.', error),
+  );
 };
 
 export const createManagedLocalSnapshot = async (): Promise<StorageSnapshot> => {
@@ -493,7 +668,7 @@ export const clearManagedLocalSnapshot = async () => {
 
 export const fetchRestorableBackups = async (uid: string): Promise<RestorableBackupSummary[]> => {
   if (!firestoreDB) return [];
-  const backupsSnapshot = await getDocs(query(collection(firestoreDB, 'users', uid, 'backups'), orderBy('createdAt', 'desc'), limit(40)));
+  const backupsSnapshot = await getDocs(query(collection(firestoreDB, 'users', uid, 'backups'), orderBy('createdAt', 'desc'), limit(60)));
   return backupsSnapshot.docs.map((docSnap) => {
     const data = docSnap.data();
     const createdAtValue = data.createdAt;
@@ -554,18 +729,7 @@ export const fetchRestorableBackupSnapshot = async (uid: string, backupId: strin
 
 export const backupSnapshotToAppMeta = async (uid: string, snapshot: StorageSnapshot, reason: string) => {
   if (!firestoreDB || !hasSnapshotData(snapshot)) return;
-  if (!(await shouldCreateAutomaticBackup(reason))) {
-    await setDoc(
-      doc(firestoreDB, 'users', uid, 'appMeta', 'backupStatus'),
-      {
-        latestSkippedReason: reason,
-        skippedByThrottleAt: serverTimestamp(),
-        schemaVersion: BACKUP_SCHEMA_VERSION,
-      },
-      { merge: true },
-    );
-    return;
-  }
+  if (!(await shouldCreateAutomaticBackup(reason))) return;
   const backupId = await createRestorableBackup(uid, snapshot, reason);
   await setDoc(
     doc(firestoreDB, 'users', uid, 'appMeta', 'backupStatus'),
@@ -599,6 +763,7 @@ export const uploadSnapshotToCollections = async (
   uid: string,
   nextSnapshot: StorageSnapshot,
   previousSnapshot: StorageSnapshot,
+  options?: { forceVersionKeys?: ReadonlySet<string> },
 ) => {
   if (!firestoreDB) return { uploaded: false };
   validateStorageSnapshot(nextSnapshot);
@@ -615,7 +780,7 @@ export const uploadSnapshotToCollections = async (
     const targetDoc = doc(firestoreDB, 'users', uid, descriptor.collectionId, descriptor.docId);
     hasChanges = true;
 
-    if (typeof previousValue === 'string' && await shouldCreateKeyVersion(key)) {
+    if (typeof previousValue === 'string' && (options?.forceVersionKeys?.has(key) || await shouldCreateKeyVersion(key))) {
       versionedKeys.push(key);
       batch.set(doc(collection(firestoreDB, 'users', uid, 'keyVersions', keyToDocId(key), 'versions')), {
         key,
@@ -709,6 +874,9 @@ export const transactManagedJsonValue = async <T,>(
     );
     return nextValue;
   });
+  // The cloud now holds this device's write; recording it keeps the next upload from
+  // mistaking it for another device's change.
+  await updateCloudBaseHashes({ [key]: JSON.stringify(result) });
   void cleanupKeyVersions(uid, key).catch((error) => console.warn('Key version cleanup skipped.', error));
   return result;
 };

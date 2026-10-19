@@ -15,7 +15,9 @@ import {
   addDaysToDateKey,
   buildMonthGridDateKeys,
   formatShortCalendarDate,
+  getDayDifference,
   getEventOccurrenceSpansInWindow,
+  getRawRecurrenceStartsThrough,
   getLocalDateString,
   isCustomEventActiveOnDate,
   normalizeCustomEvent,
@@ -225,7 +227,7 @@ export const RECURRENCE_PRESET_OPTIONS: Array<{ value: RecurrencePreset; labelTr
   { value: 'none', labelTr: 'Tekrarlanmaz', labelEn: 'Does not repeat' },
   { value: 'daily', labelTr: 'Her gün', labelEn: 'Every day' },
   { value: 'weeklyCurrentDay', labelTr: 'Her hafta seçilen gün', labelEn: 'Every selected weekday' },
-  { value: 'monthlyFirstWeekday', labelTr: 'Her ayın aynı haftası', labelEn: 'Monthly same weekday' },
+  { value: 'monthlyFirstWeekday', labelTr: 'Her ayın ilk haftası', labelEn: 'Monthly, first weekday' },
   { value: 'yearlyDate', labelTr: 'Her yıl aynı tarih', labelEn: 'Yearly same date' },
   { value: 'weekdays', labelTr: 'Hafta içi her gün', labelEn: 'Every weekday' },
   { value: 'custom', labelTr: 'Özel...', labelEn: 'Custom...' },
@@ -305,11 +307,15 @@ export const buildTimedNotificationFromUnit = (amount: number, unit: Notificatio
   return { type: 'notification', offsetMinutes: -Math.max(0, amount) * multiplier };
 };
 
-export const buildAllDayNotificationFromUnit = (amount: number, unit: NotificationCustomAllDayUnit, atTime: string): EventNotification => ({
-  type: 'notification',
-  daysBefore: Math.max(0, amount) * (unit === 'week' ? 7 : 1),
-  atTime: formatHourMinuteInput(atTime) || '09:00',
-});
+export const buildAllDayNotificationFromUnit = (amount: number, unit: NotificationCustomAllDayUnit, atTime: string): EventNotification => {
+  // "9" or "25:00" can't be scheduled: never store it, fall back to 09:00 (same rule as the web app).
+  const formattedTime = formatHourMinuteInput(atTime);
+  return {
+    type: 'notification',
+    daysBefore: Math.max(0, amount) * (unit === 'week' ? 7 : 1),
+    atTime: isValidHourMinute(formattedTime) ? formattedTime : '09:00',
+  };
+};
 
 export const getTimedNotificationPresetValue = (notification: EventNotification) => {
   if (!isTimedNotification(notification)) return '10m';
@@ -369,10 +375,18 @@ export type RecurringSeriesActionScope = 'single' | 'following' | 'all';
 
 export const uniqSortedIsoDates = (dates: string[]) => Array.from(new Set(dates)).sort((a, b) => a.localeCompare(b));
 
+/** End date of an occurrence: recurring events keep their per-occurrence span (endDate - date). */
+export const getOccurrenceEndDate = (event: CustomEvent, occurrenceDate: string) => {
+  if (!event.endDate || event.endDate <= event.date) return undefined;
+  const spanDays = getDayDifference(event.date, event.endDate);
+  return spanDays > 0 ? addDaysToDateKey(occurrenceDate, spanDays) : undefined;
+};
+
 export const buildDetachedOccurrenceEvent = (event: CustomEvent, occurrenceDate: string): CustomEvent => ({
   ...event,
   id: `event-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
   date: occurrenceDate,
+  endDate: getOccurrenceEndDate(event, occurrenceDate),
   recurrence: undefined,
 });
 
@@ -393,13 +407,23 @@ export const buildRecurrenceWithExdates = (
 export const getFiniteRecurringOccurrenceDates = (event: CustomEvent) =>
   getEventOccurrenceSpansInWindow(event, event.date, addDaysToDateKey(event.date, 3650), 5000).map((span) => span.start);
 
+/**
+ * COUNT counts rule occurrences before EXDATE removal (RFC 5545), so splits must count raw
+ * occurrences; otherwise every exdate would silently drop one occurrence from the series.
+ */
+const getRawCountedOccurrenceDates = (event: CustomEvent) => {
+  const count = event.recurrence?.json?.count;
+  if (typeof count !== 'number' || count <= 0) return [];
+  return getRawRecurrenceStartsThrough(event, addDaysToDateKey(event.date, 36600), Math.min(5000, count));
+};
+
 export const buildSeriesBeforeRecurrence = (event: CustomEvent, splitDate: string) => {
   if (!event.recurrence?.json || splitDate <= event.date) return null;
   const previousDate = addDaysToDateKey(splitDate, -1);
   const previousExdates = (event.recurrence.exdates || event.recurrence.exceptions || []).filter((date) => date <= previousDate);
 
   if (typeof event.recurrence.json.count === 'number') {
-    const beforeCount = getFiniteRecurringOccurrenceDates(event).filter((date) => date < splitDate).length;
+    const beforeCount = getRawCountedOccurrenceDates(event).filter((date) => date < splitDate).length;
     if (beforeCount <= 0) return null;
     const nextJson = { ...event.recurrence.json, count: beforeCount };
     delete nextJson.until;
@@ -416,7 +440,7 @@ export const buildSeriesFollowingRecurrence = (event: CustomEvent, splitDate: st
   const nextExdates = (event.recurrence.exdates || event.recurrence.exceptions || []).filter((date) => date >= splitDate);
 
   if (typeof event.recurrence.json.count === 'number') {
-    const remainingCount = getFiniteRecurringOccurrenceDates(event).filter((date) => date >= splitDate).length;
+    const remainingCount = getRawCountedOccurrenceDates(event).filter((date) => date >= splitDate).length;
     if (remainingCount <= 0) return null;
     const nextJson = { ...event.recurrence.json, count: remainingCount };
     delete nextJson.until;

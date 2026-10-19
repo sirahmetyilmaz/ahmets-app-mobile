@@ -1,25 +1,9 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isRunningInExpoGo } from 'expo';
-import * as Location from 'expo-location';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import DateTimePickerModal from "react-native-modal-datetime-picker";
 
-import { AppButton } from '@/components/ui/AppButton';
-import { AppCard } from '@/components/ui/AppCard';
-import { AppHeader } from '@/components/ui/AppHeader';
-import { AppIconButton } from '@/components/ui/AppIconButton';
-import { AppInput } from '@/components/ui/AppInput';
-import { AppScreen } from '@/components/ui/AppScreen';
-import { useAuth } from '@/context/AuthContext';
-import { useLanguage } from '@/context/LanguageContext';
-import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
-import { getEventOccurrenceSpansInWindow, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
-import { CALENDAR_COLLECTIONS, isCalendarCollectionId, type CalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
+import { CALENDAR_COLLECTIONS, type CalendarCollectionId } from '@/utils/calendar/types';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, WEATHER_API_URL as WORKER_WEATHER_API_URL } from '@/utils/workerApi';
 // AsyncStorage Anahtarları
 export const GOAL_KEY = '@HomeScreen:goal';
 export const WEEKLY_CHECKLIST_KEY = '@HomeScreen:weeklyChecklist';
@@ -33,6 +17,11 @@ export const SPECIAL_EVENTS_DEFAULT_MERGE_KEY = '@TakvimScreen:specialEventsDefa
 export const SPECIAL_EVENTS_DEFAULT_MERGE_VERSION = '2026-08-10-dynamic-special-days';
 export const NEW_DEFAULT_SPECIAL_SOURCE_IDS = new Set(['turkculuk-gunu']);
 export const HOME_USER_NAME_KEY = '@HomeScreen:userName';
+// Read-only on the Home screen (owned by the Sinema / Kitaplık tools).
+export const SINEMA_LIST_KEY = '@Sinema:list';
+export const KITAPLIK_BOOKS_KEY = '@Kitaplik:books';
+/** Device-local UI preferences (not synced, not in SYNC_STORAGE_KEYS). */
+export const HOME_UI_PREFS_KEY = '@HomeScreen:uiPrefs';
 
 export interface CountdownItem {
   id: string;
@@ -87,10 +76,13 @@ export type UpcomingEventFilter = 'Hepsi' | string;
 
 export const UPCOMING_FILTER_ORDER: UpcomingEventFilter[] = ['Hepsi', 'Kişisel', 'Google', 'Özel Gün', 'Hafta'];
 
+export type TodaySpecialEventKind = 'birthday' | 'myBirthday' | 'annual' | 'special' | 'custom' | 'google';
+
 export interface TodaySpecialEvent {
   id: string;
   date: string;
   title: string;
+  kind?: TodaySpecialEventKind;
 }
 
 export type ManagedSpecialEvent = {
@@ -202,6 +194,34 @@ export const expandManagedSpecialEventsForYears = (events: ManagedSpecialEvent[]
     };
   }));
 
+/** Parses the fixed annual events list defensively (shape owned by the calendar). */
+export const parseFixedAnnualEvents = (raw: string | null): FixedAnnualEvent[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((event): event is FixedAnnualEvent => (
+      Boolean(event)
+      && typeof event.id !== 'undefined'
+      && typeof event.month === 'string'
+      && typeof event.day === 'string'
+      && typeof event.title === 'string'
+    ));
+  } catch {
+    return [];
+  }
+};
+
+/** YYYY-MM-DD for a month/day in the given year (null when the date does not exist, e.g. 29 Feb). */
+export const getAnnualDateKey = (year: number, month: string, day: string) => {
+  const monthNumber = Number(month);
+  const dayNumber = Number(day);
+  if (!Number.isInteger(monthNumber) || !Number.isInteger(dayNumber)) return null;
+  const date = new Date(year, monthNumber - 1, dayNumber);
+  if (date.getFullYear() !== year || date.getMonth() !== monthNumber - 1 || date.getDate() !== dayNumber) return null;
+  return `${year}-${String(monthNumber).padStart(2, '0')}-${String(dayNumber).padStart(2, '0')}`;
+};
+
 export const TURKISH_HOLIDAYS_CALENDAR_ID_INDEX = 'tr.turkish#holiday@group.v.calendar.google.com';
 export type NotificationsModule = typeof import('expo-notifications');
 
@@ -220,7 +240,6 @@ export interface HourlyForecastItem {
   windSpeed: number;
   humidity: number;
   rainProbability: number;
-  outfitSuggestion: string;
 }
 
 export interface WeatherData {
@@ -249,6 +268,37 @@ export const weatherCodeToDescription = (code: number) => {
   return 'Bulutlu';
 };
 
+const WEATHER_DESCRIPTION_EN: Record<string, string> = {
+  'açık': 'Clear',
+  'parçalı bulutlu': 'Partly cloudy',
+  'az bulutlu': 'Few clouds',
+  'parçalı az bulutlu': 'Scattered clouds',
+  'çok bulutlu': 'Mostly cloudy',
+  'kapalı': 'Overcast',
+  'sisli': 'Foggy',
+  'sis': 'Fog',
+  'pus': 'Haze',
+  'çisenti': 'Drizzle',
+  'yağmurlu': 'Rainy',
+  'hafif yağmur': 'Light rain',
+  'orta şiddetli yağmur': 'Moderate rain',
+  'şiddetli yağmur': 'Heavy rain',
+  'karlı': 'Snowy',
+  'kar': 'Snow',
+  'hafif kar': 'Light snow',
+  'sağanak': 'Showers',
+  'sağanak yağmur': 'Rain showers',
+  'fırtına': 'Thunderstorm',
+  'gök gürültülü fırtına': 'Thunderstorm',
+  'bulutlu': 'Cloudy',
+};
+
+/** Display-only translation; the Turkish value stays the source of truth for the outfit logic. */
+export const translateWeatherDescription = (description: string, language: 'tr' | 'en') => {
+  if (language !== 'en' || !description) return description;
+  return WEATHER_DESCRIPTION_EN[description.trim().toLocaleLowerCase('tr-TR')] || description;
+};
+
 export const weatherCodeToIcon = (code: number) => {
   if ([0].includes(code)) return '01d';
   if ([1, 2].includes(code)) return '02d';
@@ -262,17 +312,6 @@ export const weatherCodeToIcon = (code: number) => {
 
 
 export const BIRTHDAY_KEY = '@Settings:birthday';
-
-export const formatDateTime = (timestamp?: number) => {
-  if (!timestamp) return 'Oluşturulma tarihi bilinmiyor';
-  return new Date(timestamp).toLocaleString('tr-TR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
 
 export const normalizeChecklistCategory = (value?: string | null) => {
   if (typeof value !== 'string') return '';
@@ -305,15 +344,15 @@ export const getChecklistDurationPresetMinutes = (presetId?: string | null) =>
 export const getChecklistDurationPresetId = (durationMinutes?: number | null) =>
   CHECKLIST_DURATION_PRESETS.find((preset) => preset.minutes === durationMinutes)?.id ?? '';
 
-export const formatChecklistDuration = (durationMinutes?: number | null) => {
+export const formatChecklistDuration = (durationMinutes?: number | null, language: 'tr' | 'en' = 'tr') => {
   if (!durationMinutes || durationMinutes <= 0) return '';
   const preset = CHECKLIST_DURATION_PRESETS.find((item) => item.minutes === durationMinutes);
-  if (preset) return preset.labelTr;
+  if (preset) return language === 'en' ? preset.labelEn : preset.labelTr;
   const days = Math.floor(durationMinutes / (24 * 60));
-  if (days > 0) return `${days} gün`;
+  if (days > 0) return language === 'en' ? `${days} ${days === 1 ? 'day' : 'days'}` : `${days} gün`;
   const hours = Math.floor(durationMinutes / 60);
-  if (hours > 0) return `${hours} saat`;
-  return `${durationMinutes} dk`;
+  if (hours > 0) return language === 'en' ? `${hours} h` : `${hours} saat`;
+  return language === 'en' ? `${durationMinutes} min` : `${durationMinutes} dk`;
 };
 
 export const formatChecklistRemainingTime = (item: WeeklyChecklistItem, language: 'tr' | 'en') => {
@@ -416,6 +455,73 @@ export const applyChecklistDateOverride = (item: WeeklyChecklistItem, mode: 'tod
   };
 };
 
+/** Whether the "Bugün" toggle is on for an item (same rule as the web app). */
+export const isChecklistItemTodayActive = (item: WeeklyChecklistItem, now = Date.now()) =>
+  !item.done && Boolean(item.focusToday) && !isChecklistItemDeferred(item, now);
+
+/**
+ * "Bugün" toggle, identical to the web app's toggleChecklistItemToday: an active "today" item
+ * leaves today (restoring its original deadline), otherwise it joins today.
+ */
+export const toggleChecklistItemTodayFocus = (item: WeeklyChecklistItem, now = Date.now()): WeeklyChecklistItem => {
+  const isActive = Boolean(item.focusToday) && !isChecklistItemDeferred(item, now);
+  if (isActive) {
+    return item.dateOverrideMode === 'today' ? clearChecklistDateOverride(item) : { ...item, focusToday: false };
+  }
+  if (item.durationMinutes) return applyChecklistDateOverride(item, 'today', now);
+  return {
+    ...item,
+    createdAt: typeof item.dateOverrideOriginalCreatedAt === 'number' ? item.dateOverrideOriginalCreatedAt : item.createdAt,
+    focusToday: true,
+    deferredUntil: undefined,
+    dateOverrideMode: undefined,
+    dateOverrideOriginalCreatedAt: undefined,
+  };
+};
+
+/** "Yarına taşı" toggle. Un-deferring always clears the override and restores the original start. */
+export const toggleChecklistItemDeferred = (item: WeeklyChecklistItem): WeeklyChecklistItem => {
+  if (isChecklistItemDeferred(item) || item.dateOverrideMode === 'tomorrow') {
+    return {
+      ...item,
+      createdAt: typeof item.dateOverrideOriginalCreatedAt === 'number' ? item.dateOverrideOriginalCreatedAt : item.createdAt,
+      deferredUntil: undefined,
+      dateOverrideMode: undefined,
+      dateOverrideOriginalCreatedAt: undefined,
+    };
+  }
+  return item.durationMinutes
+    ? applyChecklistDateOverride(item, 'tomorrow')
+    : { ...item, deferredUntil: getTomorrowStart(), focusToday: false };
+};
+
+/**
+ * Applies an edit to an existing item, identical to the web app's applyChecklistEdit.
+ * `durationMinutes === undefined` keeps the current duration. Fields the user did not change
+ * (duration, deadline, Bugün/Yarın override) stay exactly as they were.
+ */
+export const applyChecklistEdit = (
+  item: WeeklyChecklistItem,
+  edit: { text: string; category: string; note: string; durationMinutes: number | null | undefined; focusToday: boolean },
+): WeeklyChecklistItem => {
+  const durationMinutes = edit.durationMinutes === undefined ? (item.durationMinutes ?? null) : edit.durationMinutes;
+  let next: WeeklyChecklistItem = { ...item, text: edit.text, category: edit.category, note: edit.note };
+  if ((durationMinutes ?? null) !== (item.durationMinutes ?? null)) {
+    // A new duration counts from the original creation time, so an active day override is undone first.
+    const base = next.dateOverrideMode ? clearChecklistDateOverride(next) : next;
+    next = { ...base, durationMinutes };
+  }
+  if (edit.focusToday !== Boolean(next.focusToday)) {
+    if (edit.focusToday) {
+      const base = next.dateOverrideMode === 'tomorrow' ? clearChecklistDateOverride(next) : next;
+      next = { ...base, focusToday: true, deferredUntil: undefined };
+    } else {
+      next = next.dateOverrideMode === 'today' ? clearChecklistDateOverride(next) : { ...next, focusToday: false };
+    }
+  }
+  return next;
+};
+
 export const formatChecklistHistoryTime = (timestamp: number, language: 'tr' | 'en') => {
   const locale = language === 'en' ? 'en-US' : 'tr-TR';
   return new Date(timestamp).toLocaleString(locale, {
@@ -467,6 +573,20 @@ export const normalizeChecklistItem = (item: Partial<WeeklyChecklistItem> | null
   };
 };
 
+/** Parses + normalizes the stored checklist. Returns null when the stored value is missing or malformed. */
+export const parseStoredChecklist = (raw: string | null): WeeklyChecklistItem[] | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return sortChecklistByCompletion(parsed
+      .map((item, index) => normalizeChecklistItem(item, index))
+      .filter((item): item is WeeklyChecklistItem => item !== null && item.text.length > 0));
+  } catch {
+    return null;
+  }
+};
+
 export const sortChecklistByCompletion = (items: WeeklyChecklistItem[]) => items
   .map((item, index) => ({ item, index }))
   .sort((left, right) => {
@@ -507,6 +627,17 @@ export const toggleChecklistItemWithRestore = (items: WeeklyChecklistItem[], id:
   return [...nextPending, ...completed];
 };
 
+/** Same as the web app: move `draggedId` to the position of `targetId`, then keep open items first. */
+export const reorderChecklistItems = (items: WeeklyChecklistItem[], draggedId: string, targetId: string) => {
+  const sourceIndex = items.findIndex((item) => item.id === draggedId);
+  const targetIndex = items.findIndex((item) => item.id === targetId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return items;
+  const next = [...items];
+  const [moved] = next.splice(sourceIndex, 1);
+  next.splice(targetIndex, 0, moved);
+  return sortChecklistByCompletion(next);
+};
+
 export const mergeGoalsIntoChecklist = (checklist: WeeklyChecklistItem[], goals: GoalItem[]) => {
   if (goals.length === 0) return checklist;
   const existingIds = new Set(checklist.map((item) => item.id));
@@ -532,6 +663,35 @@ export const isChecklistItemOverdue = (item: WeeklyChecklistItem, now = Date.now
   if (item.done) return false;
   if (!item.durationMinutes || !item.createdAt) return false;
   return item.createdAt + item.durationMinutes * 60 * 1000 < now;
+};
+
+export const isChecklistItemFocusedToday = (item: WeeklyChecklistItem) =>
+  !item.done && Boolean(item.focusToday) && !isChecklistItemDeferred(item);
+
+export type ChecklistScope = 'open' | 'today' | 'overdue' | 'deferred' | 'done' | 'all';
+
+export const CHECKLIST_SCOPES: ChecklistScope[] = ['open', 'today', 'overdue', 'deferred', 'done', 'all'];
+
+export const isChecklistScope = (value: unknown): value is ChecklistScope =>
+  typeof value === 'string' && (CHECKLIST_SCOPES as string[]).includes(value);
+
+export const getChecklistScopeLabel = (scope: ChecklistScope, language: 'tr' | 'en') => {
+  const en = language === 'en';
+  if (scope === 'open') return en ? 'Open' : 'Açık';
+  if (scope === 'today') return en ? 'Today' : 'Bugün';
+  if (scope === 'overdue') return en ? 'Overdue' : 'Geciken';
+  if (scope === 'deferred') return en ? 'Tomorrow' : 'Yarın';
+  if (scope === 'done') return en ? 'Completed' : 'Tamamlanan';
+  return en ? 'All' : 'Tümü';
+};
+
+export const matchesChecklistScope = (item: WeeklyChecklistItem, scope: ChecklistScope, now = Date.now()) => {
+  if (scope === 'open') return !item.done;
+  if (scope === 'today') return isChecklistItemFocusedToday(item);
+  if (scope === 'overdue') return isChecklistItemOverdue(item, now);
+  if (scope === 'deferred') return !item.done && isChecklistItemDeferred(item, now);
+  if (scope === 'done') return item.done;
+  return true;
 };
 
 export const getSeasonInfo = (language: 'tr' | 'en', date = new Date()) => {
@@ -585,6 +745,19 @@ export const addDays = (date: Date, days: number) => {
   return result;
 };
 
+export const toDateKey = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+/** Monday of the current week as YYYY-MM-DD (same as the web app's getCurrentWeekDateKey). */
+export const getWeekStartDateKey = (date = new Date()) => {
+  const startOfWeek = new Date(date);
+  const dayOfWeek = startOfWeek.getDay();
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  startOfWeek.setDate(startOfWeek.getDate() + diffToMonday);
+  startOfWeek.setHours(0, 0, 0, 0);
+  return toDateKey(startOfWeek);
+};
+
 export const getDayDifference = (fromDateKey: string, toDateKey: string) => {
   const from = new Date(`${fromDateKey}T00:00:00`);
   const to = new Date(`${toDateKey}T00:00:00`);
@@ -595,6 +768,7 @@ export const getDayDifference = (fromDateKey: string, toDateKey: string) => {
 export const getUpcomingWindowLabel = (todayKey: string, eventDateKey: string, language: 'tr' | 'en') => {
   const diff = getDayDifference(todayKey, eventDateKey);
   if (diff === null) return language === 'en' ? 'Upcoming' : 'Yakında';
+  if (diff === 1) return language === 'en' ? 'Tomorrow' : 'Yarın';
   if (diff <= 7) return language === 'en' ? 'This week' : 'Bu hafta';
   if (diff <= 14) return language === 'en' ? 'Next week' : 'Gelecek hafta';
   if (diff <= 21) return language === 'en' ? 'In 2-3 weeks' : '2-3 hafta içinde';
@@ -605,6 +779,7 @@ export const getUpcomingSourceLabel = (source: UpcomingMonthlyEvent['source'], l
   if (source === 'Google') return 'Google';
   if (source === 'Kişisel') return language === 'en' ? 'Personal' : 'Kişisel';
   if (source === 'Özel Gün') return language === 'en' ? 'Special Day' : 'Özel Gün';
+  if (source === 'Hafta') return language === 'en' ? 'Week' : 'Hafta';
   return source;
 };
 
@@ -613,4 +788,91 @@ export const getUpcomingFilterLabel = (filter: UpcomingEventFilter, language: 't
   return getUpcomingSourceLabel(filter, language);
 };
 
+// --- Günün önerileri (same algorithm as the web app's pickDailyStableItem, so both pick the same item) ---
+export const getDailyStableIndex = (length: number, seed: string) => {
+  if (length <= 0) return -1;
+  let hash = 0;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash = ((hash * 31) + seed.charCodeAt(index)) >>> 0;
+  }
+  return hash % length;
+};
 
+export const pickDailyStableItem = <T,>(items: T[], seed: string) => {
+  const index = getDailyStableIndex(items.length, seed);
+  return index >= 0 ? items[index] : null;
+};
+
+export type DailyPickCandidate = { id: string; title: string; subtitle?: string };
+
+const parseStoredArray = (raw: string | null): Record<string, unknown>[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === 'object') : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Deterministic order for the daily film/book pick (identical in the web app). Plain code-point
+ * comparison, because localeCompare can order differently in Hermes and Chrome, which would make
+ * the two devices pick different items.
+ */
+const compareDailyPickCandidates = (left: Record<string, unknown>, right: Record<string, unknown>) => {
+  const leftKey = `${String(left.title)}\u0000${String(left.id)}`;
+  const rightKey = `${String(right.title)}\u0000${String(right.id)}`;
+  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+};
+
+/** Films still to watch, filtered/sorted exactly like the web app. */
+export const getMovieCandidates = (raw: string | null): DailyPickCandidate[] => parseStoredArray(raw)
+  .filter((item) => typeof item.id === 'string' && typeof item.title === 'string')
+  .filter((item) => item.status === 'İzleyeceğim' && item.category === 'Film')
+  .sort(compareDailyPickCandidates)
+  .map((item) => ({
+    id: String(item.id),
+    title: String(item.title),
+    subtitle: typeof item.year === 'string' && item.year ? item.year : undefined,
+  }));
+
+/** Books still to read, filtered/sorted exactly like the web app. */
+export const getBookCandidates = (raw: string | null): DailyPickCandidate[] => parseStoredArray(raw)
+  .filter((item) => typeof item.id === 'string' && typeof item.title === 'string')
+  .filter((item) => item.status === 'Okuyacağım')
+  .sort(compareDailyPickCandidates)
+  .map((item) => ({
+    id: String(item.id),
+    title: String(item.title),
+    subtitle: typeof item.author === 'string' && item.author ? item.author : undefined,
+  }));
+
+// --- Device-local UI preferences ---
+export type HomeCollapsibleSection = 'history' | 'expiredCountdowns' | 'outingPlanner';
+
+export type HomePickOffset = { seed: string; offset: number };
+
+export type HomeUiPrefs = {
+  checklistScope?: ChecklistScope;
+  collapsed?: Partial<Record<HomeCollapsibleSection, boolean>>;
+  outingStart?: string;
+  outingEnd?: string;
+  pickOffsets?: { movie?: HomePickOffset; book?: HomePickOffset };
+  notificationHintShown?: boolean;
+};
+
+export const loadHomeUiPrefs = async (): Promise<HomeUiPrefs> => {
+  try {
+    const raw = await AsyncStorage.getItem(HOME_UI_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as HomeUiPrefs : {};
+  } catch {
+    return {};
+  }
+};
+
+export const saveHomeUiPrefs = (prefs: HomeUiPrefs) => {
+  AsyncStorage.setItem(HOME_UI_PREFS_KEY, JSON.stringify(prefs)).catch(() => undefined);
+};

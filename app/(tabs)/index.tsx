@@ -1,90 +1,293 @@
-import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
-import { isRunningInExpoGo } from 'expo';
 import * as Location from 'expo-location';
+import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, Modal, Platform, Pressable, ScrollView, Text, View } from 'react-native';
-import DateTimePickerModal from "react-native-modal-datetime-picker";
+import { Alert, AppState, RefreshControl, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 
+import { ChecklistSection } from '@/components/screens/home/ChecklistSection';
+import { CountdownSection, type CountdownDraft } from '@/components/screens/home/CountdownSection';
+import { DailyPicks, type DailyPickKind } from '@/components/screens/home/DailyPicks';
+import { HomeTopBlock } from '@/components/screens/home/HomeTopBlock';
 import { styles } from '@/components/screens/home/HomeScreenStyles';
-
-import { AppButton } from '@/components/ui/AppButton';
-import { AppCard } from '@/components/ui/AppCard';
-import { AppHeader } from '@/components/ui/AppHeader';
-import { AppIconButton } from '@/components/ui/AppIconButton';
-import { AppInput } from '@/components/ui/AppInput';
+import { homeColors } from '@/components/screens/home/homeTheme';
+import { TodaySummary, type ChecklistDraft, type TodaySummaryHandle } from '@/components/screens/home/TodaySummary';
+import { UpcomingEvents } from '@/components/screens/home/UpcomingEvents';
+import { WeatherSection, getWeatherIconName, type WeatherSource } from '@/components/screens/home/WeatherSection';
+import { cancelCountdownNotifications, reconcileCountdownNotifications, scheduleCountdownNotifications } from '@/components/screens/home/countdownNotifications';
 import { AppScreen } from '@/components/ui/AppScreen';
+import { useSnackbar } from '@/components/ui/Snackbar';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
-import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
-import { getEventOccurrenceSpansInWindow, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
-import { CALENDAR_COLLECTIONS, isCalendarCollectionId, type CalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
+import { appendArchiveItems, createArchiveItem, loadArchiveItems, saveArchiveItems } from '@/utils/archive';
+import { getEventOccurrenceSpansInWindow, getLocalDateString, normalizeCustomEvent } from '@/utils/calendar/dateUtils';
+import { isCalendarCollectionId, type CustomEvent } from '@/utils/calendar/types';
+import { haptic } from '@/utils/haptics';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, WEATHER_API_URL as WORKER_WEATHER_API_URL } from '@/utils/workerApi';
+import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, isWorkerAuthRequiredError, WEATHER_API_URL as WORKER_WEATHER_API_URL } from '@/utils/workerApi';
 import {
   GOAL_KEY, WEEKLY_CHECKLIST_KEY, CHECKLIST_EXPANDED_KEY, COUNTDOWNS_ARRAY_KEY,
-  CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, SPECIAL_EVENTS_KEY, BUILT_IN_SPECIAL_OVERRIDES_KEY,
-  SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION, NEW_DEFAULT_SPECIAL_SOURCE_IDS, HOME_USER_NAME_KEY,
+  CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, HOME_USER_NAME_KEY, BIRTHDAY_KEY,
   CountdownItem, GoalItem, WeeklyChecklistItem, FixedAnnualEvent,
-  UpcomingMonthlyEvent, UpcomingEventFilter, UPCOMING_FILTER_ORDER, TodaySpecialEvent,
-  ManagedSpecialEvent, getAnnualSpecialDateForYear, getAnnualBuiltInSpecialSourceId, buildDefaultManagedSpecialEvents,
-  upgradeManagedSpecialEventRules, mergeNewDefaultManagedSpecialEvents, loadManagedSpecialEventsFromStorage, expandManagedSpecialEventsForYears,
-  TURKISH_HOLIDAYS_CALENDAR_ID_INDEX, NotificationsModule, loadNotificationsModule, HourlyForecastItem,
-  WeatherData, weatherCodeToDescription, weatherCodeToIcon, BIRTHDAY_KEY,
-  formatDateTime, normalizeChecklistCategory, normalizeChecklistDurationMinutes, normalizeChecklistNote,
-  CHECKLIST_DURATION_PRESETS, getChecklistDurationPresetMinutes, getChecklistDurationPresetId, formatChecklistDuration,
-  formatChecklistRemainingTime, CHECKLIST_CATEGORY_TONES, getChecklistCategoryTone, getTomorrowStart,
-  getDayEnd, isChecklistItemDeferred, clearChecklistDateOverride, applyChecklistDateOverride,
-  formatChecklistHistoryTime, normalizeGoalItem, normalizeChecklistItem, sortChecklistByCompletion,
-  toggleChecklistItemWithRestore, mergeGoalsIntoChecklist, isChecklistItemOverdue, getSeasonInfo,
-  getUpcomingCollectionLabel, getUpcomingCollectionColors, formatEventDateLabel, startOfDay,
-  addDays, getDayDifference, getUpcomingWindowLabel, getUpcomingSourceLabel,
-  getUpcomingFilterLabel
+  UpcomingMonthlyEvent, TodaySpecialEvent, TodaySpecialEventKind, HomeUiPrefs, HomeCollapsibleSection, ChecklistScope,
+  loadManagedSpecialEventsFromStorage, expandManagedSpecialEventsForYears,
+  TURKISH_HOLIDAYS_CALENDAR_ID_INDEX, HourlyForecastItem,
+  WeatherData, weatherCodeToDescription, weatherCodeToIcon,
+  normalizeChecklistCategory, normalizeChecklistNote,
+  normalizeGoalItem, parseStoredChecklist, sortChecklistByCompletion,
+  toggleChecklistItemWithRestore, toggleChecklistItemTodayFocus, toggleChecklistItemDeferred, reorderChecklistItems, applyChecklistEdit,
+  mergeGoalsIntoChecklist, isChecklistItemOverdue, isChecklistItemFocusedToday, isChecklistScope,
+  parseFixedAnnualEvents, getAnnualDateKey, startOfDay, addDays, toDateKey,
+  loadHomeUiPrefs, saveHomeUiPrefs,
 } from '@/components/screens/home/HomeScreenModel';
+
+type TranslateFn = (tr: string, en: string) => string;
+type SectionName = 'today' | 'countdown' | 'weather';
+
+// Shared with the web app (raw string value).
+const WEATHER_CITY_KEY = '@HomeScreen:weatherCity';
+// Device-local preference only (not synced): use GPS location or the saved city.
+const WEATHER_SOURCE_KEY = '@HomeScreen:weatherSource';
+const DEFAULT_WEATHER_CITY = 'Istanbul';
+const UNKNOWN_CITY_LABEL = 'Bilinmeyen Şehir';
+const WEATHER_STALE_MS = 15 * 60 * 1000;
+const GOOGLE_CALENDAR_CACHE_MS = 60 * 60 * 1000;
+const DEFAULT_OUTING_START = '16:00';
+const DEFAULT_OUTING_END = '21:00';
+
+// Ask for location permission at most once per app session (no repeated prompts/alerts).
+let locationPermissionPromptedThisSession = false;
+
+// Holiday calendar responses change rarely: cache them for an hour instead of refetching on every focus.
+const googleCalendarCache = new Map<string, { at: number; items: any[] }>();
+const fetchGoogleCalendarItems = async (url: string, force: boolean): Promise<any[] | null> => {
+  const cached = googleCalendarCache.get(url);
+  if (!force && cached && Date.now() - cached.at < GOOGLE_CALENDAR_CACHE_MS) return cached.items;
+  const response = await fetchWithWorkerAuth(url);
+  if (!response.ok) {
+    console.error('Anasayfa Google Calendar API hatası:', response.status);
+    return null;
+  }
+  const data = await response.json();
+  const items = Array.isArray(data?.items) ? data.items : [];
+  googleCalendarCache.set(url, { at: Date.now(), items });
+  if (googleCalendarCache.size > 8) {
+    const oldestKey = googleCalendarCache.keys().next().value;
+    if (oldestKey !== undefined) googleCalendarCache.delete(oldestKey);
+  }
+  return items;
+};
+
+const parseStoredWeatherCity = (raw: string | null) => {
+  if (!raw) return '';
+  let value = raw;
+  if (raw.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === 'string') value = parsed;
+    } catch {
+      // keep raw value
+    }
+  }
+  return value.trim();
+};
+
+const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+type DeviceCoordsResult =
+  | { coords: { latitude: number; longitude: number } }
+  | { coords: null; reason: 'permission' | 'unavailable' };
+
+const resolveDeviceCoords = async (userInitiated: boolean): Promise<DeviceCoordsResult> => {
+  try {
+    const existing = await Location.getForegroundPermissionsAsync();
+    let status = existing.status;
+    if (status !== 'granted' && existing.canAskAgain !== false && (userInitiated || !locationPermissionPromptedThisSession)) {
+      locationPermissionPromptedThisSession = true;
+      const requested = await Location.requestForegroundPermissionsAsync();
+      status = requested.status;
+    }
+    if (status !== 'granted') return { coords: null, reason: 'permission' };
+    const position = await Location.getCurrentPositionAsync({});
+    return { coords: { latitude: position.coords.latitude, longitude: position.coords.longitude } };
+  } catch (error) {
+    console.warn('Konum alınamadı:', error);
+    return { coords: null, reason: 'unavailable' };
+  }
+};
+
+const getGreetingPeriod = (hour: number) => {
+  if (hour >= 5 && hour < 10) return 0;
+  if (hour >= 10 && hour < 14) return 1;
+  if (hour >= 14 && hour < 18) return 2;
+  if (hour >= 18 && hour < 24) return 3;
+  return 4;
+};
+
+const getGreetingTexts = (period: number, tx: TranslateFn) => {
+  if (period === 0) return { main: tx('Günaydın', 'Good morning'), sub: tx('Umarım günün harika geçer!', 'Hope your day goes great!') };
+  if (period === 1) return { main: tx('Tünaydın', 'Good afternoon'), sub: tx('Enerjini yüksek tut, harika bir gün seni bekliyor.', 'Keep your energy high, a great day is ahead.') };
+  if (period === 2) return { main: tx('İyi günler', 'Have a good day'), sub: tx('Umarım günün şu ana kadar keyifli geçmiştir.', 'Hope your day has been pleasant so far.') };
+  if (period === 3) return { main: tx('İyi akşamlar', 'Good evening'), sub: tx('Günün yorgunluğunu atma zamanı.', 'Time to unwind from the day.') };
+  return { main: tx('İyi geceler', 'Good night'), sub: tx('Tatlı rüyalar, yarın yeni bir gün.', 'Sweet dreams, tomorrow is a new day.') };
+};
+
+const parseBirthday = (raw: string | null): FixedAnnualEvent | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && typeof parsed.month === 'string' && typeof parsed.day === 'string' ? parsed as FixedAnnualEvent : null;
+  } catch (e) {
+    console.error('Doğum günü yüklenirken hata:', e);
+    return null;
+  }
+};
+
+const getArchiveDateKey = (date: Date) => {
+  const time = new Date(date).getTime();
+  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : undefined;
+};
+
+const removeArchiveItemsByIds = async (archiveIds: string[]) => {
+  if (archiveIds.length === 0) return;
+  try {
+    const ids = new Set(archiveIds);
+    const items = await loadArchiveItems();
+    if (!items.some((item) => ids.has(item.id))) return;
+    await saveArchiveItems(items.filter((item) => !ids.has(item.id)));
+  } catch (error) {
+    console.error('Arşiv kaydı geri alınamadı:', error);
+  }
+};
+
 export default function HomeScreen() {
   const { tx, language } = useLanguage();
   const { user, isGuest, loading: authLoading } = useAuth();
+  const { showSnackbar } = useSnackbar();
+  const router = useRouter();
   const isFocused = useIsFocused();
-  const todayDateKey = useMemo(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const hasSignedInUser = Boolean(user);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
   }, []);
-  const [birthday, setBirthday] = useState<FixedAnnualEvent | null>(null);
 
-  // const hardcodedAnnualSpecialEvents: FixedAnnualEvent[] = [
-  //   { id: 'hardcoded-birthday-07-15', month: '07', day: '15', title: 'Doğum Günüm' }
-  // ];
+  // --- "Today" (recomputed on focus, when the app becomes active and every minute, so it survives midnight) ---
+  const [todayDateKey, setTodayDateKey] = useState(() => getLocalDateString());
+  const refreshTodayDateKey = useCallback(() => setTodayDateKey(getLocalDateString()), []);
+  useFocusEffect(useCallback(() => {
+    refreshTodayDateKey();
+  }, [refreshTodayDateKey]));
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshTodayDateKey();
+    });
+    return () => subscription.remove();
+  }, [refreshTodayDateKey]);
 
   const [userName, setUserName] = useState('Ahmet');
-  const [greeting, setGreeting] = useState('');
-  const [goals, setGoals] = useState<GoalItem[]>([]); // Hedefler artık GoalItem objeleri olacak
-  const [tempGoal, setTempGoal] = useState('');
+  const [greetingPeriod, setGreetingPeriod] = useState(() => getGreetingPeriod(new Date().getHours()));
+  useEffect(() => {
+    const tick = () => {
+      // Both setters bail out when the value did not change, so this only re-renders on a real change.
+      setGreetingPeriod(getGreetingPeriod(new Date().getHours()));
+      refreshTodayDateKey();
+    };
+    tick();
+    const timer = setInterval(tick, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [refreshTodayDateKey]);
+
+  // --- Device-local UI preferences ---
+  const [uiPrefs, setUiPrefs] = useState<HomeUiPrefs>({});
+  const uiPrefsRef = useRef<HomeUiPrefs>({});
+  const uiPrefsLoadedRef = useRef(false);
+  const uiPrefsDirtyRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void loadHomeUiPrefs().then((loaded) => {
+      if (!active) return;
+      const local = uiPrefsRef.current;
+      const merged: HomeUiPrefs = {
+        ...loaded,
+        ...local,
+        collapsed: { ...loaded.collapsed, ...local.collapsed },
+        pickOffsets: { ...loaded.pickOffsets, ...local.pickOffsets },
+      };
+      uiPrefsRef.current = merged;
+      uiPrefsLoadedRef.current = true;
+      setUiPrefs(merged);
+      if (uiPrefsDirtyRef.current) saveHomeUiPrefs(merged);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const updateUiPrefs = useCallback((updater: (prev: HomeUiPrefs) => HomeUiPrefs) => {
+    const next = updater(uiPrefsRef.current);
+    uiPrefsRef.current = next;
+    setUiPrefs(next);
+    if (uiPrefsLoadedRef.current) saveHomeUiPrefs(next);
+    else uiPrefsDirtyRef.current = true;
+  }, []);
+  const toggleCollapsed = useCallback((section: HomeCollapsibleSection) => {
+    updateUiPrefs((prev) => ({
+      ...prev,
+      collapsed: { ...prev.collapsed, [section]: !(prev.collapsed?.[section] ?? true) },
+    }));
+  }, [updateUiPrefs]);
+  const checklistScope: ChecklistScope = isChecklistScope(uiPrefs.checklistScope) ? uiPrefs.checklistScope : 'open';
+  const historyCollapsed = uiPrefs.collapsed?.history ?? true;
+  const expiredCollapsed = uiPrefs.collapsed?.expiredCountdowns ?? true;
+  const plannerOpen = (uiPrefs.collapsed?.outingPlanner ?? true) === false;
+  const outingStart = typeof uiPrefs.outingStart === 'string' ? uiPrefs.outingStart : DEFAULT_OUTING_START;
+  const outingEnd = typeof uiPrefs.outingEnd === 'string' ? uiPrefs.outingEnd : DEFAULT_OUTING_END;
+
+  const [birthdayRaw, setBirthdayRaw] = useState<string | null>(null);
+  const birthday = useMemo(() => parseBirthday(birthdayRaw), [birthdayRaw]);
+  const [goals, setGoals] = useState<GoalItem[]>([]); // Eski hedefler; yalnızca checklist'e taşımak için yüklenir
   const [weeklyChecklist, setWeeklyChecklist] = useState<WeeklyChecklistItem[]>([]);
-  const [tempChecklistItem, setTempChecklistItem] = useState('');
-  const [tempChecklistCategory, setTempChecklistCategory] = useState('');
-  const [tempChecklistNote, setTempChecklistNote] = useState('');
-  const [tempChecklistFocusToday, setTempChecklistFocusToday] = useState(false);
-  const [tempChecklistDurationPreset, setTempChecklistDurationPreset] = useState('1-week');
-  const [editingChecklistId, setEditingChecklistId] = useState<string | null>(null);
-  const [activeChecklistScope, setActiveChecklistScope] = useState<'all' | 'today'>('all');
-  const [activeChecklistCategoryFilter, setActiveChecklistCategoryFilter] = useState<'all' | string>('all');
+  const [checklistLoaded, setChecklistLoaded] = useState(false);
+  const weeklyChecklistRef = useRef<WeeklyChecklistItem[]>([]);
   const [isChecklistExpanded, setIsChecklistExpanded] = useState(true);
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
-  const [outingStartTime, setOutingStartTime] = useState('16:00');
-  const [outingEndTime, setOutingEndTime] = useState('21:00');
+  const [weatherSource, setWeatherSource] = useState<WeatherSource | null>(null);
+  const [savedWeatherCity, setSavedWeatherCity] = useState(DEFAULT_WEATHER_CITY);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherUpdatedAt, setWeatherUpdatedAt] = useState<number | null>(null);
+  const [weatherNotice, setWeatherNotice] = useState<string | null>(null);
+  const [weatherAuthRequired, setWeatherAuthRequired] = useState(false);
+  const weatherFetchIdRef = useRef(0);
+  const weatherInFlightRef = useRef(false);
+  const weatherUpdatedAtRef = useRef<number | null>(null);
+  const weatherSourceRef = useRef<WeatherSource>('location');
   const [countdowns, setCountdowns] = useState<CountdownItem[]>([]);
-  const [countdownModalVisible, setCountdownModalVisible] = useState(false);
-  const [tempCountdownTitle, setTempCountdownTitle] = useState('');
-  const [tempCountdownDateObj, setTempCountdownDateObj] = useState<Date>(new Date());
-  const [tempCountdownTime, setTempCountdownTime] = useState('12:00');
-  const [isDateTimePickerVisible, setDateTimePickerVisible] = useState(false);
-  const [dateTimePickerMode, setDateTimePickerMode] = useState<'date' | 'time'>('date');
+  const countdownsRef = useRef<CountdownItem[]>([]);
   const [todaysSpecialEvents, setTodaysSpecialEvents] = useState<TodaySpecialEvent[]>([]);
   const [upcomingMonthlyEvents, setUpcomingMonthlyEvents] = useState<UpcomingMonthlyEvent[]>([]);
-  const [activeUpcomingFilter, setActiveUpcomingFilter] = useState<UpcomingEventFilter>('Hepsi');
-  const getOutfitSuggestionRef = useRef<(temp?: string, description?: string, feelsLike?: number, windSpeed?: number, humidity?: number, rainProbability?: number) => string>(() => '');
+  const todayEventsRequestRef = useRef(0);
+  const upcomingEventsRequestRef = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [cloudReloadTick, setCloudReloadTick] = useState(0);
+  useCloudDataReload([GOAL_KEY, WEEKLY_CHECKLIST_KEY, COUNTDOWNS_ARRAY_KEY], () => setCloudReloadTick((value) => value + 1));
+
+  const scrollRef = useRef<ScrollView>(null);
+  const todaySummaryRef = useRef<TodaySummaryHandle>(null);
+  const sectionOffsetsRef = useRef<Record<SectionName, number>>({ today: 0, countdown: 0, weather: 0 });
+  const handleSectionLayout = useCallback((section: SectionName) => (event: LayoutChangeEvent) => {
+    sectionOffsetsRef.current[section] = event.nativeEvent.layout.y;
+  }, []);
+  const scrollToSection = useCallback((section: SectionName) => {
+    scrollRef.current?.scrollTo({ y: Math.max(0, sectionOffsetsRef.current[section] - 8), animated: true });
+  }, []);
+  const onTodayLayout = useMemo(() => handleSectionLayout('today'), [handleSectionLayout]);
+  const onCountdownLayout = useMemo(() => handleSectionLayout('countdown'), [handleSectionLayout]);
+  const onWeatherLayout = useMemo(() => handleSectionLayout('weather'), [handleSectionLayout]);
 
   useFocusEffect(
     useCallback(() => {
@@ -116,95 +319,36 @@ export default function HomeScreen() {
     void loadChecklistExpandedState();
   }, []);
 
-  const availableUpcomingFilters = useMemo<UpcomingEventFilter[]>(() => {
-    const available = new Set<UpcomingEventFilter>(['Hepsi']);
-    upcomingMonthlyEvents.forEach((event) => {
-      available.add(event.source);
-    });
-    return UPCOMING_FILTER_ORDER.filter((filter) => available.has(filter));
-  }, [upcomingMonthlyEvents]);
-
   useEffect(() => {
-    if (activeUpcomingFilter !== 'Hepsi' && !availableUpcomingFilters.includes(activeUpcomingFilter)) {
-      setActiveUpcomingFilter('Hepsi');
-    }
-  }, [activeUpcomingFilter, availableUpcomingFilters]);
-
-  const filteredUpcomingMonthlyEvents = useMemo(() => {
-    if (activeUpcomingFilter === 'Hepsi') return upcomingMonthlyEvents;
-    return upcomingMonthlyEvents.filter((event) => event.source === activeUpcomingFilter);
-  }, [activeUpcomingFilter, upcomingMonthlyEvents]);
-
-  useEffect(() => {
+    let active = true;
     const loadBirthday = async () => {
       try {
         const storedBirthday = await getStorageItem(BIRTHDAY_KEY);
-        if (storedBirthday) {
-          setBirthday(JSON.parse(storedBirthday));
-        }
+        if (!active) return;
+        // Only a changed value updates state (the events loaders depend on it).
+        if (storedBirthday) setBirthdayRaw(storedBirthday);
       } catch (e) {
         console.error('Doğum günü yüklenirken hata:', e);
       }
     };
-    loadBirthday();
+    void loadBirthday();
+    return () => {
+      active = false;
+    };
   }, [isFocused]);
 
-  const COUNTDOWN_NOTIFICATION_CHANNEL_ID = 'countdown_channel';
+  // Bildirim işleyicisi app/_layout.tsx içinde kurulur; izin yalnızca geri sayım planlanırken istenir.
 
   useEffect(() => {
-    const initializeNotifications = async () => {
-      const notifications = await loadNotificationsModule();
-      if (!notifications) return;
-      const { status: existingStatus } = await notifications.getPermissionsAsync();
-      let finalStatus = existingStatus;
-      if (existingStatus !== 'granted') {
-        const { status } = await notifications.requestPermissionsAsync();
-        finalStatus = status;
-      }
-      if (finalStatus !== 'granted') {
-        console.log('Bildirim izni verilmedi.');
-      } else {
-        console.log('Bildirim izni verildi.');
-        if (Platform.OS === 'android') {
-          await notifications.setNotificationChannelAsync(COUNTDOWN_NOTIFICATION_CHANNEL_ID, {
-            name: 'Geri Sayım Hatırlatmaları',
-            importance: notifications.AndroidImportance.MAX,
-            vibrationPattern: [0, 250, 250, 250],
-            sound: 'default',
-          });
-          console.log('Android geri sayım bildirim kanalı ayarlandı.');
-        }
-      }
-      notifications.setNotificationHandler({
-        handleNotification: async () => ({
-          shouldPlaySound: true,
-          shouldSetBadge: false,
-          shouldShowBanner: true,
-          shouldShowList: true,
-        }),
-      });
-    };
-    initializeNotifications();
+    weeklyChecklistRef.current = weeklyChecklist;
+  }, [weeklyChecklist]);
+
+  /** Single write path for the checklist: ref (for undo/handlers), state and storage stay in sync. */
+  const commitChecklist = useCallback((next: WeeklyChecklistItem[]) => {
+    weeklyChecklistRef.current = next;
+    setWeeklyChecklist(next);
+    void setStorageJson(WEEKLY_CHECKLIST_KEY, next);
   }, []);
-
-  useEffect(() => {
-    const updateGreeting = () => {
-      const hour = new Date().getHours();
-      let mainGreeting = "";
-      let subGreeting = "";
-      if (hour >= 5 && hour < 10) { mainGreeting = tx('Günaydın', 'Good morning'); subGreeting = tx('Umarım günün harika geçer!', 'Hope your day goes great!'); }
-      else if (hour >= 10 && hour < 14) { mainGreeting = tx('Tünaydın', 'Good afternoon'); subGreeting = tx('Enerjini yüksek tut, harika bir gün seni bekliyor.', 'Keep your energy high, a great day is ahead.'); }
-      else if (hour >= 14 && hour < 18) { mainGreeting = tx('İyi günler', 'Have a good day'); subGreeting = tx('Umarım günün şu ana kadar keyifli geçmiştir.', 'Hope your day has been pleasant so far.'); }
-      else if (hour >= 18 && hour < 24) { mainGreeting = tx('İyi akşamlar', 'Good evening'); subGreeting = tx('Günün yorgunluğunu atma zamanı.', 'Time to unwind from the day.'); }
-      else { mainGreeting = tx('İyi geceler', 'Good night'); subGreeting = tx('Tatlı rüyalar, yarın yeni bir gün.', 'Sweet dreams, tomorrow is a new day.'); }
-      setGreeting(`${mainGreeting} ${userName}!\n${subGreeting}`);
-    };
-    updateGreeting();
-    const timer = setInterval(() => {
-      updateGreeting();
-    }, 60 * 1000);
-    return () => clearInterval(timer);
-  }, [userName, tx]);
 
   useEffect(() => {
     const loadGoals = async () => {
@@ -239,254 +383,367 @@ export default function HomeScreen() {
       }
     };
     loadGoals();
-  }, [isFocused]); // Ekran odaklandığında hedefleri yeniden yükle (başka bir sekmede değişiklik olursa diye)
+  }, [isFocused, cloudReloadTick]); // Ekran odaklandığında veya buluttan yeni veri gelince hedefleri yeniden yükle
 
   useEffect(() => {
+    let active = true;
     const loadWeeklyChecklist = async () => {
       const storedChecklistString = await getStorageItem(WEEKLY_CHECKLIST_KEY);
-      if (!storedChecklistString) return;
-      try {
-        const parsed = JSON.parse(storedChecklistString);
-        if (Array.isArray(parsed)) {
-          const normalized = sortChecklistByCompletion(parsed
-            .map((item, index) => normalizeChecklistItem(item, index))
-            .filter((item): item is WeeklyChecklistItem => item !== null && item.text.length > 0));
-          setWeeklyChecklist(normalized);
-        }
-      } catch (error) {
-        console.error('Haftalık checklist yüklenirken hata:', error);
+      if (!active) return;
+      if (!storedChecklistString) {
+        setChecklistLoaded(true);
+        return;
       }
+      const normalized = parseStoredChecklist(storedChecklistString);
+      if (!normalized) {
+        // Unreadable data: never let the goals migration overwrite it.
+        console.error('Haftalık checklist yüklenirken hata: geçersiz veri');
+        return;
+      }
+      weeklyChecklistRef.current = normalized;
+      setWeeklyChecklist(normalized);
+      setChecklistLoaded(true);
     };
     loadWeeklyChecklist();
-  }, [isFocused]);
+    return () => {
+      active = false;
+    };
+  }, [isFocused, cloudReloadTick]);
 
   useEffect(() => {
-    if (goals.length === 0) return;
-    const merged = sortChecklistByCompletion(mergeGoalsIntoChecklist(weeklyChecklist, goals));
-    if (merged.length === weeklyChecklist.length) return;
-    setWeeklyChecklist(merged);
+    // Wait until the stored checklist has loaded, or the merge would overwrite it with only the goals.
+    if (goals.length === 0 || !checklistLoaded) return;
+    const merged = sortChecklistByCompletion(mergeGoalsIntoChecklist(weeklyChecklistRef.current, goals));
+    if (merged.length === weeklyChecklistRef.current.length) return;
+    commitChecklist(merged);
     setGoals([]);
-    void setStorageJson(WEEKLY_CHECKLIST_KEY, merged);
     void setStorageJson(GOAL_KEY, []);
-  }, [goals, weeklyChecklist]);
+  }, [checklistLoaded, commitChecklist, goals, weeklyChecklist]);
 
-  const handleAddGoal = async () => {
-    if (tempGoal.trim() === '') {
-      Alert.alert(tx('Uyarı', 'Warning'), tx('Hedef alanı boş bırakılamaz.', 'The goal field cannot be empty.'));
-      return;
-    }
-    const newGoal: GoalItem = {
-      id: Date.now().toString(),
-      text: tempGoal.trim(),
-      isPinned: false,
-      createdAt: Date.now()
-    };
-    const updatedGoals = [...goals, newGoal];
-    setGoals(updatedGoals);
-    await setStorageJson(GOAL_KEY, updatedGoals);
-    setTempGoal(''); // Input alanını temizle
-  };
-
-  const handleDeleteGoal = async (idToDelete: string) => {
-    const targetGoal = goals.find(goal => goal.id === idToDelete);
-    const updatedGoals = goals.filter(goal => goal.id !== idToDelete);
-    setGoals(updatedGoals);
-    await setStorageJson(GOAL_KEY, updatedGoals);
-    if (targetGoal) {
-      await appendArchiveItems(createArchiveItem({
-        source: 'goal',
-        reason: 'deleted',
-        title: targetGoal.text,
-        originalId: targetGoal.id,
-        payload: targetGoal,
-      }));
-    }
-    Alert.alert(tx('Başarılı', 'Success'), tx('Hedef silindi!', 'Goal deleted!'));
-  };
-
-  const handleAddChecklistItem = async () => {
-    const text = tempChecklistItem.trim();
-    if (!text) return;
-    const durationMinutes = getChecklistDurationPresetMinutes(tempChecklistDurationPreset);
-    const note = normalizeChecklistNote(tempChecklistNote);
-    const updated = sortChecklistByCompletion(editingChecklistId
-      ? weeklyChecklist.map((item) => (
-        item.id === editingChecklistId
-          ? {
-            ...item,
-            text,
-            category: normalizeChecklistCategory(tempChecklistCategory),
-            note,
-            focusToday: tempChecklistFocusToday,
-            durationMinutes,
-          }
+  // --- Checklist actions ---
+  const handleSubmitChecklistItem = useCallback((draft: ChecklistDraft, editingId: string | null) => {
+    const text = draft.text.trim();
+    if (!text) return false;
+    const current = weeklyChecklistRef.current;
+    const note = normalizeChecklistNote(draft.note);
+    const category = normalizeChecklistCategory(draft.category);
+    const editingExists = Boolean(editingId) && current.some((item) => item.id === editingId);
+    const updated = sortChecklistByCompletion(editingExists
+      ? current.map((item) => (
+        item.id === editingId
+          // Same rules as the web app: unchanged duration/deadline/override stay exactly as they were.
+          ? applyChecklistEdit(item, { text, category, note, durationMinutes: draft.durationMinutes, focusToday: draft.focusToday })
           : item
       ))
+      // New item (or the edited item disappeared meanwhile, e.g. deleted on another device): keep the text as a new item.
       : [{
         id: `checklist-${Date.now()}`,
         text,
         done: false,
-        category: normalizeChecklistCategory(tempChecklistCategory),
+        category,
         note,
-        focusToday: tempChecklistFocusToday,
-        durationMinutes,
+        focusToday: draft.focusToday,
+        durationMinutes: draft.durationMinutes ?? null,
         createdAt: Date.now(),
-      }, ...weeklyChecklist]);
-    setWeeklyChecklist(updated);
-    setTempChecklistItem('');
-    setTempChecklistCategory('');
-    setTempChecklistNote('');
-    setTempChecklistFocusToday(false);
-    setTempChecklistDurationPreset('1-week');
-    setEditingChecklistId(null);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-  };
+      }, ...current]);
+    commitChecklist(updated);
+    haptic('light');
+    return true;
+  }, [commitChecklist]);
 
-  const handleToggleChecklistItem = async (id: string) => {
-    const updated = toggleChecklistItemWithRestore(weeklyChecklist, id);
-    setWeeklyChecklist(updated);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-  };
+  const handleToggleChecklistItem = useCallback((id: string) => {
+    const current = weeklyChecklistRef.current;
+    const target = current.find((item) => item.id === id);
+    if (!target) return;
+    haptic(target.done ? 'light' : 'success');
+    commitChecklist(toggleChecklistItemWithRestore(current, id));
+  }, [commitChecklist]);
 
-  const handleDeleteChecklistItem = async (id: string) => {
-    const targetItem = weeklyChecklist.find((item) => item.id === id);
-    const updated = weeklyChecklist.filter((item) => item.id !== id);
-    setWeeklyChecklist(updated);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-    if (targetItem) {
-      await appendArchiveItems(createArchiveItem({
-        source: 'checklist',
-        reason: targetItem.done ? 'completed' : 'deleted',
-        title: targetItem.text,
-        originalId: targetItem.id,
-        payload: targetItem,
-      }));
+  const handleSwipeCompleteChecklistItem = useCallback((id: string) => {
+    const current = weeklyChecklistRef.current;
+    const target = current.find((item) => item.id === id);
+    if (!target || target.done) return;
+    haptic('success');
+    commitChecklist(toggleChecklistItemWithRestore(current, id));
+    showSnackbar({
+      message: tx(`"${target.text}" tamamlandı.`, `"${target.text}" completed.`),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          if (!isMountedRef.current) return;
+          const latest = weeklyChecklistRef.current;
+          if (!latest.find((item) => item.id === id)?.done) return;
+          commitChecklist(toggleChecklistItemWithRestore(latest, id));
+        },
+      },
+    });
+  }, [commitChecklist, showSnackbar, tx]);
+
+  const restoreChecklistEntries = useCallback(async (entries: { item: WeeklyChecklistItem; index: number }[], archiveIds: string[]) => {
+    // While mounted the ref is the newest truth; once the screen is gone, restore against what is stored.
+    const base = isMountedRef.current
+      ? weeklyChecklistRef.current
+      : parseStoredChecklist(await getStorageItem(WEEKLY_CHECKLIST_KEY));
+    if (!base) return;
+    const missing = entries
+      .filter((entry) => !base.some((item) => item.id === entry.item.id))
+      .sort((left, right) => left.index - right.index);
+    if (missing.length === 0) return;
+    const restored = [...base];
+    missing.forEach(({ item, index }) => restored.splice(Math.min(index, restored.length), 0, item));
+    const sorted = sortChecklistByCompletion(restored);
+    if (isMountedRef.current) commitChecklist(sorted);
+    else await setStorageJson(WEEKLY_CHECKLIST_KEY, sorted);
+    await removeArchiveItemsByIds(archiveIds);
+  }, [commitChecklist]);
+
+  const handleDeleteChecklistItem = useCallback(async (id: string) => {
+    const current = weeklyChecklistRef.current;
+    const originalIndex = current.findIndex((item) => item.id === id);
+    if (originalIndex < 0) return;
+    const targetItem = current[originalIndex];
+    haptic('warning');
+    commitChecklist(current.filter((item) => item.id !== id));
+    todaySummaryRef.current?.cancelEditIfMatches(id);
+    const archiveItem = createArchiveItem({
+      source: 'checklist',
+      reason: targetItem.done ? 'completed' : 'deleted',
+      title: targetItem.text,
+      originalId: targetItem.id,
+      payload: targetItem,
+    });
+    try {
+      await appendArchiveItems(archiveItem);
+    } catch (error) {
+      console.error('Checklist maddesi arşivlenemedi:', error);
     }
-    if (editingChecklistId === id) {
-      setEditingChecklistId(null);
-      setTempChecklistItem('');
-      setTempChecklistCategory('');
-      setTempChecklistNote('');
-      setTempChecklistFocusToday(false);
-      setTempChecklistDurationPreset('1-week');
+    showSnackbar({
+      message: tx('Checklist maddesi silindi.', 'Checklist item deleted.'),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          void restoreChecklistEntries([{ item: targetItem, index: originalIndex }], [archiveItem.id]);
+        },
+      },
+    });
+  }, [commitChecklist, restoreChecklistEntries, showSnackbar, tx]);
+
+  const handleArchiveCompletedChecklist = useCallback(async () => {
+    const current = weeklyChecklistRef.current;
+    const entries = current.map((item, index) => ({ item, index })).filter((entry) => entry.item.done);
+    if (entries.length === 0) return;
+    const archiveItems = entries.map(({ item }) => createArchiveItem({
+      source: 'checklist',
+      reason: 'completed',
+      title: item.text,
+      originalId: item.id,
+      payload: item,
+    }));
+    commitChecklist(current.filter((item) => !item.done));
+    try {
+      await appendArchiveItems(...archiveItems);
+    } catch (error) {
+      console.error('Tamamlanan maddeler arşivlenemedi:', error);
     }
-  };
+    showSnackbar({
+      message: tx(`${entries.length} tamamlanan madde arşivlendi.`, `${entries.length} completed items archived.`),
+      tone: 'success',
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          void restoreChecklistEntries(entries, archiveItems.map((item) => item.id));
+        },
+      },
+    });
+  }, [commitChecklist, restoreChecklistEntries, showSnackbar, tx]);
 
-  const handleStartEditChecklistItem = (item: WeeklyChecklistItem) => {
-    setEditingChecklistId(item.id);
-    setTempChecklistItem(item.text);
-    setTempChecklistCategory(item.category || '');
-    setTempChecklistNote(item.note || '');
-    setTempChecklistFocusToday(Boolean(item.focusToday));
-    setTempChecklistDurationPreset(getChecklistDurationPresetId(item.durationMinutes) || '1-week');
-  };
+  const handleEditChecklistItem = useCallback((item: WeeklyChecklistItem) => {
+    todaySummaryRef.current?.startEdit(item);
+    scrollToSection('today');
+  }, [scrollToSection]);
 
-  const handleCancelEditChecklistItem = () => {
-    setEditingChecklistId(null);
-    setTempChecklistItem('');
-    setTempChecklistCategory('');
-    setTempChecklistNote('');
-    setTempChecklistFocusToday(false);
-    setTempChecklistDurationPreset('1-week');
-  };
+  const handleToggleChecklistTodayFocus = useCallback((id: string) => {
+    haptic('light');
+    commitChecklist(weeklyChecklistRef.current.map((item) => (item.id === id ? toggleChecklistItemTodayFocus(item) : item)));
+  }, [commitChecklist]);
 
-  const handleToggleChecklistTodayFocus = async (id: string) => {
-    const updated = weeklyChecklist.map((item) => (
-      item.id === id
-        ? (item.durationMinutes
-          ? (item.dateOverrideMode === 'today' ? clearChecklistDateOverride(item) : applyChecklistDateOverride(item, 'today'))
-          : { ...item, focusToday: !item.focusToday })
-        : item
-    ));
-    setWeeklyChecklist(updated);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-  };
+  const handleDeferChecklistItem = useCallback((id: string) => {
+    haptic('light');
+    commitChecklist(weeklyChecklistRef.current.map((item) => (item.id === id ? toggleChecklistItemDeferred(item) : item)));
+  }, [commitChecklist]);
 
-  const handleDeferChecklistItem = async (id: string) => {
-    const updated = weeklyChecklist.map((item) => (
-      item.id === id
-        ? (item.durationMinutes
-          ? (item.dateOverrideMode === 'tomorrow' ? clearChecklistDateOverride(item) : applyChecklistDateOverride(item, 'tomorrow'))
-          : { ...item, deferredUntil: isChecklistItemDeferred(item) ? undefined : getTomorrowStart() })
-        : item
-    ));
-    setWeeklyChecklist(updated);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-  };
+  const handleMoveChecklistItem = useCallback((id: string, neighborId: string) => {
+    const current = weeklyChecklistRef.current;
+    const moving = current.find((item) => item.id === id);
+    const neighbor = current.find((item) => item.id === neighborId);
+    // Never swap across the open/done boundary.
+    if (!moving || !neighbor || moving.done || neighbor.done) return;
+    haptic('light');
+    commitChecklist(reorderChecklistItems(current, id, neighborId));
+  }, [commitChecklist]);
 
-  const handleDeleteChecklistCategory = async (category: string) => {
+  const handleDeleteChecklistCategory = useCallback((category: string) => {
     const normalized = normalizeChecklistCategory(category);
     if (!normalized) return;
-    const updated = weeklyChecklist.map((item) => (
-      normalizeChecklistCategory(item.category) === normalized
-        ? { ...item, category: '' }
-        : item
-    ));
-    setWeeklyChecklist(updated);
-    if (normalizeChecklistCategory(tempChecklistCategory) === normalized) {
-      setTempChecklistCategory('');
-    }
-    if (activeChecklistCategoryFilter === normalized) {
-      setActiveChecklistCategoryFilter('all');
-    }
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, updated);
-  };
+    const previousCategoryById = new Map<string, string | undefined>();
+    const updated = weeklyChecklistRef.current.map((item) => {
+      if (normalizeChecklistCategory(item.category) !== normalized) return item;
+      previousCategoryById.set(item.id, item.category);
+      return { ...item, category: '' };
+    });
+    if (previousCategoryById.size === 0) return;
+    haptic('warning');
+    commitChecklist(updated);
+    showSnackbar({
+      message: tx(`"${normalized}" kategorisi kaldırıldı.`, `Category "${normalized}" removed.`),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          if (!isMountedRef.current) return;
+          const current = weeklyChecklistRef.current;
+          let changed = false;
+          const restored = current.map((item) => {
+            // Only restore items that are still uncategorized (don't override a newer choice).
+            if (!previousCategoryById.has(item.id) || normalizeChecklistCategory(item.category)) return item;
+            changed = true;
+            return { ...item, category: previousCategoryById.get(item.id) };
+          });
+          if (!changed) return;
+          commitChecklist(restored);
+        },
+      },
+    });
+  }, [commitChecklist, showSnackbar, tx]);
 
+  const handleDeleteChecklistItemPress = useCallback((id: string) => {
+    void handleDeleteChecklistItem(id);
+  }, [handleDeleteChecklistItem]);
+  const handleArchiveCompletedPress = useCallback(() => {
+    void handleArchiveCompletedChecklist();
+  }, [handleArchiveCompletedChecklist]);
+
+  const handleChecklistExpandedToggle = useCallback(() => {
+    const nextValue = !isChecklistExpanded;
+    setIsChecklistExpanded(nextValue);
+    void setStorageJson(CHECKLIST_EXPANDED_KEY, nextValue);
+  }, [isChecklistExpanded]);
+
+  const handleChecklistScopeChange = useCallback((scope: ChecklistScope) => {
+    updateUiPrefs((prev) => ({ ...prev, checklistScope: scope }));
+  }, [updateUiPrefs]);
+  const handleToggleHistory = useCallback(() => toggleCollapsed('history'), [toggleCollapsed]);
+  const handleToggleExpiredCountdowns = useCallback(() => toggleCollapsed('expiredCountdowns'), [toggleCollapsed]);
+  const handleTogglePlanner = useCallback(() => toggleCollapsed('outingPlanner'), [toggleCollapsed]);
+  const handleChangeOuting = useCallback((start: string, end: string) => {
+    updateUiPrefs((prev) => ({ ...prev, outingStart: start, outingEnd: end }));
+  }, [updateUiPrefs]);
+
+  // --- Weather ---
   useEffect(() => {
-    const fetchWeather = async () => {
-      if (authLoading) return;
-      if (WORKER_WEATHER_API_URL && (!user || isGuest)) {
-        setLocationError('Hava durumu için oturum açık olmalı.');
-        return;
-      }
-      let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        setLocationError('Konum izni reddedildi. Hava durumu alınamıyor.');
-        Alert.alert(
-          tx('İzin Gerekli', 'Permission Required'),
-          tx('Hava durumu bilgisi için konum izni vermeniz gerekmektedir.', 'Location permission is required for weather information.'),
-        );
-        return;
-      }
+    let active = true;
+    const loadWeatherPreferences = async () => {
+      let storedSource: string | null = null;
       try {
-        let location = await Location.getCurrentPositionAsync({});
-        const { latitude, longitude } = location.coords;
+        storedSource = await AsyncStorage.getItem(WEATHER_SOURCE_KEY);
+      } catch {
+        // device-local preference; default to location
+      }
+      let storedCity = '';
+      try {
+        storedCity = parseStoredWeatherCity(await getStorageItem(WEATHER_CITY_KEY));
+      } catch {
+        // ignore; default city below
+      }
+      if (!active) return;
+      const source: WeatherSource = storedSource === 'city' ? 'city' : 'location';
+      weatherSourceRef.current = source;
+      setSavedWeatherCity(storedCity || DEFAULT_WEATHER_CITY);
+      setWeatherSource(source);
+    };
+    void loadWeatherPreferences();
+    return () => {
+      active = false;
+    };
+  }, []);
 
-        let cityName = "Bilinmeyen Şehir";
+  const loadWeather = useCallback(async (source: WeatherSource, userInitiated = false) => {
+    if (authLoading) return;
+    const fetchId = weatherFetchIdRef.current + 1;
+    weatherFetchIdRef.current = fetchId;
+    const isLatestFetch = () => weatherFetchIdRef.current === fetchId;
+    // Any newer call supersedes an older in-flight request.
+    weatherInFlightRef.current = false;
+    setWeatherLoading(false);
+    if (!WORKER_WEATHER_API_URL) {
+      setWeatherAuthRequired(false);
+      setLocationError(tx('Hava durumu servisi bu sürümde tanımlı değil.', 'The weather service is not configured in this build.'));
+      return;
+    }
+    if (!hasSignedInUser || isGuest) {
+      setWeatherAuthRequired(true);
+      setLocationError(null);
+      setWeatherNotice(null);
+      setWeather(null);
+      return;
+    }
+    setWeatherAuthRequired(false);
+    setWeatherLoading(true);
+    weatherInFlightRef.current = true;
+    try {
+      let cityName = UNKNOWN_CITY_LABEL;
+      let notice: string | null = null;
+      const params = new URLSearchParams();
+      const locationResult = source === 'location' ? await resolveDeviceCoords(userInitiated) : null;
+      if (locationResult?.coords) {
+        const { latitude, longitude } = locationResult.coords;
         let districtName = "";
         let neighborhoodName = "";
         try {
             const reverseGeocode = await Location.reverseGeocodeAsync({ latitude, longitude });
             if (reverseGeocode.length > 0) {
                 const address = reverseGeocode[0] as any;
-                cityName = address.city || address.subregion || address.district || address.region || "Bilinmeyen Şehir";
+                cityName = address.city || address.subregion || address.district || address.region || UNKNOWN_CITY_LABEL;
                 districtName = address.district || address.subregion || '';
                 neighborhoodName = address.name || address.street || '';
             }
         } catch (e) {
             console.warn("Reverse geocoding failed:", e);
         }
-
-        if (!WORKER_WEATHER_API_URL) {
-          throw new Error('Hava durumu için Worker adresi gerekli.');
+        params.set('lat', String(latitude));
+        params.set('lon', String(longitude));
+        params.set('city', cityName);
+        if (districtName) params.set('district', districtName);
+        if (neighborhoodName) params.set('neighborhood', neighborhoodName);
+      } else {
+        // Manuel şehir (web ile aynı anahtar) veya konum izni yoksa yedek şehir.
+        let storedCity = '';
+        try {
+          storedCity = parseStoredWeatherCity(await getStorageItem(WEATHER_CITY_KEY));
+        } catch {
+          // fall back to default city
         }
+        cityName = storedCity || DEFAULT_WEATHER_CITY;
+        params.set('city', cityName);
+        if (locationResult && !locationResult.coords) {
+          notice = locationResult.reason === 'permission'
+            ? tx(`Konum izni yok; ${cityName} için gösteriliyor.`, `No location permission; showing ${cityName}.`)
+            : tx(`Konum alınamadı; ${cityName} için gösteriliyor.`, `Could not get your location; showing ${cityName}.`);
+        }
+      }
 
-        let data: any;
-        {
-          const params = new URLSearchParams({
-            lat: String(latitude),
-            lon: String(longitude),
-            city: cityName,
-          });
-          if (districtName) params.set('district', districtName);
-          if (neighborhoodName) params.set('neighborhood', neighborhoodName);
+      let data: any;
+      {
           const response = await fetchWithWorkerAuth(`${WORKER_WEATHER_API_URL}?${params.toString()}`);
           const payload = await response.json().catch(() => null);
           if (!response.ok || !payload?.weatherPayload || !payload?.openMeteoPayload) {
-            throw new Error(String(payload?.message || 'Hava durumu verisi alınamadı.'));
+            throw new Error(String(payload?.message || tx('Hava durumu verisi alınamadı.', 'Weather data could not be loaded.')));
+          }
+          if (!locationResult?.coords && typeof payload?.cityName === 'string' && payload.cityName.trim()) {
+            cityName = payload.cityName.trim();
           }
           const weatherPayload = payload.weatherPayload;
           const openMeteoPayload = payload.openMeteoPayload;
+          const openMeteoCurrent = openMeteoPayload?.current && typeof openMeteoPayload.current === 'object' ? openMeteoPayload.current : null;
           const times: string[] = Array.isArray(openMeteoPayload?.hourly?.time) ? openMeteoPayload.hourly.time : [];
           const temperatures: number[] = Array.isArray(openMeteoPayload?.hourly?.temperature_2m) ? openMeteoPayload.hourly.temperature_2m : [];
           const feelsArray: number[] = Array.isArray(openMeteoPayload?.hourly?.apparent_temperature) ? openMeteoPayload.hourly.apparent_temperature : [];
@@ -498,13 +755,24 @@ export default function HomeScreen() {
           currentHourStart.setMinutes(0, 0, 0);
           const windowStart = currentHourStart.getTime();
           const windowEnd = windowStart + 24 * 60 * 60 * 1000;
+          // Prefer Open-Meteo "current" values when the Worker provides them (wind is km/h there).
+          const legacyWeatherList = Array.isArray(weatherPayload?.weather) ? weatherPayload.weather : [];
+          const legacyIcon = String(legacyWeatherList[0]?.icon || '');
+          const currentCode = isFiniteNumber(openMeteoCurrent?.weather_code) ? openMeteoCurrent.weather_code : null;
+          const currentWeatherList = currentCode !== null
+            ? [{
+              description: weatherCodeToDescription(currentCode),
+              icon: legacyIcon.endsWith('n') ? weatherCodeToIcon(currentCode).replace(/d$/, 'n') : weatherCodeToIcon(currentCode),
+            }]
+            : legacyWeatherList;
           data = {
             current: {
-              temp: Number(weatherPayload?.main?.temp || 0),
-              feels_like: Number(weatherPayload?.main?.feels_like || 0),
-              wind_speed: Number(weatherPayload?.wind?.speed || 0),
-              humidity: Number(weatherPayload?.main?.humidity || 0),
-              weather: weatherPayload?.weather || [],
+              temp: isFiniteNumber(openMeteoCurrent?.temperature_2m) ? openMeteoCurrent.temperature_2m : Number(weatherPayload?.main?.temp || 0),
+              feels_like: isFiniteNumber(openMeteoCurrent?.apparent_temperature) ? openMeteoCurrent.apparent_temperature : Number(weatherPayload?.main?.feels_like || 0),
+              wind_speed: isFiniteNumber(openMeteoCurrent?.wind_speed_10m) ? openMeteoCurrent.wind_speed_10m / 3.6 : Number(weatherPayload?.wind?.speed || 0),
+              humidity: isFiniteNumber(openMeteoCurrent?.relative_humidity_2m) ? openMeteoCurrent.relative_humidity_2m : Number(weatherPayload?.main?.humidity || 0),
+              pop: isFiniteNumber(openMeteoCurrent?.precipitation_probability) ? openMeteoCurrent.precipitation_probability / 100 : null,
+              weather: currentWeatherList,
             },
             hourly: times
               .map((time, index) => ({ time, index }))
@@ -532,62 +800,130 @@ export default function HomeScreen() {
           const current = data.current;
           const currentWeatherData = {
             temp: `${Math.round(current.temp)}°C`,
-            description: current.weather[0].description,
-            icon: current.weather[0].icon,
+            description: String(current.weather?.[0]?.description || ''),
+            icon: String(current.weather?.[0]?.icon || ''),
             feelsLike: Number(current.feels_like || current.temp || 0),
             windSpeed: Number(current.wind_speed || 0),
             humidity: Number(current.humidity || 0),
-            rainProbability: Number(data.hourly?.[0]?.pop || 0),
+            rainProbability: isFiniteNumber(current.pop) ? current.pop : Number(data.hourly?.[0]?.pop || 0),
           };
 
-          const hourlyData: HourlyForecastItem[] = data.hourly // 'data.list' yerine 'data.hourly' kullanılmalı
-            .slice(0, 24) // Sonraki 24 saatlik tahmini al (One Call API 48 saatlik verir)
+          const hourlyData: HourlyForecastItem[] = data.hourly
+            .slice(0, 24) // Sonraki 24 saatlik tahmin
             .map((item: any) => {
               const itemDate = new Date(item.dt * 1000);
-              const tempStr = `${Math.round(item.temp)}°C`; // Doğrudan item.temp kullanılır
-              const descStr = item.weather[0].description;
-              const feelsLike = Number(item.feels_like || item.temp || 0);
-              const windSpeed = Number(item.wind_speed || 0);
-              const humidity = Number(item.humidity || 0);
-              const rainProbability = Number(item.pop || 0);
               return {
                 dt: item.dt,
                 time: `${String(itemDate.getHours()).padStart(2, '0')}:${String(itemDate.getMinutes()).padStart(2, '0')}`,
-                temp: tempStr,
-                description: descStr,
+                temp: `${Math.round(item.temp)}°C`,
+                description: item.weather[0].description,
                 icon: item.weather[0].icon,
-                feelsLike,
-                windSpeed,
-                humidity,
-                rainProbability,
-                outfitSuggestion: getOutfitSuggestionRef.current(tempStr, descStr, feelsLike, windSpeed, humidity, rainProbability),
+                feelsLike: Number(item.feels_like || item.temp || 0),
+                windSpeed: Number(item.wind_speed || 0),
+                humidity: Number(item.humidity || 0),
+                rainProbability: Number(item.pop || 0),
               };
             });
-          setWeather({ city: cityName, current: currentWeatherData, hourly: hourlyData });
+          if (!isLatestFetch()) return;
+          const displayCity = cityName === UNKNOWN_CITY_LABEL ? tx(UNKNOWN_CITY_LABEL, 'Unknown city') : cityName;
+          setWeather({ city: displayCity, current: currentWeatherData, hourly: hourlyData });
           setLocationError(null);
+          setWeatherNotice(notice);
+          const fetchedAt = Date.now();
+          weatherUpdatedAtRef.current = fetchedAt;
+          setWeatherUpdatedAt(fetchedAt);
         } else {
-          // Eski API (data/2.5/forecast) yanıtı veya beklenmedik bir yapı gelirse buraya düşebilir.
-          // Ancak WEATHER_API_URL değiştiği için data.current ve data.hourly beklenir.
-          // Eğer bu alanlar yoksa, API yanıtı hatalıdır veya anahtar OneCall API için geçerli değildir.
-          console.error("Beklenmedik API yanıt yapısı veya One Call API hatası:", data);
-          throw new Error(
-            data.message && typeof data.message === 'string' && data.message.toLowerCase().includes("api key") ?
-            `Hava durumu servisi hatası: ${data.message}.` :
-            'Hava durumu tahmin verisi beklenen biçimde alınamadı.');
+          // Beklenmedik bir yanıt yapısı gelirse buraya düşer.
+          console.error("Beklenmedik hava durumu yanıt yapısı:", data);
+          throw new Error(tx('Hava durumu tahmin verisi beklenen biçimde alınamadı.', 'Weather forecast data was not in the expected format.'));
         }
-      } catch (error: any) {
-        console.error("Hava durumu hatası:", error);
-        const rawMessage = String(error?.message || '');
-        if (rawMessage.toLowerCase().includes('network request failed') || rawMessage.toLowerCase().includes('failed to fetch')) {
-          setLocationError('İnternet bağlantısı yok. Hava durumu bilgisi alınamadı.');
-        } else {
-          setLocationError(rawMessage || 'Hava durumu bilgisi alınırken bir hata oluştu.');
-        }
+    } catch (error: any) {
+      if (!isLatestFetch()) return;
+      if (isWorkerAuthRequiredError(error)) {
+        setWeatherAuthRequired(true);
+        setLocationError(null);
+        setWeatherNotice(null);
         setWeather(null);
+        return;
       }
-    };
-    fetchWeather();
-  }, [authLoading, isGuest, language, tx, user]);
+      console.error("Hava durumu hatası:", error);
+      const rawMessage = String(error?.message || '');
+      if (rawMessage.toLowerCase().includes('network request failed') || rawMessage.toLowerCase().includes('failed to fetch')) {
+        setLocationError(tx('İnternet bağlantısı yok. Hava durumu bilgisi alınamadı.', 'No internet connection. Weather could not be loaded.'));
+      } else {
+        setLocationError(rawMessage || tx('Hava durumu bilgisi alınırken bir hata oluştu.', 'An error occurred while loading the weather.'));
+      }
+      // Önceki başarılı veri varsa ekranda kalır; "Son güncelleme" saati eskiliğini gösterir.
+    } finally {
+      if (isLatestFetch()) {
+        weatherInFlightRef.current = false;
+        setWeatherLoading(false);
+      }
+    }
+  }, [authLoading, hasSignedInUser, isGuest, tx]);
+
+  const loadWeatherRef = useRef(loadWeather);
+  useEffect(() => {
+    loadWeatherRef.current = loadWeather;
+  }, [loadWeather]);
+
+  // İlk yükleme ve oturum/dil değişiminde yenile (konum izni oturum başına en fazla bir kez sorulur).
+  const isWeatherSourceReady = weatherSource !== null;
+  useEffect(() => {
+    if (!isWeatherSourceReady) return;
+    void loadWeather(weatherSourceRef.current);
+  }, [isWeatherSourceReady, language, loadWeather]);
+
+  const refreshWeatherIfStale = useCallback(() => {
+    if (weatherInFlightRef.current) return;
+    const lastFetchedAt = weatherUpdatedAtRef.current;
+    if (lastFetchedAt && Date.now() - lastFetchedAt < WEATHER_STALE_MS) return;
+    void loadWeatherRef.current(weatherSourceRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!isWeatherSourceReady) return undefined;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshWeatherIfStale();
+    });
+    return () => subscription.remove();
+  }, [isWeatherSourceReady, refreshWeatherIfStale]);
+
+  useEffect(() => {
+    if (isFocused && isWeatherSourceReady && weatherUpdatedAtRef.current) refreshWeatherIfStale();
+  }, [isFocused, isWeatherSourceReady, refreshWeatherIfStale]);
+
+  const persistWeatherSource = useCallback((source: WeatherSource) => {
+    weatherSourceRef.current = source;
+    setWeatherSource(source);
+    AsyncStorage.setItem(WEATHER_SOURCE_KEY, source).catch(() => undefined);
+  }, []);
+
+  const handleUseDeviceLocationForWeather = useCallback(() => {
+    persistWeatherSource('location');
+    void loadWeather('location', true);
+  }, [loadWeather, persistWeatherSource]);
+
+  const handleSaveWeatherCity = useCallback(async (cityInput: string) => {
+    const city = cityInput.trim();
+    if (!city) return;
+    try {
+      await setStorageItem(WEATHER_CITY_KEY, city);
+    } catch (error) {
+      console.error('Hava durumu şehri kaydedilemedi:', error);
+    }
+    setSavedWeatherCity(city);
+    persistWeatherSource('city');
+    void loadWeather('city');
+  }, [loadWeather, persistWeatherSource]);
+
+  const handleSaveWeatherCityPress = useCallback((city: string) => {
+    void handleSaveWeatherCity(city);
+  }, [handleSaveWeatherCity]);
+
+  const handleRefreshWeather = useCallback(() => {
+    if (weatherSource) void loadWeather(weatherSource);
+  }, [loadWeather, weatherSource]);
 
   const getOutfitSuggestion = useCallback((
     temp: string | undefined,
@@ -618,281 +954,295 @@ export default function HomeScreen() {
     if (springBand) { suggestion += ` ${tx("Bahar için en güvenlisi: çıkarması kolay katmanlı kombin.", "Best for spring: easy-to-remove layered outfit.")}`; }
     return suggestion;
   }, [tx]);
+
+  const outfitSuggestion = useMemo(() => {
+    const current = weather?.current;
+    if (!current) return null;
+    return getOutfitSuggestion(current.temp, current.description, current.feelsLike, current.windSpeed, current.humidity, current.rainProbability);
+  }, [getOutfitSuggestion, weather]);
+
+  // --- Countdowns ---
+  const commitCountdowns = useCallback((next: CountdownItem[]) => {
+    countdownsRef.current = next;
+    setCountdowns(next);
+    void setStorageJson(COUNTDOWNS_ARRAY_KEY, next);
+  }, []);
+
+  const showNotificationHintOnce = useCallback(() => {
+    if (!uiPrefsLoadedRef.current || uiPrefsRef.current.notificationHintShown) return;
+    updateUiPrefs((prev) => ({ ...prev, notificationHintShown: true }));
+    showSnackbar({
+      message: tx(
+        'Bildirim izni kapalı; geri sayım hatırlatmaları gönderilemiyor. İzni sistem ayarlarından açabilirsin.',
+        'Notifications are off, so countdown reminders cannot be sent. You can enable them in system settings.',
+      ),
+      durationMs: 6500,
+    });
+  }, [showSnackbar, tx, updateUiPrefs]);
+
+  const txRef = useRef(tx);
   useEffect(() => {
-    getOutfitSuggestionRef.current = getOutfitSuggestion;
-  }, [getOutfitSuggestion]);
-
-  const getWeatherIconName = (iconCode: string): keyof typeof Ionicons.glyphMap => {
-    const mapping: { [key: string]: keyof typeof Ionicons.glyphMap } = {
-      '01d': 'sunny-outline', '01n': 'moon-outline', '02d': 'partly-sunny-outline',
-      '02n': 'cloudy-night-outline', '03d': 'cloud-outline', '03n': 'cloud-outline',
-      '04d': 'cloudy-outline', '04n': 'cloudy-outline', '09d': 'rainy-outline',
-      '09n': 'rainy-outline', '10d': 'rainy-outline', '10n': 'rainy-outline',
-      '11d': 'thunderstorm-outline', '11n': 'thunderstorm-outline',
-      '13d': 'snow-outline', '13n': 'snow-outline', '50d': 'reorder-three-outline',
-      '50n': 'reorder-three-outline',
-    };
-    return mapping[iconCode] || 'help-circle-outline';
-  };
-
-  const normalizeHourMinute = (value: string) => value.trim().replace('.', ':');
-  const formatHourMinuteInput = (value: string) => {
-    const digits = value.replace(/\D/g, '').slice(0, 4);
-    if (digits.length <= 2) return digits;
-    return `${digits.slice(0, 2)}:${digits.slice(2)}`;
-  };
-  const isValidHourMinute = (value: string) => /^([01]\d|2[0-3]):([0-5]\d)$/.test(value);
-  const toMinutes = (value: string) => {
-    const [hour, minute] = value.split(':').map(Number);
-    return hour * 60 + minute;
-  };
-
-  const outingPlanSuggestion = useMemo(() => {
-    if (!weather?.hourly?.length) return tx('Saat aralığı için öneri hazırlanıyor...', 'Preparing advice for the time range...');
-    const start = normalizeHourMinute(outingStartTime);
-    const end = normalizeHourMinute(outingEndTime);
-    if (!isValidHourMinute(start) || !isValidHourMinute(end)) {
-      return tx('Saatleri SS:DD formatında girin. Örn: 16:00 - 21:00', 'Enter times in HH:MM format. Example: 16:00 - 21:00');
-    }
-
-    const findClosestForecast = (targetMinutes: number) => {
-      return weather.hourly.reduce((closest, item) => {
-        const currentDiff = Math.abs(toMinutes(item.time) - targetMinutes);
-        const closestDiff = Math.abs(toMinutes(closest.time) - targetMinutes);
-        return currentDiff < closestDiff ? item : closest;
-      }, weather.hourly[0]);
-    };
-
-    const startForecast = findClosestForecast(toMinutes(start));
-    const endForecast = findClosestForecast(toMinutes(end));
-    const startFeel = Math.round(startForecast.feelsLike);
-    const endFeel = Math.round(endForecast.feelsLike);
-    const feelDelta = endFeel - startFeel;
-    const rainRiskMax = Math.max(startForecast.rainProbability, endForecast.rainProbability);
-    const windRiskMax = Math.max(startForecast.windSpeed, endForecast.windSpeed);
-    const shouldCarryLayer = feelDelta <= -3 || startFeel - endFeel >= 3 || windRiskMax >= 7;
-    const shouldCarryUmbrella = rainRiskMax >= 0.35;
-
-    let advice = tx(`${start} için hissedilen ${startFeel}°C, ${end} için ${endFeel}°C.`, `Feels like ${startFeel}°C at ${start}, ${endFeel}°C at ${end}.`);
-    if (shouldCarryLayer) {
-      advice += ` ${tx('Dönüşte serinleme ihtimali var, yanına hırka/ince ceket al.', 'It may get cooler on return, bring a cardigan/light jacket.')}`;
-    } else if (feelDelta >= 3) {
-      advice += ` ${tx('Dönüş daha ılık, katmanları çıkarabileceğin bir kombin yap.', 'Return time is warmer, wear removable layers.')}`;
-    } else {
-      advice += ` ${tx('Sıcaklık farkı düşük, tek ana katman yeterli.', 'Low temperature difference, one main layer is enough.')}`;
-    }
-    if (shouldCarryUmbrella) {
-      advice += ` ${tx('Yağış riski için kompakt şemsiye ekle.', 'Carry a compact umbrella for rain risk.')}`;
-    }
-    if (windRiskMax >= 7) {
-      advice += ` ${tx('Rüzgar güçlü olabilir, dış katmanı rüzgar kesen seç.', 'Wind may be strong, choose a windproof outer layer.')}`;
-    }
-    return advice;
-  }, [outingEndTime, outingStartTime, weather, tx]);
-
-  const calculateAllCountdowns = useCallback(() => {
-    setCountdowns(prevCountdowns =>
-      prevCountdowns.map(cd => {
-        const now = new Date().getTime();
-        const distance = new Date(cd.targetDate).getTime() - now;
-        if (distance < 0) { return { ...cd, remainingTimeText: tx("Süre doldu!", "Time is up!") }; }
-        const days = Math.floor(distance / (1000 * 60 * 60 * 24));
-        const hours = Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-        const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((distance % (1000 * 60)) / 1000);
-        return { ...cd, remainingTimeText: `${days}${tx('g', 'd')} ${hours}${tx('s', 'h')} ${minutes}${tx('d', 'm')} ${seconds}${tx('sn', 's')}` };
-      })
-    );
+    txRef.current = tx;
   }, [tx]);
 
   useEffect(() => {
+    if (!isFocused) return undefined;
+    let active = true;
     const loadCountdowns = async () => {
       const storedCountdownsString = await getStorageItem(COUNTDOWNS_ARRAY_KEY);
-      if (storedCountdownsString) {
-        const storedCountdowns: CountdownItem[] = JSON.parse(storedCountdownsString).map((cd: any) => ({
+      if (!active || !storedCountdownsString) return;
+      try {
+        const parsed = JSON.parse(storedCountdownsString);
+        if (!Array.isArray(parsed)) return;
+        const storedCountdowns: CountdownItem[] = parsed.map((cd: any) => ({
           ...cd, targetDate: new Date(cd.targetDate),
         }));
+        countdownsRef.current = storedCountdowns;
         setCountdowns(storedCountdowns);
+      } catch (error) {
+        console.error('Geri sayımlar yüklenirken hata:', error);
+        return;
       }
+      // Bring scheduled reminders in line with the (possibly cloud-updated) list.
+      const result = await reconcileCountdownNotifications(() => countdownsRef.current, txRef.current).catch((error) => {
+        console.warn('Geri sayım bildirimleri eşitlenemedi:', error);
+        return { permissionDenied: false };
+      });
+      if (active && result.permissionDenied) showNotificationHintOnce();
     };
-    loadCountdowns();
-  }, []);
+    void loadCountdowns();
+    return () => {
+      active = false;
+    };
+  }, [cloudReloadTick, isFocused, showNotificationHintOnce]);
 
-  useEffect(() => {
-    if (countdowns.length > 0) {
-      calculateAllCountdowns();
-      const interval = setInterval(calculateAllCountdowns, 1000);
-      return () => clearInterval(interval);
+  const handleSaveCountdown = useCallback(async (draft: CountdownDraft) => {
+    const targetDate = new Date(draft.targetDate.valueOf());
+    if (Number.isNaN(targetDate.getTime())) {
+      Alert.alert(tx("Hata", "Error"), tx("Lütfen geçerli bir tarih ve saat girin.", "Please enter a valid date and time."));
+      return false;
     }
-  }, [countdowns.length, calculateAllCountdowns]);
+    if (targetDate.getTime() <= Date.now()) {
+      Alert.alert(tx("Hata", "Error"), tx("Geçmiş bir tarih için geri sayım ayarlanamaz.", "Cannot set a countdown for a past date."));
+      return false;
+    }
+    const current = countdownsRef.current;
+    const existing = draft.id ? current.find((countdown) => countdown.id === draft.id) : undefined;
+    const saved: CountdownItem = existing
+      ? { ...existing, title: draft.title, targetDate }
+      : { id: Date.now().toString(), title: draft.title, targetDate };
+    commitCountdowns(existing
+      ? current.map((countdown) => (countdown.id === saved.id ? saved : countdown))
+      : [...current, saved]);
+    haptic('light');
+    // Permission is only requested here, when a reminder is really scheduled.
+    const status = await scheduleCountdownNotifications(saved, tx, { replaceExisting: Boolean(existing) });
+    if (status === 'denied') showNotificationHintOnce();
+    return true;
+  }, [commitCountdowns, showNotificationHintOnce, tx]);
 
-  const loadTodaysEvents = useCallback(async () => {
-    const today = new Date();
-    const todayYYYYMMDD = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const todayMonth = String(today.getMonth() + 1).padStart(2, '0');
-    const todayDay = String(today.getDate()).padStart(2, '0');
-    let specialEvents: TodaySpecialEvent[] = [];
+  const removeCountdown = useCallback(async (id: string, reason: 'deleted' | 'expired') => {
+    const current = countdownsRef.current;
+    const originalIndex = current.findIndex((countdown) => countdown.id === id);
+    if (originalIndex < 0) return;
+    const target = current[originalIndex];
+    haptic('warning');
+    commitCountdowns(current.filter((countdown) => countdown.id !== id));
+    void cancelCountdownNotifications(id);
+    const archiveItem = createArchiveItem({
+      source: 'countdown',
+      reason,
+      title: target.title,
+      originalId: target.id,
+      date: getArchiveDateKey(target.targetDate),
+      payload: target,
+    });
     try {
-      const storedCustomEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
-      if (storedCustomEventsString) {
-        const customEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
-        customEvents.forEach((event) => {
-          const spans = getEventOccurrenceSpansInWindow(event, todayYYYYMMDD, todayYYYYMMDD, 60);
-          if (!spans.length) return;
-          specialEvents.push({
-            id: `custom-${event.id}-${spans[0].start}`,
-            date: spans[0].start,
-            title: event.title || 'Başlıksız',
+      await appendArchiveItems(archiveItem);
+    } catch (error) {
+      console.error('Geri sayım arşivlenemedi:', error);
+    }
+    showSnackbar({
+      message: reason === 'expired'
+        ? tx('Geri sayım arşivlendi.', 'Countdown archived.')
+        : tx('Geri sayım silindi.', 'Countdown deleted.'),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          void (async () => {
+            let storedBase: CountdownItem[] | null = null;
+            if (!isMountedRef.current) {
+              try {
+                const parsed = JSON.parse((await getStorageItem(COUNTDOWNS_ARRAY_KEY)) || '[]');
+                storedBase = Array.isArray(parsed) ? parsed.map((cd: any) => ({ ...cd, targetDate: new Date(cd.targetDate) })) : null;
+              } catch {
+                storedBase = null;
+              }
+            }
+            const base = isMountedRef.current ? countdownsRef.current : storedBase;
+            if (!base) return;
+            if (base.some((countdown) => countdown.id === target.id)) return;
+            const restored = [...base];
+            restored.splice(Math.min(originalIndex, restored.length), 0, target);
+            if (isMountedRef.current) commitCountdowns(restored);
+            else await setStorageJson(COUNTDOWNS_ARRAY_KEY, restored);
+            await removeArchiveItemsByIds([archiveItem.id]);
+            await scheduleCountdownNotifications(target, txRef.current);
+          })();
+        },
+      },
+    });
+  }, [commitCountdowns, showSnackbar, tx]);
+
+  const handleDeleteCountdown = useCallback((id: string) => { void removeCountdown(id, 'deleted'); }, [removeCountdown]);
+  const handleArchiveCountdown = useCallback((id: string) => { void removeCountdown(id, 'expired'); }, [removeCountdown]);
+
+  // --- Events ---
+  const loadTodaysEvents = useCallback(async (force = false) => {
+    const requestId = todayEventsRequestRef.current + 1;
+    todayEventsRequestRef.current = requestId;
+    const today = new Date();
+    const todayYYYYMMDD = toDateKey(today);
+    const specialEvents: TodaySpecialEvent[] = [];
+    const publish = () => {
+      if (todayEventsRequestRef.current !== requestId) return;
+      setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
+    };
+    try {
+      try {
+        const storedCustomEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
+        if (storedCustomEventsString) {
+          const customEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
+          customEvents.forEach((event) => {
+            const spans = getEventOccurrenceSpansInWindow(event, todayYYYYMMDD, todayYYYYMMDD, 60);
+            if (!spans.length) return;
+            specialEvents.push({
+              id: `custom-${event.id}-${spans[0].start}`,
+              date: spans[0].start,
+              title: event.title || tx('Başlıksız', 'Untitled'),
+              kind: 'custom',
+            });
           });
-        });
-      }
-
-      // Türkçe isimlere uygun ek getiren yardımcı fonksiyon
-      const getTurkishSuffix = (name: string): string => {
-        const vowels = 'aeıioöuü';
-        const lastChar = name.slice(-1).toLowerCase();
-        
-        if (vowels.includes(lastChar)) {
-            // Sesli ile bitiyorsa
-            const lastVowel = name.split('').reverse().find(char => vowels.includes(char.toLowerCase()))?.toLowerCase();
-            if (!lastVowel) return 'nin';
-            if ('aıou'.includes(lastVowel)) return 'nın';
-            return 'nin';
-        } else {
-            // Sessiz ile bitiyorsa
-            const lastVowel = name.split('').reverse().find(char => vowels.includes(char.toLowerCase()))?.toLowerCase();
-            if (!lastVowel) return 'in';
-            if ('aı'.includes(lastVowel)) return 'ın';
-            if ('ei'.includes(lastVowel)) return 'in';
-            if ('ou'.includes(lastVowel)) return 'un';
-            if ('öü'.includes(lastVowel)) return 'ün';
-            return 'in';
         }
-      };
-
-      const storedFixedEventsString = await getStorageItem(FIXED_ANNUAL_EVENTS_KEY);
-      if (birthday && birthday.month === todayMonth && birthday.day === todayDay) {
-        specialEvents.push({ id: `birthday-${birthday.id}`, date: todayYYYYMMDD, title: birthday.title });
+      } catch (error) {
+        console.error('Anasayfa: kişisel etkinlikler okunamadı:', error);
       }
+
+      if (birthday && getAnnualDateKey(today.getFullYear(), birthday.month, birthday.day) === todayYYYYMMDD) {
+        specialEvents.push({ id: `birthday-${birthday.id}`, date: todayYYYYMMDD, title: birthday.title, kind: 'myBirthday' });
+      }
+
+      // Sabit yıllık günler (doğum günleri vb.)
+      parseFixedAnnualEvents(await getStorageItem(FIXED_ANNUAL_EVENTS_KEY)).forEach((event) => {
+        if (getAnnualDateKey(today.getFullYear(), event.month, event.day) !== todayYYYYMMDD) return;
+        const kind: TodaySpecialEventKind = event.type === 'myBirthday' ? 'myBirthday' : event.type === 'birthday' ? 'birthday' : 'annual';
+        specialEvents.push({ id: `fixed-${event.id}`, date: todayYYYYMMDD, title: event.title, kind });
+      });
 
       const managedSpecialEvents = await loadManagedSpecialEventsFromStorage();
       expandManagedSpecialEventsForYears(managedSpecialEvents, [today.getFullYear()])
         .filter((event) => event.date <= todayYYYYMMDD && (event.endDate || event.date) >= todayYYYYMMDD)
         .forEach((event) => {
-          specialEvents.push({ id: `builtin-${event.id}`, date: event.date, title: event.title });
+          specialEvents.push({ id: `builtin-${event.id}`, date: event.date, title: event.title, kind: 'special' });
         });
 
       if (GOOGLE_CALENDAR_API_URL) {
-        if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
-          setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
+        if (authLoading || !user || isGuest) {
+          publish();
           return;
         }
-        const todayStart = new Date(today.setHours(0, 0, 0, 0)).toISOString();
-        const todayEnd = new Date(today.setHours(23, 59, 59, 999)).toISOString();
+        const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0).toISOString();
+        const todayEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59, 999).toISOString();
         const url = `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(todayStart)}&timeMax=${encodeURIComponent(todayEnd)}`;
         try {
-          const response = await fetchWithWorkerAuth(url);
-          if (response.ok) {
-            const data = await response.json();
-            if (data.items) {
-              const todayDateObj = new Date(todayYYYYMMDD);
-              data.items.forEach((event: any) => {
-                const eventStartDate = event.start?.date;
-                const eventEndDate = event.end?.date;
-                if (event.summary && eventStartDate) {
-                  if (eventEndDate && new Date(eventEndDate) <= todayDateObj) { return; }
-                  specialEvents.push({ id: `google-${eventStartDate}-${String(event.summary)}`, date: eventStartDate, title: event.summary });
-                }
-              });
-            }
-          } else { console.error('Anasayfa Google Calendar API hatası:', response.status); }
+          const items = await fetchGoogleCalendarItems(url, force);
+          if (items) {
+            const todayDateObj = new Date(todayYYYYMMDD);
+            items.forEach((event: any) => {
+              const eventStartDate = event?.start?.date;
+              const eventEndDate = event?.end?.date;
+              if (event?.summary && eventStartDate) {
+                if (eventEndDate && new Date(eventEndDate) <= todayDateObj) { return; }
+                specialEvents.push({ id: `google-${eventStartDate}-${String(event.summary)}`, date: eventStartDate, title: event.summary, kind: 'google' });
+              }
+            });
+          }
         } catch (apiError) { console.error('Anasayfa Google Calendar tatilleri çekilirken hata:', apiError); }
       } else { console.warn("Anasayfa: Google Calendar Worker adresi tanımlı değil."); }
     } catch (e) { console.error("Anasayfa için özel etkinlikler yüklenirken hata:", e); }
-    setTodaysSpecialEvents(Array.from(new Map(specialEvents.map((event) => [`${event.date}-${event.title}`, event])).values()));
-  }, [authLoading, birthday, isGuest, language, tx, user]);
+    publish();
+    // todayDateKey: reload when the day changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, birthday, isGuest, language, tx, user, todayDateKey]);
 
-  const loadUpcomingMonthlyEvents = useCallback(async () => {
+  const loadUpcomingMonthlyEvents = useCallback(async (force = false) => {
+    const requestId = upcomingEventsRequestRef.current + 1;
+    upcomingEventsRequestRef.current = requestId;
     const today = startOfDay(new Date());
     const year = today.getFullYear();
-    const month = String(today.getMonth() + 1).padStart(2, '0');
-    const todayStr = `${year}-${month}-${String(today.getDate()).padStart(2, '0')}`;
+    const todayStr = toDateKey(today);
+    const tomorrowStr = toDateKey(addDays(today, 1));
     const rangeEndDate = addDays(today, 30);
-    const rangeEndStr = `${rangeEndDate.getFullYear()}-${String(rangeEndDate.getMonth() + 1).padStart(2, '0')}-${String(rangeEndDate.getDate()).padStart(2, '0')}`;
+    const rangeEndStr = toDateKey(rangeEndDate);
     const nextEvents: UpcomingMonthlyEvent[] = [];
+    // "Upcoming" is strictly after today; today's items are shown in the "Bugün" card.
+    const isInRange = (date: string | null | undefined): date is string => Boolean(date) && (date as string) > todayStr && (date as string) <= rangeEndStr;
+    const publish = () => {
+      if (upcomingEventsRequestRef.current !== requestId) return;
+      const uniqueSorted = Array.from(
+        new Map(
+          nextEvents
+            .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title))
+            .map((event) => [event.id, event])
+        ).values()
+      );
+      setUpcomingMonthlyEvents(uniqueSorted);
+    };
 
     try {
-      const storedCustomEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
-      if (storedCustomEventsString) {
-        const customEvents: CustomEvent[] = JSON.parse(storedCustomEventsString);
-        customEvents
-          .filter((event) => event.date > todayStr && event.date <= rangeEndStr)
-          .forEach((event) => {
-            nextEvents.push({ id: `custom-${event.id}`, date: event.date, title: event.title, source: 'Kişisel' });
+      try {
+        const storedCustomEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
+        if (storedCustomEventsString) {
+          const normalizedCustomEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
+          normalizedCustomEvents.forEach((event) => {
+            const nextDate = event.recurrence?.json
+              ? getEventOccurrenceSpansInWindow(event, tomorrowStr, rangeEndStr, 120).find((span) => span.start > todayStr)?.start
+              : event.date;
+            if (!isInRange(nextDate)) return;
+            nextEvents.push({
+              id: `custom-${event.id}`,
+              date: nextDate,
+              title: event.title,
+              source: 'Kişisel',
+              collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal',
+              recurring: Boolean(event.recurrence?.json),
+            });
           });
+        }
+      } catch (error) {
+        console.error('Yaklaşan kişisel etkinlikler okunamadı:', error);
       }
 
-      if (storedCustomEventsString) {
-        const normalizedCustomEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
-        normalizedCustomEvents.forEach((event) => {
-          const nextDate = event.recurrence?.json
-            ? getEventOccurrenceSpansInWindow(event, todayStr, rangeEndStr, 120)[0]?.start
-            : event.date;
-          if (!nextDate || nextDate < todayStr || nextDate > rangeEndStr) return;
-          nextEvents.push({
-            id: `custom-${event.id}`,
-            date: nextDate,
-            title: event.title,
-            source: 'Kişisel',
-            collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal',
-            recurring: Boolean(event.recurrence?.json),
-          });
+      // Sabit yıllık günler ve doğum günü: yıl sonunu aşan 30 günlük pencere için bu yıl ve gelecek yıl.
+      parseFixedAnnualEvents(await getStorageItem(FIXED_ANNUAL_EVENTS_KEY)).forEach((event) => {
+        [year, year + 1].forEach((candidateYear) => {
+          const eventDate = getAnnualDateKey(candidateYear, event.month, event.day);
+          if (!isInRange(eventDate)) return;
+          nextEvents.push({ id: `fixed-${event.id}`, date: eventDate, title: event.title, source: 'Kişisel' });
         });
-      }
-      if (storedCustomEventsString) {
-        const normalizedCustomEvents: CustomEvent[] = JSON.parse(storedCustomEventsString).map(normalizeCustomEvent);
-        normalizedCustomEvents.forEach((event) => {
-          const nextDate = event.recurrence?.json
-            ? getEventOccurrenceSpansInWindow(event, todayStr, rangeEndStr, 120)[0]?.start
-            : event.date;
-          if (!nextDate || nextDate < todayStr || nextDate > rangeEndStr) return;
-          nextEvents.push({
-            id: `custom-${event.id}`,
-            date: nextDate,
-            title: event.title,
-            source: 'Kişisel',
-            collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal',
-            recurring: Boolean(event.recurrence?.json),
-          });
-        });
-      }
-      const storedFixedEventsString = await getStorageItem(FIXED_ANNUAL_EVENTS_KEY);
-      if (storedFixedEventsString) {
-        const fixedAnnualEvents: FixedAnnualEvent[] = JSON.parse(storedFixedEventsString);
-        fixedAnnualEvents.forEach((event) => {
-          const eventDate = `${year}-${event.month.padStart(2, '0')}-${event.day.padStart(2, '0')}`;
-          if (eventDate > todayStr && eventDate <= rangeEndStr) {
-            nextEvents.push({ id: `fixed-${event.id}`, date: eventDate, title: event.title, source: 'Kişisel' });
-          }
-        });
-      }
+      });
 
-      if (
-        birthday &&
-        `${year}-${birthday.month.padStart(2, '0')}-${birthday.day.padStart(2, '0')}` > todayStr &&
-        `${year}-${birthday.month.padStart(2, '0')}-${birthday.day.padStart(2, '0')}` <= rangeEndStr
-      ) {
-        nextEvents.push({
-          id: `birthday-${birthday.id}`,
-          date: `${year}-${birthday.month.padStart(2, '0')}-${birthday.day.padStart(2, '0')}`,
-          title: birthday.title,
-          source: 'Kişisel',
+      if (birthday) {
+        [year, year + 1].forEach((candidateYear) => {
+          const birthdayDate = getAnnualDateKey(candidateYear, birthday.month, birthday.day);
+          if (!isInRange(birthdayDate)) return;
+          nextEvents.push({ id: `birthday-${birthday.id}`, date: birthdayDate, title: birthday.title, source: 'Kişisel' });
         });
       }
 
       const managedSpecialEvents = await loadManagedSpecialEventsFromStorage();
       expandManagedSpecialEventsForYears(managedSpecialEvents, [year, year + 1])
-        .filter((event) => event.date <= rangeEndStr && (event.endDate || event.date) > todayStr)
+        .filter((event) => isInRange(event.date))
         .forEach((event) => {
           nextEvents.push({
             id: `builtin-${event.id}`,
@@ -904,45 +1254,31 @@ export default function HomeScreen() {
         });
 
       if (GOOGLE_CALENDAR_API_URL) {
-        if (GOOGLE_CALENDAR_API_URL && (authLoading || !user || isGuest)) {
-          const uniqueSorted = Array.from(
-            new Map(
-              nextEvents
-                .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title))
-                .map((event) => [event.id, event])
-            ).values()
-          );
-          setUpcomingMonthlyEvents(uniqueSorted);
+        if (authLoading || !user || isGuest) {
+          publish();
           return;
         }
         const rangeStart = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0, 0);
         const rangeEnd = new Date(rangeEndDate.getFullYear(), rangeEndDate.getMonth(), rangeEndDate.getDate(), 23, 59, 59, 999);
         const monthUrl = `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID_INDEX)}&timeMin=${encodeURIComponent(rangeStart.toISOString())}&timeMax=${encodeURIComponent(rangeEnd.toISOString())}`;
         try {
-          const response = await fetchWithWorkerAuth(monthUrl);
-          if (response.ok) {
-            const data = await response.json();
-            if (Array.isArray(data.items)) {
-              data.items.forEach((event: any) => {
-                const startDate = typeof event?.start?.date === 'string'
-                  ? event.start.date
-                  : typeof event?.start?.dateTime === 'string'
-                    ? event.start.dateTime.substring(0, 10)
-                    : null;
-                if (!startDate || !event?.summary) return;
-                if (startDate > todayStr && startDate <= rangeEndStr) {
-                  nextEvents.push({
-                    id: `google-${startDate}-${String(event.summary)}`,
-                    date: startDate,
-                    title: String(event.summary),
-                    source: 'Google',
-                  });
-                }
+          const items = await fetchGoogleCalendarItems(monthUrl, force);
+          (items || []).forEach((event: any) => {
+            const startDate = typeof event?.start?.date === 'string'
+              ? event.start.date
+              : typeof event?.start?.dateTime === 'string'
+                ? event.start.dateTime.substring(0, 10)
+                : null;
+            if (!startDate || !event?.summary) return;
+            if (isInRange(startDate)) {
+              nextEvents.push({
+                id: `google-${startDate}-${String(event.summary)}`,
+                date: startDate,
+                title: String(event.summary),
+                source: 'Google',
               });
             }
-          } else {
-            console.error('Bu ay etkinlikleri için Google Calendar API hatası:', response.status);
-          }
+          });
         } catch (apiError) {
           console.error('Bu ay Google özel günleri çekilirken hata:', apiError);
         }
@@ -950,824 +1286,221 @@ export default function HomeScreen() {
     } catch (error) {
       console.error('Bu ay yaklaşan etkinlikler yüklenirken hata:', error);
     }
-
-    const uniqueSorted = Array.from(
-      new Map(
-        nextEvents
-          .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title))
-          .map((event) => [event.id, event])
-      ).values()
-    );
-    setUpcomingMonthlyEvents(uniqueSorted);
-  }, [authLoading, birthday, isGuest, user]);
+    publish();
+    // todayDateKey: reload when the day changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, birthday, isGuest, user, todayDateKey]);
 
   useFocusEffect(
     useCallback(() => {
       if (authLoading) return;
-      loadTodaysEvents();
-      loadUpcomingMonthlyEvents();
-      // Hedefleri de yeniden yükleyebiliriz, eğer başka bir yerden değiştirildiyse
-      // loadGoals(); // Zaten isFocused bağımlılığı ile yukarıda var
+      void loadTodaysEvents();
+      void loadUpcomingMonthlyEvents();
     }, [authLoading, loadTodaysEvents, loadUpcomingMonthlyEvents])
   );
 
-  const handleTogglePinGoal = async (idToPin: string) => {
-    const updatedGoals = goals.map(goal => goal.id === idToPin ? { ...goal, isPinned: !goal.isPinned } : goal);
-    setGoals(updatedGoals);
-    await setStorageJson(GOAL_KEY, updatedGoals);
-  };
-
-  const scheduleCountdownNotifications = async (countdown: CountdownItem) => {
-    const notifications = await loadNotificationsModule();
-    if (!notifications) return;
-    const { id, title, targetDate } = countdown;
-    const targetTime = new Date(targetDate).getTime();
-    const now = Date.now();
-    const initialDuration = targetTime - now;
-
-    const formatShortDuration = (ms: number): string => {
-      if (ms <= 0) return "0d"; let totalSeconds = Math.floor(ms / 1000); if (totalSeconds < 1) return "<1sn";
-      const d = Math.floor(totalSeconds / 86400); totalSeconds %= 86400;
-      const h = Math.floor(totalSeconds / 3600); totalSeconds %= 3600;
-      const m = Math.floor(totalSeconds / 60); const s = totalSeconds % 60;
-      let p: string[] = []; if (d > 0) p.push(`${d}g`); if (h > 0) p.push(`${h}s`);
-      if (m > 0 && d === 0) p.push(`${m}d`); if (s > 0 && d === 0 && h === 0) p.push(`${s}sn`);
-      if (p.length === 0) { if (m > 0) return `${m}d`; return `${Math.max(1, Math.floor(ms/1000))}sn`; }
-      return p.join(' ');
-    };
-
-    const alwaysSchedule = [{ timeBefore: 0, label: "bitti", identifierSuffix: "end" }];
-    let intermediateNotificationsToSchedule: { timeBefore: number; label: string; identifierSuffix: string }[] = [];
-    const ONE_MINUTE_MS = 60000, FIVE_MINUTES_MS = 300000, TEN_MINUTES_MS = 600000, FIFTEEN_MINUTES_MS = 900000;
-    const THIRTY_MINUTES_MS = 1800000, ONE_HOUR_MS = 3600000, TWO_HOURS_MS = 7200000, SIX_HOURS_MS = 21600000;
-    const TWELVE_HOURS_MS = 43200000, ONE_DAY_MS = 86400000, TWO_DAYS_MS = 172800000;
-    const halfTimeMs = initialDuration / 2;
-    const halfTimeNotification = { timeBefore: halfTimeMs, label: `yarı zaman (${formatShortDuration(halfTimeMs)})`, identifierSuffix: 'half' };
-
-    if (initialDuration > TWO_DAYS_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: TWO_DAYS_MS, label: "2 gün", identifierSuffix: "2day" }, { timeBefore: ONE_DAY_MS, label: "1 gün", identifierSuffix: "1day" },
-            { timeBefore: TWELVE_HOURS_MS, label: "12 saat", identifierSuffix: "12hr" }, { timeBefore: SIX_HOURS_MS, label: "6 saat", identifierSuffix: "6hr" },
-            { timeBefore: ONE_HOUR_MS, label: "1 saat", identifierSuffix: "1hr" }, { timeBefore: THIRTY_MINUTES_MS, label: "30 dakika", identifierSuffix: "30min" },
-        ];
-    } else if (initialDuration > ONE_DAY_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: ONE_DAY_MS, label: "24 saat", identifierSuffix: "24hr" }, { timeBefore: TWELVE_HOURS_MS, label: "12 saat", identifierSuffix: "12hr" },
-            { timeBefore: SIX_HOURS_MS, label: "6 saat", identifierSuffix: "6hr" }, { timeBefore: ONE_HOUR_MS, label: "1 saat", identifierSuffix: "1hr" },
-            { timeBefore: THIRTY_MINUTES_MS, label: "30 dakika", identifierSuffix: "30min" }, { timeBefore: TEN_MINUTES_MS, label: "10 dakika", identifierSuffix: "10min" },
-        ];
-    } else if (initialDuration > SIX_HOURS_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: TWO_HOURS_MS, label: "2 saat", identifierSuffix: "2hr" }, { timeBefore: ONE_HOUR_MS, label: "1 saat", identifierSuffix: "1hr" },
-            { timeBefore: THIRTY_MINUTES_MS, label: "30 dakika", identifierSuffix: "30min" }, { timeBefore: TEN_MINUTES_MS, label: "10 dakika", identifierSuffix: "10min" },
-        ];
-        if (halfTimeMs > TEN_MINUTES_MS && halfTimeMs < initialDuration * 0.95 && halfTimeMs >= ONE_MINUTE_MS) intermediateNotificationsToSchedule.push(halfTimeNotification);
-    } else if (initialDuration > TWO_HOURS_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: ONE_HOUR_MS, label: "1 saat", identifierSuffix: "1hr" }, { timeBefore: THIRTY_MINUTES_MS, label: "30 dakika", identifierSuffix: "30min" },
-            { timeBefore: TEN_MINUTES_MS, label: "10 dakika", identifierSuffix: "10min" }, { timeBefore: FIVE_MINUTES_MS, label: "5 dakika", identifierSuffix: "5min" },
-        ];
-        if (halfTimeMs > FIVE_MINUTES_MS && halfTimeMs < initialDuration * 0.95 && halfTimeMs >= ONE_MINUTE_MS) intermediateNotificationsToSchedule.push(halfTimeNotification);
-    } else if (initialDuration > ONE_HOUR_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: THIRTY_MINUTES_MS, label: "30 dakika", identifierSuffix: "30min" }, { timeBefore: FIFTEEN_MINUTES_MS, label: "15 dakika", identifierSuffix: "15min" },
-            { timeBefore: FIVE_MINUTES_MS, label: "5 dakika", identifierSuffix: "5min" }, { timeBefore: ONE_MINUTE_MS, label: "1 dakika", identifierSuffix: "1min" },
-        ];
-    } else if (initialDuration > THIRTY_MINUTES_MS) {
-        intermediateNotificationsToSchedule = [
-            { timeBefore: FIFTEEN_MINUTES_MS, label: "15 dakika", identifierSuffix: "15min" }, { timeBefore: FIVE_MINUTES_MS, label: "5 dakika", identifierSuffix: "5min" },
-            { timeBefore: ONE_MINUTE_MS, label: "1 dakika", identifierSuffix: "1min" },
-        ];
-    } else if (initialDuration > FIVE_MINUTES_MS) {
-        intermediateNotificationsToSchedule = [ { timeBefore: FIVE_MINUTES_MS, label: "5 dakika", identifierSuffix: "5min" }, { timeBefore: ONE_MINUTE_MS, label: "1 dakika", identifierSuffix: "1min" }];
-    } else {
-        if (initialDuration >= ONE_MINUTE_MS) { intermediateNotificationsToSchedule = [{ timeBefore: ONE_MINUTE_MS, label: "1 dakika", identifierSuffix: "1min" }]; }
-        else { intermediateNotificationsToSchedule = []; }
+  // --- Pull to refresh ---
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    refreshTodayDateKey();
+    try {
+      await Promise.all([
+        isWeatherSourceReady ? loadWeather(weatherSourceRef.current) : Promise.resolve(),
+        authLoading ? Promise.resolve() : loadTodaysEvents(true),
+        authLoading ? Promise.resolve() : loadUpcomingMonthlyEvents(true),
+      ]);
+    } catch (error) {
+      console.warn('Yenileme hatası:', error);
+    } finally {
+      setCloudReloadTick((value) => value + 1);
+      setRefreshing(false);
     }
+  }, [authLoading, isWeatherSourceReady, loadTodaysEvents, loadUpcomingMonthlyEvents, loadWeather, refreshTodayDateKey]);
 
-    intermediateNotificationsToSchedule = intermediateNotificationsToSchedule
-        .filter(n => n.timeBefore < initialDuration && n.timeBefore >= ONE_MINUTE_MS)
-        .sort((a, b) => b.timeBefore - a.timeBefore)
-        .filter((notification, index, self) => index === self.findIndex((n) => n.identifierSuffix === notification.identifierSuffix));
+  // --- Navigation ---
+  const handleOpenDate = useCallback((date: string) => {
+    router.push({ pathname: '/(tabs)/takvim', params: { date } });
+  }, [router]);
+  const handleOpenLogin = useCallback(() => {
+    router.push('/auth/login');
+  }, [router]);
+  const handleOpenPick = useCallback((kind: DailyPickKind) => {
+    router.push(kind === 'movie' ? '/tools/sinema' : '/tools/kitaplik');
+  }, [router]);
+  const handleRerollPick = useCallback((kind: DailyPickKind, seed: string, nextOffset: number) => {
+    haptic('light');
+    updateUiPrefs((prev) => ({ ...prev, pickOffsets: { ...prev.pickOffsets, [kind]: { seed, offset: nextOffset } } }));
+  }, [updateUiPrefs]);
+  const handlePressWeatherChip = useCallback(() => scrollToSection('weather'), [scrollToSection]);
+  const handlePressCountdownChip = useCallback(() => scrollToSection('countdown'), [scrollToSection]);
 
-    const allNotificationsToSchedule = [...alwaysSchedule, ...intermediateNotificationsToSchedule];
-
-    for (const { timeBefore, label, identifierSuffix } of allNotificationsToSchedule) {
-      if (isNaN(timeBefore) || (timeBefore < 1000 && timeBefore !== 0)) {
-          if (timeBefore !== 0) { console.log(`Geçersiz timeBefore (${timeBefore}ms) atlandı: ${title} - ${label}`); }
-          continue;
-      }
-      const triggerTime = targetTime - timeBefore;
-      if (triggerTime > now) {
-        const notificationId = `${id}-${identifierSuffix}`;
-        let bodyText = (identifierSuffix === "end")
-          ? tx(`"${title}" geri sayımı bitti!`, `"${title}" countdown is over!`)
-          : tx(`"${title}" için son ${label} kaldı!`, `${label} remaining for "${title}"!`);
-        try {
-          await notifications.scheduleNotificationAsync({
-            content: { title: tx(`Geri Sayım: ${title}`, `Countdown: ${title}`), body: bodyText, sound: 'default', data: { countdownId: id }, ...(Platform.OS === 'android' && { channelId: COUNTDOWN_NOTIFICATION_CHANNEL_ID }) },
-            identifier: notificationId,
-            trigger: { type: 'date', date: new Date(triggerTime) } as any,
-          });
-          console.log(`Bildirim planlandı: ${title} (${label}) -> ${new Date(triggerTime)}`);
-        } catch (e) { console.error(`Bildirim planlama hatası (${title} - ${label}):`, e); }
-      } else { console.log(`Bildirim zamanı geçmiş: ${title} (${label})`); }
-    }
-  };
-
-  const cancelCountdownNotifications = async (countdownId: string) => {
-    const notifications = await loadNotificationsModule();
-    if (!notifications) return;
-    const suffixes = ["start", "end", "1min", "5min", "10min", "15min", "30min", "1hr", "2hr", "6hr", "12hr", "1day", "2day", "24hr", "half"];
-    for (const suffix of suffixes) {
-      await notifications.cancelScheduledNotificationAsync(`${countdownId}-${suffix}`);
-      console.log(`İptal edilen bildirim: ${countdownId}-${suffix}`);
-    }
-  };
-
-  const handleSetCountdown = async () => {
-    const countdownTitle = tempCountdownTitle.trim() === '' ? tx("Yeni Geri Sayım", "New Countdown") : tempCountdownTitle.trim();
-    if (!tempCountdownDateObj) { Alert.alert(tx("Hata", "Error"), tx("Lütfen geçerli bir tarih ve saat girin.", "Please enter a valid date and time.")); return; }
-    const targetDate = new Date(tempCountdownDateObj.valueOf());
-    if (targetDate.getTime() <= new Date().getTime()) { Alert.alert(tx("Hata", "Error"), tx("Geçmiş bir tarih için geri sayım ayarlanamaz.", "Cannot set a countdown for a past date.")); return; }
-    const newCountdown: CountdownItem = { id: Date.now().toString(), title: countdownTitle, targetDate: targetDate };
-    const updatedCountdowns = [...countdowns, newCountdown];
-    setCountdowns(updatedCountdowns);
-    await setStorageJson(COUNTDOWNS_ARRAY_KEY, updatedCountdowns);
-    const notifications = await loadNotificationsModule();
-    if (notifications) {
-      try {
-        await notifications.scheduleNotificationAsync({
-            content: { title: tx(`Geri Sayım Başladı: ${newCountdown.title}`, `Countdown Started: ${newCountdown.title}`), body: tx(`"${newCountdown.title}" için geri sayım başladı! Hedef: ${newCountdown.targetDate.toLocaleString('tr-TR')}`, `Countdown for "${newCountdown.title}" started! Target: ${newCountdown.targetDate.toLocaleString(language === 'en' ? 'en-US' : 'tr-TR')}`), sound: 'default', data: { countdownId: newCountdown.id }, ...(Platform.OS === 'android' && { channelId: COUNTDOWN_NOTIFICATION_CHANNEL_ID }) },
-            identifier: `${newCountdown.id}-start`,
-            trigger: { type: 'date', date: new Date(Date.now() + 2000) } as any,
-        });
-      } catch (e) { console.error("Başlangıç bildirimi planlama hatası:", e); }
-    }
-    await scheduleCountdownNotifications(newCountdown);
-    setCountdownModalVisible(false);
-    setTempCountdownTitle('');
-    const now = new Date();
-    setTempCountdownDateObj(now);
-    setTempCountdownTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
-  };
-
-  const handleDeleteCountdown = async (idToDelete: string) => {
-    Alert.alert(tx("Geri Sayımı Sil", "Delete Countdown"), tx("Bu geri sayımı silmek istediğinizden emin misiniz?", "Are you sure you want to delete this countdown?"), [
-      { text: tx("İptal", "Cancel"), style: "cancel" },
-      { text: tx("Sil", "Delete"), onPress: async () => {
-          const targetCountdown = countdowns.find(cd => cd.id === idToDelete);
-          await cancelCountdownNotifications(idToDelete);
-          const updatedCountdowns = countdowns.filter(cd => cd.id !== idToDelete);
-          setCountdowns(updatedCountdowns);
-          await setStorageJson(COUNTDOWNS_ARRAY_KEY, updatedCountdowns);
-          if (targetCountdown) {
-            await appendArchiveItems(createArchiveItem({
-              source: 'countdown',
-              reason: 'deleted',
-              title: targetCountdown.title,
-              originalId: targetCountdown.id,
-              date: targetCountdown.targetDate.toISOString().slice(0, 10),
-              payload: targetCountdown,
-            }));
-          }
-      }, style: "destructive" }
-    ]);
-  };
-
-  const handleConfirmDateTime = (selectedDateValue: Date) => {
-    if (dateTimePickerMode === 'date') {
-      const newSelectedDate = new Date(selectedDateValue.valueOf());
-      const currentHour = tempCountdownDateObj.getHours();
-      const currentMinute = tempCountdownDateObj.getMinutes();
-      newSelectedDate.setHours(currentHour, currentMinute, 0, 0);
-      setTempCountdownDateObj(newSelectedDate);
-    } else if (dateTimePickerMode === 'time') {
-      const newTimeFromPicker = selectedDateValue; // Saat seçiciden gelen saat/dakika bilgisi (tarih kısmı bugünün tarihi olabilir)
-      const originalDateObject = tempCountdownDateObj; // Üzerinde çalışılan mevcut tarih ve (eski) saat
-
-      const originalHour = originalDateObject.getHours();
-      const originalMinute = originalDateObject.getMinutes();
-
-      const newHour = newTimeFromPicker.getHours();
-      const newMinute = newTimeFromPicker.getMinutes();
-
-      // Yeni saati, üzerinde çalışılan tarihe uygula
-      const prospectiveTargetDate = new Date(originalDateObject.valueOf());
-      prospectiveTargetDate.setHours(newHour, newMinute, 0, 0);
-
-      // Eğer yeni seçilen saat, aynı gün için önceki saatten daha erkense, tarihi bir gün ileri al
-      if (newHour < originalHour || (newHour === originalHour && newMinute < originalMinute)) {
-        prospectiveTargetDate.setDate(prospectiveTargetDate.getDate() + 1);
-      }
-
-      setTempCountdownDateObj(prospectiveTargetDate);
-
-      // Görüntülenen saat metnini güncelle
-      const hoursStr = String(newHour).padStart(2, '0');
-      const minutesStr = String(newMinute).padStart(2, '0');
-      setTempCountdownTime(`${hoursStr}:${minutesStr}`);
-    }
-    setDateTimePickerVisible(false);
-  };
-
-  const hideDateTimePicker = () => setDateTimePickerVisible(false);
-  const formatDateForDisplay = (date: Date) => `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()}`;
-  const openDatePicker = () => { setDateTimePickerMode('date'); setDateTimePickerVisible(true); };
-  const openTimePicker = () => { setDateTimePickerMode('time'); setDateTimePickerVisible(true); };
-
-  // Pinlenmiş hedefleri üste alacak şekilde sırala
-  const sortedGoals = React.useMemo(() => {
-    return [...goals].sort((a, b) => {
-      if (a.isPinned && !b.isPinned) return -1;
-      if (!a.isPinned && b.isPinned) return 1;
-      // Eğer ikisi de pinli veya ikisi de pinli değilse, eklenme zamanına göre sırala (yeniler üste)
-      if (a.isPinned === b.isPinned) {
-        return b.createdAt - a.createdAt;
-      }
-      return 0;
-    });
-  }, [goals]);
-  const checklistCategories = React.useMemo(
+  // --- Derived view data (render-only) ---
+  const checklistCategories = useMemo(
     () => Array.from(new Set(weeklyChecklist.map((item) => normalizeChecklistCategory(item.category)).filter(Boolean))),
-    [weeklyChecklist]
+    [weeklyChecklist],
   );
-  const todayFocusedChecklist = React.useMemo(
-    () => weeklyChecklist.filter((item) => !item.done && item.focusToday && !isChecklistItemDeferred(item)),
-    [weeklyChecklist]
+  const todayFocusItems = useMemo(
+    () => weeklyChecklist.filter((item) => isChecklistItemFocusedToday(item)),
+    // todayDateKey: deferred/overdue state depends on the day.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [weeklyChecklist, todayDateKey],
   );
-  const completedChecklistHistory = React.useMemo(
+  const overdueItems = useMemo(
     () => weeklyChecklist
-      .filter((item) => item.done && item.completedAt)
-      .sort((left, right) => (right.completedAt || 0) - (left.completedAt || 0))
-      .slice(0, 5),
-    [weeklyChecklist]
+      .filter((item) => isChecklistItemOverdue(item))
+      .sort((left, right) => ((left.createdAt || 0) + (left.durationMinutes || 0) * 60000) - ((right.createdAt || 0) + (right.durationMinutes || 0) * 60000)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [weeklyChecklist, todayDateKey],
   );
-  const scopeFilteredChecklist = React.useMemo(
-    () => activeChecklistScope === 'today'
-      ? weeklyChecklist.filter((item) => !item.done && item.focusToday && !isChecklistItemDeferred(item))
-      : weeklyChecklist,
-    [activeChecklistScope, weeklyChecklist]
+  const nearestCountdown = useMemo(() => {
+    const now = Date.now();
+    return countdowns
+      .filter((countdown) => new Date(countdown.targetDate).getTime() > now)
+      .sort((a, b) => new Date(a.targetDate).getTime() - new Date(b.targetDate).getTime())[0] || null;
+  }, [countdowns]);
+  const nearestCountdownChip = useMemo(
+    () => (nearestCountdown ? { title: nearestCountdown.title, targetDate: nearestCountdown.targetDate } : null),
+    [nearestCountdown],
   );
-  const filteredChecklist = React.useMemo(
-    () => activeChecklistCategoryFilter === 'all'
-      ? scopeFilteredChecklist
-      : scopeFilteredChecklist.filter((item) => normalizeChecklistCategory(item.category) === activeChecklistCategoryFilter),
-    [activeChecklistCategoryFilter, scopeFilteredChecklist]
-  );
-  const collapsedChecklistSource = React.useMemo(
-    () => filteredChecklist.filter((item) => !item.done),
-    [filteredChecklist]
-  );
-  const collapsedChecklistPreview = React.useMemo(
-    () => collapsedChecklistSource.slice(0, 4),
-    [collapsedChecklistSource]
-  );
-  const visibleChecklist = isChecklistExpanded ? filteredChecklist : collapsedChecklistPreview;
-  const hiddenChecklistCount = Math.max(collapsedChecklistSource.length - visibleChecklist.length, 0);
-  const totalChecklistDuration = React.useMemo(
-    () => weeklyChecklist.reduce((total, item) => total + (item.durationMinutes || 0), 0),
-    [weeklyChecklist]
-  );
-  const pendingChecklistDuration = React.useMemo(
-    () => weeklyChecklist.filter((item) => !item.done).reduce((total, item) => total + (item.durationMinutes || 0), 0),
-    [weeklyChecklist]
-  );
-  const deferredChecklistCount = React.useMemo(
-    () => weeklyChecklist.filter((item) => isChecklistItemDeferred(item)).length,
-    [weeklyChecklist]
-  );
-  const handleMoveChecklistItem = async (itemId: string, direction: 'up' | 'down') => {
-    const currentIndex = weeklyChecklist.findIndex((item) => item.id === itemId);
-    if (currentIndex < 0) return;
-    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
-    if (targetIndex < 0 || targetIndex >= weeklyChecklist.length) return;
-    const updated = [...weeklyChecklist];
-    const [moved] = updated.splice(currentIndex, 1);
-    updated.splice(targetIndex, 0, moved);
-    const sorted = sortChecklistByCompletion(updated);
-    setWeeklyChecklist(sorted);
-    await setStorageJson(WEEKLY_CHECKLIST_KEY, sorted);
-  };
-  const handleChecklistExpandedToggle = async () => {
-    const nextValue = !isChecklistExpanded;
-    setIsChecklistExpanded(nextValue);
-    await setStorageJson(CHECKLIST_EXPANDED_KEY, nextValue);
-  };
+  const weatherChip = useMemo(() => (weather?.current
+    ? { icon: getWeatherIconName(weather.current.icon), temp: weather.current.temp, city: weather.city }
+    : null), [weather]);
+  const greetingTexts = getGreetingTexts(greetingPeriod, tx);
+  const isBirthdayToday = Boolean(birthday && getAnnualDateKey(Number(todayDateKey.slice(0, 4)), birthday.month, birthday.day) === todayDateKey)
+    || todaysSpecialEvents.some((event) => event.kind === 'myBirthday');
+  const dateLine = useMemo(() => {
+    const date = new Date(`${todayDateKey}T12:00:00`);
+    return Number.isNaN(date.getTime())
+      ? todayDateKey
+      : date.toLocaleDateString(language === 'en' ? 'en-US' : 'tr-TR', { weekday: 'long', day: 'numeric', month: 'long' });
+  }, [language, todayDateKey]);
+
   return (
     <AppScreen contentStyle={styles.screenContent}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <View style={styles.inner}>
-          <AppHeader title={tx('Anasayfa', 'Home')} icon="home-outline" />
-          <Image
-            source={require('../../assets/images/icon.png')}
-            style={styles.mainAppIcon}
+      <ScrollView
+        ref={scrollRef}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={(
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => { void handleRefresh(); }}
+            tintColor={homeColors.primary}
+            colors={[homeColors.primary]}
+            progressBackgroundColor={homeColors.surface}
           />
-          <Text style={styles.greetingText}>{greeting}</Text>
+        )}
+      >
+        <View style={styles.inner}>
+          <HomeTopBlock
+            title={`${greetingTexts.main} ${userName}!`}
+            dateLine={dateLine}
+            subtitle={greetingTexts.sub}
+            birthdayText={isBirthdayToday ? tx(`İyi ki doğdun ${userName}, bugün senin günün!`, `Happy birthday ${userName}, today is your day!`) : null}
+            weatherChip={weatherChip}
+            nearestCountdown={nearestCountdownChip}
+            active={isFocused}
+            tx={tx}
+            onPressWeather={handlePressWeatherChip}
+            onPressCountdown={handlePressCountdownChip}
+          />
 
-          {todaysSpecialEvents.length > 0 && (
-            <AppCard style={styles.sectionContainer}>
-              <Text style={styles.sectionTitle}>{tx('Bugüne Özel', 'Special for Today')}</Text>
-              {todaysSpecialEvents.map((event) => (
-                <View key={event.id} style={styles.infoBox}>
-                  <Ionicons name="sparkles" size={20} color="#FFD700" />
-                  <Text style={styles.infoText}>{`${formatEventDateLabel(event.date, language)} • ${event.title}`}</Text>
-                </View>
-              ))}
-            </AppCard>
-          )}
-
-          <AppCard style={styles.sectionContainer}>
-            <Text style={styles.sectionTitle}>{tx('30 Gün İçindeki Etkinlikler', 'Events in the Next 30 Days')}</Text>
-            <Text style={styles.upcomingEventsHint}>
-              {upcomingMonthlyEvents.length > 0
-                ? tx('Tüm 30 gün burada kronolojik olarak durur. Sağa kaydırarak hepsini görebilirsin.', 'The full 30-day timeline is here. Swipe horizontally to see all events.')
-                : tx('Bu alanda önümüzdeki 30 günün tamamı görünür.', 'This area shows the full next 30 days.')}
-            </Text>
-            {availableUpcomingFilters.length > 1 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.upcomingFiltersRow}
-                style={styles.upcomingFiltersScroll}
-              >
-                {availableUpcomingFilters.map((filter) => {
-                  const isActive = activeUpcomingFilter === filter;
-                  return (
-                    <Text
-                      key={filter}
-                      onPress={() => setActiveUpcomingFilter(filter)}
-                      style={[styles.upcomingFilterChip, isActive ? styles.upcomingFilterChipActive : null]}
-                    >
-                      {getUpcomingFilterLabel(filter, language)}
-                    </Text>
-                  );
-                })}
-              </ScrollView>
-            ) : null}
-            {upcomingMonthlyEvents.length > 0 ? (
-              filteredUpcomingMonthlyEvents.length > 0 ? (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.upcomingEventsScrollContent}
-                >
-                  {filteredUpcomingMonthlyEvents.map((event) => (
-                    <View key={event.id} style={styles.upcomingEventCard}>
-                      <View style={styles.upcomingEventCardTop}>
-                        <View style={styles.upcomingEventDatePill}>
-                          <Ionicons name="calendar-number-outline" size={16} color="#B8D4FF" />
-                          <Text style={styles.upcomingEventDateText}>{formatEventDateLabel(event.date, language, event.endDate)}</Text>
-                        </View>
-                        <Text style={styles.upcomingEventWindowLabel}>{getUpcomingWindowLabel(todayDateKey, event.date, language)}</Text>
-                      </View>
-                      <Text style={styles.upcomingEventTitle} numberOfLines={3}>
-                        {event.title}
-                      </Text>
-                      <View style={styles.upcomingEventFooter}>
-                        {event.collectionId ? (
-                          <View
-                            style={[
-                              styles.upcomingEventCollectionBadge,
-                              getUpcomingCollectionColors(event.collectionId),
-                            ]}
-                          >
-                            <Text style={[styles.upcomingEventCollectionText, { color: getUpcomingCollectionColors(event.collectionId).textColor }]}>
-                              {getUpcomingCollectionLabel(event.collectionId, language)}
-                            </Text>
-                          </View>
-                        ) : null}
-                        <Text
-                          style={[
-                            styles.eventSourceBadge,
-                            styles.upcomingEventSourceBadge,
-                            event.collectionId ? styles.upcomingHiddenBadge : null,
-                            event.source === 'Google'
-                              ? styles.eventSourceGoogle
-                              : event.source === 'Özel Gün'
-                                ? styles.eventSourceSpecialDay
-                                : event.source === 'Hafta'
-                                  ? styles.eventSourceSpecialWeek
-                                  : styles.eventSourcePersonal,
-                          ]}
-                        >
-                          {getUpcomingSourceLabel(event.source, language)}
-                        </Text>
-                        {event.recurring ? (
-                          <Text style={[styles.eventSourceBadge, styles.upcomingRecurringBadge]}>
-                            {tx('Yinelenen', 'Recurring')}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-                  ))}
-                </ScrollView>
-              ) : (
-                <View style={styles.upcomingEmptyState}>
-                  <Ionicons name="funnel-outline" size={18} color="#8FD0FF" />
-                  <Text style={styles.upcomingEmptyStateText}>
-                    {tx('Bu etikette gösterilecek etkinlik yok.', 'There are no events for this filter.')}
-                  </Text>
-                </View>
-              )
-            ) : (
-              <Text style={styles.infoText}>{tx('Önümüzdeki 30 gün için etkinlik görünmüyor.', 'No events in the next 30 days.')}</Text>
-            )}
-          </AppCard>
-
-          <View style={styles.hiddenLegacySection}>
-            <AppCard style={styles.sectionContainer}>
-            <Text style={styles.sectionTitle}>{tx("Bugünün/Bu Haftanın Hedefi", "Today's/This Week's Goal")}</Text>
-            <AppInput style={styles.goalInput} placeholder={tx('Yeni bir hedef yaz...', 'Write a new goal...')} value={tempGoal} onChangeText={setTempGoal} />
-            <AppButton title={tx('Hedef Ekle', 'Add Goal')} onPress={handleAddGoal} style={styles.saveGoalButton} />
-
-            {goals.length > 0 ? (
-              <View style={styles.goalsListContainer}>
-                {sortedGoals.map((goalItem) => (
-                  <View key={goalItem.id} style={styles.goalListItem}>
-                    <AppIconButton
-                      onPress={() => handleTogglePinGoal(goalItem.id)}
-                      style={styles.flagPinButton}
-                      icon={(
-                        <Ionicons
-                          name={goalItem.isPinned ? "flag" : "flag-outline"}
-                          size={22}
-                          color={goalItem.isPinned ? "#007AFF" : "#00CF57"}
-                        />
-                      )}
-                    />
-                    <View style={styles.goalTextContainer}>
-                      <Text style={styles.goalText}>{goalItem.text}</Text>
-                      <Text style={styles.goalCreatedAtText}>{tx('Oluşturulma', 'Created')}: {formatDateTime(goalItem.createdAt)}</Text>
-                    </View>
-                    <AppIconButton
-                      onPress={() => handleDeleteGoal(goalItem.id)}
-                      style={styles.deleteGoalButton}
-                      icon={<Ionicons name="trash-outline" size={22} color="#ff3b30" />}
-                    />
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </AppCard>
-
-          <AppCard style={styles.sectionContainer}>
-            <Text style={styles.sectionTitle}>{tx('Haftalık Checklist', 'Weekly Checklist')}</Text>
-            <AppInput style={styles.goalInput} placeholder={tx('Haftalık bir madde ekle...', 'Add a weekly item...')} value={tempChecklistItem} onChangeText={setTempChecklistItem} />
-            <AppButton title={tx('Checklist Maddesi Ekle', 'Add Checklist Item')} onPress={handleAddChecklistItem} style={styles.saveGoalButton} />
-            {weeklyChecklist.length > 0 ? (
-              <View style={styles.goalsListContainer}>
-                {weeklyChecklist.map((item) => (
-                  <View key={item.id} style={styles.checklistItem}>
-                    <AppIconButton
-                      onPress={() => handleToggleChecklistItem(item.id)}
-                      style={styles.checklistToggleButton}
-                      icon={<Ionicons name={item.done ? "checkmark-circle" : "ellipse-outline"} size={20} color={item.done ? "#34C759" : "#A0A0A0"} />}
-                    />
-                    <View style={styles.goalTextContainer}>
-                      <Text style={[styles.checklistText, item.done ? styles.checklistDoneText : null]}>{item.text}</Text>
-                    </View>
-                    <AppIconButton
-                      onPress={() => handleDeleteChecklistItem(item.id)}
-                      style={styles.deleteGoalButton}
-                      icon={<Ionicons name="trash-outline" size={22} color="#ff3b30" />}
-                    />
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <Text style={styles.infoText}>{tx('Henüz checklist maddesi yok.', 'No checklist items yet.')}</Text>
-            )}
-            </AppCard>
+          <View onLayout={onTodayLayout}>
+            <TodaySummary
+              ref={todaySummaryRef}
+              events={todaysSpecialEvents}
+              focusItems={todayFocusItems}
+              overdueItems={overdueItems}
+              categories={checklistCategories}
+              todayDateKey={todayDateKey}
+              language={language}
+              tx={tx}
+              onSubmit={handleSubmitChecklistItem}
+              onToggleDone={handleToggleChecklistItem}
+              onEdit={handleEditChecklistItem}
+              onOpenDate={handleOpenDate}
+            />
           </View>
 
-          <AppCard style={styles.sectionContainer}>
-            <View style={styles.sectionHeaderRow}>
-              <Text style={[styles.sectionTitle, styles.sectionHeaderTitle]}>{tx('Checklist', 'Checklist')}</Text>
-              <Pressable style={styles.sectionToggleButton} onPress={() => { void handleChecklistExpandedToggle(); }}>
-                <Text style={styles.sectionToggleButtonText}>{isChecklistExpanded ? tx('Daralt', 'Collapse') : tx('Aç', 'Open')}</Text>
-              </Pressable>
-            </View>
-            {isChecklistExpanded ? (
-              <>
-                <View style={styles.checklistComposerCard}>
-                  <AppInput style={[styles.goalInput, styles.checklistPrimaryInput]} placeholder={tx('Checklist maddesi...', 'Checklist item...')} value={tempChecklistItem} onChangeText={setTempChecklistItem} />
-                  <View style={styles.checklistComposerRow}>
-                    <AppInput style={[styles.goalInput, styles.checklistCategoryInput]} placeholder={tx('Kategori', 'Category')} value={tempChecklistCategory} onChangeText={setTempChecklistCategory} />
-                    <AppButton title={editingChecklistId ? tx('Kaydet', 'Save') : tx('Ekle', 'Add')} onPress={handleAddChecklistItem} style={styles.checklistQuickAddButton} />
-                  </View>
-                  <AppInput
-                    style={[styles.goalInput, styles.checklistNoteInput]}
-                    placeholder={tx('Not (opsiyonel)', 'Note (optional)')}
-                    value={tempChecklistNote}
-                    onChangeText={setTempChecklistNote}
-                    multiline
-                    numberOfLines={3}
-                    textAlignVertical="top"
-                  />
-                  <View style={styles.checklistComposerOptionRow}>
-                    <Pressable
-                      style={[styles.checklistOptionChip, tempChecklistFocusToday ? styles.checklistOptionChipActive : null]}
-                      onPress={() => setTempChecklistFocusToday((current) => !current)}
-                    >
-                      <Ionicons name="sunny-outline" size={14} color={tempChecklistFocusToday ? '#EAF4FF' : '#9FB0CA'} />
-                      <Text style={[styles.checklistOptionChipText, tempChecklistFocusToday ? styles.checklistOptionChipTextActive : null]}>
-                        {tx('Bugün odağı', 'Today focus')}
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.checklistDurationScroll} contentContainerStyle={styles.checklistDurationRow}>
-                  {CHECKLIST_DURATION_PRESETS.map((preset) => {
-                    const isActive = tempChecklistDurationPreset === preset.id;
-                    return (
-                      <Pressable key={preset.id} style={[styles.checklistDurationPresetChip, isActive ? styles.checklistDurationPresetChipActive : null]} onPress={() => setTempChecklistDurationPreset((current) => current === preset.id ? '' : preset.id)}>
-                        <Text style={[styles.checklistDurationPresetText, isActive ? styles.checklistDurationPresetTextActive : null]}>{language === 'en' ? preset.labelEn : preset.labelTr}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
-                {editingChecklistId ? (
-                  <AppButton title={tx('Düzenlemeyi İptal Et', 'Cancel Editing')} variant="secondary" onPress={handleCancelEditChecklistItem} style={styles.checklistCancelButton} />
-                ) : null}
-              </>
-            ) : null}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.checklistCategoriesScroll} contentContainerStyle={styles.checklistCategoriesRow}>
-              <Pressable style={[styles.checklistFilterChip, activeChecklistCategoryFilter === 'all' ? styles.checklistFilterChipActive : null]} onPress={() => setActiveChecklistCategoryFilter('all')}>
-                <Text style={[styles.checklistFilterChipText, activeChecklistCategoryFilter === 'all' ? styles.checklistFilterChipTextActive : null]}>{tx('Tümü', 'All')}</Text>
-              </Pressable>
-              <Pressable style={[styles.checklistFilterChip, activeChecklistScope === 'today' ? styles.checklistFilterChipActive : null]} onPress={() => setActiveChecklistScope((current) => current === 'today' ? 'all' : 'today')}>
-                <Text style={[styles.checklistFilterChipText, activeChecklistScope === 'today' ? styles.checklistFilterChipTextActive : null]}>{tx('Bugün', 'Today')}</Text>
-              </Pressable>
-              {checklistCategories.map((category) => {
-                const isActive = activeChecklistCategoryFilter === category;
-                const tone = getChecklistCategoryTone(category);
-                return (
-                  <View key={`filter-${category}`} style={[styles.checklistCategoryChip, {
-                    backgroundColor: isActive ? tone.activeBackgroundColor : tone.backgroundColor,
-                    borderColor: isActive ? tone.activeBorderColor : tone.borderColor,
-                  }]}>
-                    <Pressable style={styles.checklistCategoryLabelButton} onPress={() => setActiveChecklistCategoryFilter((current) => current === category ? 'all' : category)}>
-                      <Text style={[styles.checklistCategoryChipText, { color: isActive ? tone.textColor : '#D6E3FA' }]}>{category}</Text>
-                    </Pressable>
-                    <Pressable style={[styles.checklistCategoryDeleteButton, { backgroundColor: isActive ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.08)' }]} onPress={() => { void handleDeleteChecklistCategory(category); }}>
-                      <Ionicons name="close" size={14} color={isActive ? tone.textColor : '#B7C2D6'} />
-                    </Pressable>
-                  </View>
-                );
-              })}
-            </ScrollView>
-            {todayFocusedChecklist.length > 0 ? (
-              <View style={styles.checklistTodayPanel}>
-                <View style={styles.checklistTodayPanelHeader}>
-                  <View style={styles.checklistTodayPanelTitleWrap}>
-                    <View style={styles.checklistTodayPanelIcon}>
-                      <Ionicons name="sunny-outline" size={16} color="#FFE7A3" />
-                    </View>
-                    <View style={styles.goalTextContainer}>
-                      <Text style={styles.checklistTodayPanelTitle}>{tx('Bugün modu', 'Today mode')}</Text>
-                      <Text style={styles.checklistTodayPanelSubtitle}>{tx('Sadece bugün odaklanacakların', 'Only what you want to focus on today')}</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.checklistTodayPanelCount}>{tx(`${todayFocusedChecklist.length} odak`, `${todayFocusedChecklist.length} focus`)}</Text>
-                </View>
-                <View style={styles.checklistTodayStatsRow}>
-                  <View style={styles.checklistTodayStatCard}>
-                    <Text style={styles.checklistTodayStatValue}>{todayFocusedChecklist.length}</Text>
-                    <Text style={styles.checklistTodayStatLabel}>{tx('Bugün odak', 'Today focus')}</Text>
-                  </View>
-                  <View style={styles.checklistTodayStatCard}>
-                    <Text style={styles.checklistTodayStatValue}>{deferredChecklistCount}</Text>
-                    <Text style={styles.checklistTodayStatLabel}>{tx('Yarına taşınan', 'Deferred')}</Text>
-                  </View>
-                </View>
-                {todayFocusedChecklist.slice(0, 5).map((item) => (
-                  <View key={`today-${item.id}`} style={styles.checklistTodayPanelItemRow}>
-                    <View style={styles.checklistTodayPanelBullet} />
-                    <Text style={styles.checklistTodayPanelItem}>{item.text}</Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            {visibleChecklist.length > 0 ? (
-              <View style={styles.checklistListContainer}>
-                {visibleChecklist.map((item) => {
-                  const absoluteIndex = weeklyChecklist.findIndex((entry) => entry.id === item.id);
-                  const isFirst = absoluteIndex === 0;
-                  const isLast = absoluteIndex === weeklyChecklist.length - 1;
-                  const categoryTone = item.category ? getChecklistCategoryTone(item.category) : null;
-                  return (
-                  <View key={item.id} style={[styles.checklistDraggableItem, isChecklistItemOverdue(item) ? styles.checklistOverdueItem : null]}>
-                    <View style={styles.checklistMoveButtons}>
-                      <Pressable onPress={() => { void handleMoveChecklistItem(item.id, 'up'); }} disabled={isFirst} style={[styles.checklistMoveButton, isFirst ? styles.checklistMoveButtonDisabled : null]}>
-                        <Ionicons name="chevron-up" size={18} color={isFirst ? '#5B6472' : '#8FB9FF'} />
-                      </Pressable>
-                      <Pressable onPress={() => { void handleMoveChecklistItem(item.id, 'down'); }} disabled={isLast} style={[styles.checklistMoveButton, isLast ? styles.checklistMoveButtonDisabled : null]}>
-                        <Ionicons name="chevron-down" size={18} color={isLast ? '#5B6472' : '#8FB9FF'} />
-                      </Pressable>
-                    </View>
-                    <AppIconButton
-                      onPress={() => handleToggleChecklistItem(item.id)}
-                      style={styles.checklistToggleButton}
-                      icon={<Ionicons name={item.done ? "checkmark-circle" : "ellipse-outline"} size={20} color={item.done ? "#34C759" : "#A0A0A0"} />}
-                    />
-                    <View style={styles.goalTextContainer}>
-                      <Text style={[styles.checklistText, item.done ? styles.checklistDoneText : null]}>{item.text}</Text>
-                      {item.note ? <Text style={styles.checklistNoteText}>{item.note}</Text> : null}
-                      <View style={styles.checklistMetaRow}>
-                        {item.category ? <Text style={[styles.checklistMetaChip, categoryTone ? { backgroundColor: categoryTone.backgroundColor, color: categoryTone.textColor } : null]}>{item.category}</Text> : null}
-                        {item.durationMinutes ? <Text style={[styles.checklistMetaChip, styles.checklistDurationChip]}>{formatChecklistDuration(item.durationMinutes)}</Text> : null}
-                        {item.durationMinutes ? <Text style={[styles.checklistMetaChip, styles.checklistRemainingChip]}>{formatChecklistRemainingTime(item, language)}</Text> : null}
-                        {item.focusToday && !item.done ? <Text style={[styles.checklistMetaChip, styles.checklistTodayChip]}>{tx('Bugün', 'Today')}</Text> : null}
-                        {isChecklistItemDeferred(item) ? <Text style={[styles.checklistMetaChip, styles.checklistDeferredChip]}>{tx('Yarına taşındı', 'Moved to tomorrow')}</Text> : null}
-                        {isChecklistItemOverdue(item) ? <Text style={[styles.checklistMetaChip, styles.checklistOverdueChip]}>{tx('Süre aşıldı', 'Overdue')}</Text> : null}
-                      </View>
-                      {!item.done ? (
-                        <View style={styles.checklistInlineActionRow}>
-                          <Pressable style={[styles.checklistInlineActionChip, item.focusToday ? styles.checklistInlineActionChipActive : null]} onPress={() => { void handleToggleChecklistTodayFocus(item.id); }}>
-                            <Ionicons name={item.durationMinutes && item.dateOverrideMode === 'today' ? "return-up-back-outline" : "sunny-outline"} size={13} color={item.focusToday ? '#EAF4FF' : '#9FB0CA'} />
-                            <Text style={[styles.checklistInlineActionText, item.focusToday ? styles.checklistInlineActionTextActive : null]}>
-                              {item.durationMinutes && item.dateOverrideMode === 'today' ? tx('Geri al', 'Undo') : tx('Bugün', 'Today')}
-                            </Text>
-                          </Pressable>
-                          <Pressable style={[styles.checklistInlineActionChip, isChecklistItemDeferred(item) ? styles.checklistInlineActionChipActive : null]} onPress={() => { void handleDeferChecklistItem(item.id); }}>
-                            <Ionicons name={isChecklistItemDeferred(item) ? "return-up-back-outline" : "arrow-undo-outline"} size={13} color={isChecklistItemDeferred(item) ? '#EAF4FF' : '#9FB0CA'} />
-                            <Text style={[styles.checklistInlineActionText, isChecklistItemDeferred(item) ? styles.checklistInlineActionTextActive : null]}>
-                              {isChecklistItemDeferred(item) ? tx('Geri al', 'Undo') : tx('Yarına taşı', 'Move to tomorrow')}
-                            </Text>
-                          </Pressable>
-                        </View>
-                      ) : null}
-                    </View>
-                    <AppIconButton
-                      onPress={() => handleStartEditChecklistItem(item)}
-                      style={styles.checklistEditButton}
-                      icon={<Ionicons name="create-outline" size={20} color="#8FB9FF" />}
-                    />
-                    <AppIconButton
-                      onPress={() => handleDeleteChecklistItem(item.id)}
-                      style={styles.deleteGoalButton}
-                      icon={<Ionicons name="trash-outline" size={22} color="#ff3b30" />}
-                    />
-                  </View>
-                  );
-                })}
-              </View>
-            ) : (
-              <Text style={styles.infoText}>
-                {isChecklistExpanded
-                  ? (activeChecklistScope === 'today'
-                    ? tx('Bugün odağına eklenmiş checklist maddesi yok.', 'No checklist items in today focus.')
-                    : (activeChecklistCategoryFilter === 'all' ? tx('Henüz checklist maddesi yok.', 'No checklist items yet.') : tx('Bu kategoride checklist maddesi yok.', 'No checklist items in this category.')))
-                  : tx('Tamamlanmamış checklist maddesi yok.', 'No incomplete checklist items.')}
-              </Text>
-            )}
-            {hiddenChecklistCount > 0 ? (
-              <Text style={styles.checklistCollapsedHintText}>
-                {tx(`+${hiddenChecklistCount} madde daha gizli`, `+${hiddenChecklistCount} more items hidden`)}
-              </Text>
-            ) : null}
-            {completedChecklistHistory.length > 0 ? (
-              <View style={styles.checklistHistoryCard}>
-                <View style={styles.checklistHistoryHeader}>
-                  <View style={styles.checklistHistoryTitleWrap}>
-                    <View style={styles.checklistHistoryIcon}>
-                      <Ionicons name="time-outline" size={15} color="#A9C7FF" />
-                    </View>
-                    <View>
-                      <Text style={styles.checklistHistoryTitle}>{tx('Checklist geçmişi', 'Checklist history')}</Text>
-                      <Text style={styles.checklistHistorySubtitle}>{tx('Son tamamlanan maddeler', 'Recently completed items')}</Text>
-                    </View>
-                  </View>
-                  <Text style={styles.checklistHistoryCount}>{completedChecklistHistory.length}</Text>
-                </View>
-                {completedChecklistHistory.map((item) => (
-                  <View key={`history-${item.id}`} style={styles.checklistHistoryItem}>
-                    <View style={styles.checklistHistoryCheck}>
-                      <Ionicons name="checkmark" size={12} color="#DDFBE8" />
-                    </View>
-                    <View style={styles.goalTextContainer}>
-                      <Text style={styles.checklistHistoryItemTitle}>{item.text}</Text>
-                      <Text style={styles.checklistHistoryItemMeta}>{formatChecklistHistoryTime(item.completedAt || item.createdAt || Date.now(), language)}</Text>
-                    </View>
-                    {item.category ? (
-                      <Text style={[styles.checklistMetaChip, {
-                        backgroundColor: getChecklistCategoryTone(item.category).backgroundColor,
-                        color: getChecklistCategoryTone(item.category).textColor,
-                      }]}
-                      >
-                        {item.category}
-                      </Text>
-                    ) : null}
-                  </View>
-                ))}
-              </View>
-            ) : null}
-            {isChecklistExpanded ? (
-              <>
-                <Text style={styles.checklistHintText}>{tx('Bugün odağı, not, kategori ve yarına taşıma ile checklisti daha rahat yönetebilirsin.', 'Manage your checklist with today focus, notes, categories, and move-to-tomorrow actions.')}</Text>
-                <View style={styles.checklistSummaryRow}>
-                  <Text style={styles.checklistSummaryText}>{tx('Kategori', 'Categories')}: {checklistCategories.length}</Text>
-                  <Text style={styles.checklistSummaryText}>{tx('Toplam süre', 'Total duration')}: {totalChecklistDuration > 0 ? formatChecklistDuration(totalChecklistDuration) : '--'}</Text>
-                  <Text style={styles.checklistSummaryText}>{tx('Kalan süre', 'Remaining duration')}: {pendingChecklistDuration > 0 ? formatChecklistDuration(pendingChecklistDuration) : '--'}</Text>
-                </View>
-              </>
-            ) : null}
-          </AppCard>
+          <ChecklistSection
+            items={weeklyChecklist}
+            language={language}
+            tx={tx}
+            scope={checklistScope}
+            isExpanded={isChecklistExpanded}
+            historyCollapsed={historyCollapsed}
+            onScopeChange={handleChecklistScopeChange}
+            onToggleExpanded={handleChecklistExpandedToggle}
+            onToggleHistory={handleToggleHistory}
+            onToggleDone={handleToggleChecklistItem}
+            onSwipeComplete={handleSwipeCompleteChecklistItem}
+            onToggleToday={handleToggleChecklistTodayFocus}
+            onDefer={handleDeferChecklistItem}
+            onDelete={handleDeleteChecklistItemPress}
+            onEdit={handleEditChecklistItem}
+            onMove={handleMoveChecklistItem}
+            onDeleteCategory={handleDeleteChecklistCategory}
+            onArchiveCompleted={handleArchiveCompletedPress}
+          />
 
-          <AppCard style={styles.sectionContainer}>
-            <Text style={styles.sectionTitle}>{tx('Hava Durumu', 'Weather')}</Text>
-            {locationError && <Text style={styles.errorText}>{locationError}</Text>}
-            <View style={styles.infoBox}>
-              <Ionicons name={getSeasonInfo(language).icon} size={24} color="#007AFF" />
-              <Text style={styles.infoText}>{tx('Şu an', 'Current season')}: {getSeasonInfo(language).season}</Text>
-            </View>
-            {weather && weather.current && (
-              <View>
-                <View style={styles.infoBox}><Ionicons name={getWeatherIconName(weather.current.icon)} size={24} color="#007AFF" /><Text style={styles.infoText}>{tx('Şu Anda', 'Now')}: {weather.city}, {weather.current.temp}, {weather.current.description}</Text></View>
-                <View style={styles.infoBox}><Ionicons name="thermometer-outline" size={24} color="#007AFF" /><Text style={styles.infoText}>{tx('Hissedilen', 'Feels like')}: {Math.round(weather.current.feelsLike)}°C • {tx('Nem', 'Humidity')}: %{weather.current.humidity} • {tx('Rüzgar', 'Wind')}: {weather.current.windSpeed.toFixed(1)} {tx('m/sn', 'm/s')}</Text></View>
-                <View style={styles.infoBox}><Ionicons name="shirt-outline" size={24} color="#007AFF" /><Text style={styles.infoText}>{getOutfitSuggestion(weather.current.temp, weather.current.description, weather.current.feelsLike, weather.current.windSpeed, weather.current.humidity, weather.current.rainProbability)}</Text></View>
-                <View style={styles.outingPlannerBox}>
-                  <Text style={styles.outingPlannerTitle}>{tx('Dışarı Çıkış Planı', 'Outing Plan')}</Text>
-                  <View style={styles.outingInputsRow}>
-                    <AppInput
-                      style={styles.outingInput}
-                      placeholder={tx('Çıkış (16:00)', 'Go out (16:00)')}
-                      value={outingStartTime}
-                      onChangeText={(value) => setOutingStartTime(formatHourMinuteInput(value))}
-                    />
-                    <AppInput
-                      style={styles.outingInput}
-                      placeholder={tx('Dönüş (21:00)', 'Return (21:00)')}
-                      value={outingEndTime}
-                      onChangeText={(value) => setOutingEndTime(formatHourMinuteInput(value))}
-                    />
-                  </View>
-                  <View style={styles.outingAdviceRow}>
-                    <Ionicons name="walk-outline" size={18} color="#7EB6FF" />
-                    <Text style={styles.outingAdviceText}>{outingPlanSuggestion}</Text>
-                  </View>
-                </View>
-              </View>
-            )}
-            {weather && weather.hourly && weather.hourly.length > 0 && (
-              <View style={styles.hourlyForecastContainer}>
-                <Text style={styles.hourlyForecastTitle}>{tx('Saatlik Tahminler', 'Hourly Forecast')}</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {weather.hourly.map((item) => (
-                    <View key={item.dt} style={styles.hourlyItem}>
-                      <Text style={styles.hourlyTime}>{item.time}</Text>
-                      <Ionicons name={getWeatherIconName(item.icon)} size={28} color="#FFFFFF" style={styles.hourlyIcon} />
-                      <Text style={styles.hourlyTemp}>{item.temp}</Text>
-                      <Text style={styles.hourlyDescription} numberOfLines={2}>{item.description}</Text>
-                      <View style={styles.hourlyOutfitBox}><Ionicons name="shirt-outline" size={18} color="#00CF57" /><Text style={styles.hourlyOutfitSuggestion} numberOfLines={3}>{item.outfitSuggestion}</Text></View>
-                    </View>
-                  ))}
-                </ScrollView>
-              </View>
-            )}
-            {!weather && !locationError && (<View style={styles.infoBox}><Text style={styles.infoText}>{tx('Hava durumu yükleniyor...', 'Weather is loading...')}</Text></View>)}
-          </AppCard>
+          <View onLayout={onCountdownLayout}>
+            <CountdownSection
+              countdowns={countdowns}
+              active={isFocused}
+              language={language}
+              tx={tx}
+              expiredCollapsed={expiredCollapsed}
+              onToggleExpired={handleToggleExpiredCountdowns}
+              onSave={handleSaveCountdown}
+              onDelete={handleDeleteCountdown}
+              onArchive={handleArchiveCountdown}
+            />
+          </View>
 
-          <AppCard style={styles.sectionContainer}>
-            <Text style={styles.sectionTitle}>{tx('Geri Sayım', 'Countdown')}</Text>
-            {countdowns.length > 0 ? (
-              countdowns.map(cd => (
-                <View key={cd.id} style={styles.countdownItemContainer}>
-                  <View style={styles.countdownInfo}><Text style={styles.countdownTitle}>{cd.title}</Text><Text style={styles.countdownDisplay}>{cd.remainingTimeText || tx('Hesaplanıyor...', 'Calculating...')}</Text></View>
-                  <AppIconButton onPress={() => handleDeleteCountdown(cd.id)} style={styles.deleteCountdownButton} icon={<Ionicons name="trash-outline" size={24} color="#ff3b30" />} />
-                </View>
-              ))
-            ) : (<Text style={styles.infoText}>{tx('Geri sayım ayarlanmamış.', 'No countdown set.')}</Text>)}
-            <AppButton title={tx('Yeni Geri Sayım Ekle', 'Add New Countdown')} style={styles.setCountdownButton} onPress={() => {
-              const now = new Date();
-              setTempCountdownTitle('');
-              setTempCountdownDateObj(now);
-              setTempCountdownTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
-              setCountdownModalVisible(true);
-            }} />
-          </AppCard>
-          <Text style={styles.instructions}>{tx('Kullanmaya başlamak için alttaki sekmelerden birini seçin.', 'Select one of the tabs below to get started.')}</Text>
+          <UpcomingEvents
+            events={upcomingMonthlyEvents}
+            todayDateKey={todayDateKey}
+            language={language}
+            tx={tx}
+            onOpenDate={handleOpenDate}
+          />
+
+          <View onLayout={onWeatherLayout}>
+            <WeatherSection
+              weather={weather}
+              loading={weatherLoading}
+              error={locationError}
+              notice={weatherNotice}
+              authRequired={weatherAuthRequired}
+              updatedAt={weatherUpdatedAt}
+              source={weatherSource}
+              savedCity={savedWeatherCity}
+              outfitSuggestion={outfitSuggestion}
+              outingStart={outingStart}
+              outingEnd={outingEnd}
+              plannerOpen={plannerOpen}
+              language={language}
+              tx={tx}
+              onRefresh={handleRefreshWeather}
+              onUseLocation={handleUseDeviceLocationForWeather}
+              onSaveCity={handleSaveWeatherCityPress}
+              onLogin={handleOpenLogin}
+              onChangeOuting={handleChangeOuting}
+              onTogglePlanner={handleTogglePlanner}
+            />
+          </View>
+
+          <DailyPicks
+            todayDateKey={todayDateKey}
+            active={isFocused}
+            reloadTick={cloudReloadTick}
+            offsets={uiPrefs.pickOffsets}
+            tx={tx}
+            onReroll={handleRerollPick}
+            onOpen={handleOpenPick}
+          />
         </View>
       </ScrollView>
-
-      <Modal animationType="slide" transparent={true} visible={countdownModalVisible} onRequestClose={() => setCountdownModalVisible(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalView}>
-            <Text style={styles.modalTitle}>{tx('Geri Sayım Ayarla', 'Set Countdown')}</Text>
-            <AppInput style={styles.modalInput} placeholder={tx('Geri Sayım Başlığı', 'Countdown Title')} value={tempCountdownTitle} onChangeText={setTempCountdownTitle} />
-            <AppButton variant="secondary" title={formatDateForDisplay(tempCountdownDateObj)} onPress={openDatePicker} style={styles.datePickerButton} />
-            <AppButton variant="secondary" title={tempCountdownTime || tx("Saat Seç (SS:DD)", "Select Time (HH:MM)")} onPress={openTimePicker} style={styles.timePickerButton} />
-            <View style={styles.modalButtonContainer}>
-              <AppButton title={tx('İptal', 'Cancel')} variant="danger" onPress={() => setCountdownModalVisible(false)} style={styles.modalButtonHalf} />
-              <AppButton title={tx('Ayarla', 'Set')} onPress={handleSetCountdown} style={styles.modalButtonHalf} />
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      <DateTimePickerModal isVisible={isDateTimePickerVisible} mode={dateTimePickerMode} date={tempCountdownDateObj} onConfirm={handleConfirmDateTime} onCancel={hideDateTimePicker} minimumDate={dateTimePickerMode === 'date' ? new Date() : undefined} is24Hour={true} />
     </AppScreen>
   );
 }
-

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, StyleProp, StyleSheet, Text, TouchableOpacity, View, ViewStyle } from 'react-native';
 
-import { uiColors, uiRadius, uiSpacing } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiSpacing } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 type AppButtonVariant = 'primary' | 'secondary' | 'danger';
@@ -17,6 +17,8 @@ interface AppButtonProps {
   style?: StyleProp<ViewStyle>;
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
 }
 
 export function AppButton({
@@ -29,20 +31,36 @@ export function AppButton({
   style,
   leftIcon,
   rightIcon,
+  accessibilityLabel,
+  accessibilityHint,
 }: AppButtonProps) {
   const { translateText } = useLanguage();
   const hasLeftIcon = Boolean(leftIcon);
   const isDisabled = disabled || loading;
+  const translatedTitle = translateText(title);
   return (
     <TouchableOpacity
       style={[styles.base, sizeStyles[size], variantStyles[variant], isDisabled ? styles.disabled : null, style]}
       onPress={onPress}
       disabled={isDisabled}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? translatedTitle}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
     >
       {loading ? <ActivityIndicator color={uiColors.textPrimary} /> : (
         <>
           {leftIcon ? <View style={styles.leftIcon}>{leftIcon}</View> : null}
-          <Text style={[styles.title, size === 'sm' ? styles.titleSmall : null, !hasLeftIcon ? styles.titleNoIcon : null]}>{translateText(title)}</Text>
+          <Text
+            style={[
+              styles.title,
+              size === 'sm' ? styles.titleSmall : null,
+              !hasLeftIcon ? styles.titleNoIcon : null,
+            ]}
+            maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+          >
+            {translatedTitle}
+          </Text>
           {rightIcon ? <View style={styles.rightIcon}>{rightIcon}</View> : null}
         </>
       )}
@@ -82,7 +100,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   disabled: {
-    opacity: 0.6,
+    opacity: 0.55,
   },
 });
 
@@ -92,7 +110,7 @@ const sizeStyles = StyleSheet.create({
     paddingHorizontal: uiSpacing.md,
   },
   sm: {
-    minHeight: 34,
+    minHeight: 44,
     paddingHorizontal: uiSpacing.sm,
     borderRadius: uiRadius.sm,
   },

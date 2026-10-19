@@ -1,789 +1,1159 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as Clipboard from 'expo-clipboard';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
   Alert,
   Animated,
-  Easing,
+  AppState,
   Modal,
   Pressable,
   ScrollView,
-  StyleSheet,
+  Share,
   Text,
   TextInput,
-  TouchableOpacity,
-  Vibration,
   View,
   useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Circle, G, Path, Text as SvgText } from 'react-native-svg';
 
+import {
+  CEKILIS_LABELED_SLICE_LIMIT,
+  CEKILIS_MAX_WEIGHT,
+  CEKILIS_SPIN_DURATION_MS,
+  appendNamesToText,
+  buildCandidates,
+  capHistory,
+  computeSpinTarget,
+  computeWheelSlices,
+  countLegacyCinemaLines,
+  createDrawId,
+  formatChancePercent,
+  getSliceIndexAtRotation,
+  getTotalWeight,
+  mod360,
+  normalizeNameKey,
+  parseCountInput,
+  parseEntries,
+  pickWeightedIndex,
+  pickWeightedUnique,
+  removeNamesFromText,
+  setNameWeightInText,
+  simplifyLegacyCinemaLines,
+  spinEasing,
+  type CekilisCandidate,
+  type WheelSlice,
+} from '@/components/screens/cekilis/cekilisCore';
+import { CekilisCinemaImportModal, type CinemaImportPick } from '@/components/screens/cekilis/CekilisCinemaImportModal';
+import {
+  CEKILIS_STATE_KEY,
+  getDefaultCekilisState,
+  loadHapticsEnabled,
+  mergeCekilisStates,
+  onCekilisStoragePatched,
+  persistCekilisState,
+  readStoredCekilisState,
+  registerCekilisLiveState,
+  saveHapticsEnabled,
+  setCekilisSpinActive,
+  updateCekilisState,
+  waitForCekilisWrites,
+  type CekilisHistoryItem,
+  type CekilisState,
+  type DrawMode,
+} from '@/components/screens/cekilis/cekilisState';
+import { styles } from '@/components/screens/cekilis/cekilisStyles';
+import { CK_GUTTER, ckColors } from '@/components/screens/cekilis/cekilisTheme';
+import { CekilisWheel, SpinTicker, type SpinTickerHandle } from '@/components/screens/cekilis/CekilisWheel';
+import { AppButton } from '@/components/ui/AppButton';
+import { AppHeader } from '@/components/ui/AppHeader';
+import { AppScreen } from '@/components/ui/AppScreen';
+import { useSnackbar } from '@/components/ui/Snackbar';
+import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
-import { getStorageItem, getStorageJson, setStorageJson } from '@/utils/storage';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
+import { haptic } from '@/utils/haptics';
 
-const CEKILIS_STATE_KEY = '@Cekilis:state';
-const CINEMA_STORAGE_KEY = '@Sinema:list';
-const MAX_UNSAVED_DRAW_HISTORY = 10;
+const SAVE_DEBOUNCE_MS = 500;
+/** Haptic ticks follow slice passes but never faster than this. */
+const MIN_HAPTIC_INTERVAL_MS = 90;
+const MIN_TICKER_INTERVAL_MS = 40;
 
-const WHEEL_COLORS = ['#2f80ed', '#27ae60', '#f2c94c', '#eb5757'];
-
-type DrawMode = 'normal' | 'wheel';
-type DuplicateMode = 'weighted' | 'unique';
-type CinemaDrawType = 'Film' | 'Dizi';
-type FilmLengthFilter = 'Tümü' | 'Kısa Film' | 'Uzun Film';
-
-type CekilisHistoryItem = {
-  id: string;
-  mode: DrawMode;
-  createdAt: number;
-  winners: string[];
-  backups: string[];
-  entryCount: number;
-  duplicateMode: DuplicateMode;
-  entriesSnapshot?: string;
-  saved?: boolean;
+type SpinRun = {
+  drawId: string;
+  candidates: CekilisCandidate[];
+  slices: WheelSlice[];
+  from: number;
+  to: number;
+  startedAt: number;
+  duration: number;
+  lastIndex: number;
+  lastHapticAt: number;
+  lastTickerAt: number;
+  raf: number | null;
+  fallback: ReturnType<typeof setTimeout> | null;
+  animation: Animated.CompositeAnimation | null;
 };
 
-type CekilisPersistedState = {
-  drawMode: DrawMode;
-  entries: string;
-  winnerCount: string;
-  backupCount: string;
-  winners: string[];
-  backups: string[];
-  wheelResult: string | null;
-  duplicateMode?: DuplicateMode;
-  history?: CekilisHistoryItem[];
-};
-
-type CinemaItem = {
-  id: string;
-  title: string;
-  category?: CinemaDrawType;
-  year?: string;
-  duration?: string;
-  genre?: string;
-  imdbRating?: string;
-  status?: string;
-};
-
-const getInitialState = (): CekilisPersistedState => ({
-  drawMode: 'normal',
-  entries: '',
-  winnerCount: '1',
-  backupCount: '0',
-  winners: [],
-  backups: [],
-  wheelResult: null,
-  duplicateMode: 'weighted',
-  history: [],
-});
-
-const normalizeCountInput = (value: string, min: number, max: number) => {
-  const number = Math.floor(Number(value));
-  if (!Number.isFinite(number)) return String(min);
-  return String(Math.min(max, Math.max(min, number)));
-};
-
-const parseDurationToMinutes = (duration?: string) => {
-  if (!duration) return undefined;
-  const lower = duration.toLocaleLowerCase('tr-TR').trim();
-  const hourMatch = lower.match(/(\d+)\s*(h|sa|saat)/);
-  const minuteMatch = lower.match(/(\d+)\s*(m|min|dk|dakika)/);
-  const colonMatch = lower.match(/^(\d{1,2})\s*:\s*(\d{1,2})$/);
-  if (colonMatch) return (Number(colonMatch[1]) * 60) + Number(colonMatch[2]);
-  if (hourMatch || minuteMatch) return ((hourMatch ? Number(hourMatch[1]) : 0) * 60) + (minuteMatch ? Number(minuteMatch[1]) : 0);
-  const onlyNumber = lower.match(/^(\d+)$/);
-  return onlyNumber ? Number(onlyNumber[1]) : undefined;
-};
-
-const getPoint = (center: number, radius: number, angle: number) => {
-  const radian = ((angle - 90) * Math.PI) / 180;
-  return {
-    x: center + radius * Math.cos(radian),
-    y: center + radius * Math.sin(radian),
-  };
-};
-
-const getSlicePath = (center: number, innerRadius: number, outerRadius: number, startAngle: number, endAngle: number) => {
-  const outerStart = getPoint(center, outerRadius, startAngle);
-  const outerEnd = getPoint(center, outerRadius, endAngle);
-  const innerEnd = getPoint(center, innerRadius, endAngle);
-  const innerStart = getPoint(center, innerRadius, startAngle);
-  const largeArc = endAngle - startAngle > 180 ? 1 : 0;
-  return [
-    `M ${innerStart.x} ${innerStart.y}`,
-    `L ${outerStart.x} ${outerStart.y}`,
-    `A ${outerRadius} ${outerRadius} 0 ${largeArc} 1 ${outerEnd.x} ${outerEnd.y}`,
-    `L ${innerEnd.x} ${innerEnd.y}`,
-    `A ${innerRadius} ${innerRadius} 0 ${largeArc} 0 ${innerStart.x} ${innerStart.y}`,
-    'Z',
-  ].join(' ');
+const getRestingRotation = (state: CekilisState) => {
+  if (state.lastDrawMode !== 'wheel' || !state.winners[0]) return 0;
+  const candidates = buildCandidates(parseEntries(state.entries), state.duplicateMode || 'weighted');
+  const index = candidates.findIndex((item) => item.key === normalizeNameKey(state.winners[0]));
+  if (index < 0) return 0;
+  const slices = computeWheelSlices(candidates.map((item) => item.weight));
+  return mod360(-slices[index].mid);
 };
 
 export default function CekilisScreen() {
-  const { tx } = useLanguage();
+  const { tx, language } = useLanguage();
+  const { showSnackbar } = useSnackbar();
   const { width } = useWindowDimensions();
-  const spinValue = useRef(new Animated.Value(0)).current;
-  const hasLoadedRef = useRef(false);
-  const tickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dateLocale = language === 'en' ? 'en-US' : 'tr-TR';
 
-  const [state, setState] = useState<CekilisPersistedState>(getInitialState);
-  const [cinemaModalVisible, setCinemaModalVisible] = useState(false);
-  const [cinemaTypeFilter, setCinemaTypeFilter] = useState<CinemaDrawType>('Film');
-  const [cinemaGenreFilter, setCinemaGenreFilter] = useState('Tümü');
-  const [filmLengthFilter, setFilmLengthFilter] = useState<FilmLengthFilter>('Tümü');
-  const [cinemaItems, setCinemaItems] = useState<CinemaItem[]>([]);
-  const [wheelSpinning, setWheelSpinning] = useState(false);
-  const [winnerModal, setWinnerModal] = useState<string | null>(null);
+  const [state, setState] = useState<CekilisState>(getDefaultCekilisState);
+  const [loaded, setLoaded] = useState(false);
+  const [spin, setSpin] = useState<{ drawId: string; candidates: CekilisCandidate[] } | null>(null);
+  const [entriesView, setEntriesView] = useState<'list' | 'weights'>('list');
+  const [cinemaVisible, setCinemaVisible] = useState(false);
+  const [hapticsEnabled, setHapticsEnabled] = useState(true);
+  const [renameTarget, setRenameTarget] = useState<CekilisHistoryItem | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
 
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const hapticsRef = useRef(hapticsEnabled);
+  hapticsRef.current = hapticsEnabled;
+  const mountedRef = useRef(true);
+  const loadedRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRef = useRef<CekilisState | null>(null);
+  const persistNowRef = useRef(false);
+  const lastPersistedJsonRef = useRef('');
+  const lastPersistedEntriesRef = useRef('');
+  const reloadPendingRef = useRef(false);
+  const rotationValue = useRef(new Animated.Value(0)).current;
+  const rotationRef = useRef(0);
+  const runRef = useRef<SpinRun | null>(null);
+  const tickerRef = useRef<SpinTickerHandle | null>(null);
+
+  const spinning = spin !== null;
   const duplicateMode = state.duplicateMode || 'weighted';
-  const parsedEntries = useMemo(() => state.entries.split('\n').map((item) => item.trim()).filter(Boolean), [state.entries]);
-  const drawEntries = useMemo(() => duplicateMode === 'unique' ? Array.from(new Set(parsedEntries)) : parsedEntries, [duplicateMode, parsedEntries]);
-  const uniqueEntryCount = useMemo(() => new Set(parsedEntries).size, [parsedEntries]);
-  const duplicateEntryCount = Math.max(0, parsedEntries.length - uniqueEntryCount);
-  const drawHistory = state.history || [];
-  const savedHistory = drawHistory.filter((item) => item.saved);
-  const unsavedHistory = drawHistory.filter((item) => !item.saved);
+  const parsedLines = useMemo(() => parseEntries(state.entries), [state.entries]);
+  const candidates = useMemo(() => buildCandidates(parsedLines, duplicateMode), [parsedLines, duplicateMode]);
+  const totalWeight = getTotalWeight(candidates);
+  const duplicateLineCount = parsedLines.length - buildCandidates(parsedLines, 'unique').length;
+  const hasCustomWeights = parsedLines.some((line) => line.explicitWeight);
+  const legacyCinemaLineCount = useMemo(() => countLegacyCinemaLines(state.entries), [state.entries]);
+  const existingKeys = useMemo(() => new Set(candidates.map((item) => item.key)), [candidates]);
+  const wheelCandidates = spin ? spin.candidates : candidates;
+  const history = useMemo(
+    () => (state.history || []).filter((item) => item && typeof item === 'object' && typeof item.id === 'string'),
+    [state.history],
+  );
+  const savedCount = history.filter((item) => item.saved).length;
+  const unsavedCount = history.length - savedCount;
 
-  const wheelSize = Math.min(420, Math.max(290, width - 48));
-  const wheelCenter = wheelSize / 2;
-  const innerRadius = wheelSize * 0.17;
-  const outerRadius = wheelSize * 0.47;
-  const labelRadius = drawEntries.length <= 12 ? wheelSize * 0.34 : drawEntries.length <= 40 ? wheelSize * 0.36 : wheelSize * 0.37;
-  const wheelFontSize = drawEntries.length <= 8 ? 14 : drawEntries.length <= 16 ? 12 : drawEntries.length <= 40 ? 9 : 7;
-  const wheelMaxChars = drawEntries.length <= 8 ? 16 : drawEntries.length <= 16 ? 13 : drawEntries.length <= 40 ? 10 : 8;
+  const winnerCount = Math.max(1, parseCountInput(state.winnerCount, 1));
+  const backupCount = Math.max(0, parseCountInput(state.backupCount, 0));
+  const requestedTotal = winnerCount + backupCount;
+  const normalShortage = state.drawMode === 'normal' && candidates.length > 0 && requestedTotal > candidates.length;
 
-  const filteredCinemaPool = useMemo(() => {
-    return cinemaItems.filter((item) => {
-      if (item.status !== 'İzleyeceğim') return false;
-      if (item.category !== cinemaTypeFilter) return false;
-      if (!item.title?.trim()) return false;
-      if (cinemaGenreFilter !== 'Tümü') {
-        const haystack = (item.genre || '').toLocaleLowerCase('tr-TR');
-        if (!haystack.includes(cinemaGenreFilter.toLocaleLowerCase('tr-TR'))) return false;
-      }
-      if (cinemaTypeFilter === 'Film' && filmLengthFilter !== 'Tümü') {
-        const minutes = parseDurationToMinutes(item.duration);
-        if (!minutes) return false;
-        if (filmLengthFilter === 'Kısa Film' && minutes >= 105) return false;
-        if (filmLengthFilter === 'Uzun Film' && minutes <= 105) return false;
-      }
-      return true;
-    });
-  }, [cinemaGenreFilter, cinemaItems, cinemaTypeFilter, filmLengthFilter]);
+  const resultHidden = spinning && spin?.drawId === state.lastDrawId;
+  const hasResult = !resultHidden && state.winners.length > 0;
+  const winnerKey = hasResult && state.lastDrawMode === 'wheel' && state.drawMode === 'wheel' ? normalizeNameKey(state.winners[0]) : null;
+  const highlightKey = winnerKey && candidates.some((item) => item.key === winnerKey) ? winnerKey : null;
 
-  const cinemaTypeCounts = useMemo(() => ({
-    Film: cinemaItems.filter((item) => item.status === 'İzleyeceğim' && item.category === 'Film').length,
-    Dizi: cinemaItems.filter((item) => item.status === 'İzleyeceğim' && item.category === 'Dizi').length,
-  }), [cinemaItems]);
+  const wheelSize = Math.max(240, Math.min(400, width - (CK_GUTTER * 4)));
 
-  const cinemaGenreCounts = useMemo(() => {
-    const counts: Record<string, number> = { Tümü: 0 };
-    cinemaItems
-      .filter((item) => item.status === 'İzleyeceğim' && item.category === cinemaTypeFilter)
-      .forEach((item) => {
-        counts.Tümü += 1;
-        (item.genre || '').split(',').map((token) => token.trim()).filter(Boolean).forEach((token) => {
-          counts[token] = (counts[token] || 0) + 1;
-        });
-      });
-    return counts;
-  }, [cinemaItems, cinemaTypeFilter]);
+  // -------------------------------------------------------------------------------------------
+  // Persistence: load, debounced save (flushed on unmount / background), cloud reload.
+  // -------------------------------------------------------------------------------------------
 
-  const cinemaFilmLengthCounts = useMemo(() => {
-    const counts: Record<FilmLengthFilter, number> = { Tümü: 0, 'Kısa Film': 0, 'Uzun Film': 0 };
-    cinemaItems
-      .filter((item) => item.status === 'İzleyeceğim' && item.category === 'Film')
-      .forEach((item) => {
-        counts.Tümü += 1;
-        const minutes = parseDurationToMinutes(item.duration);
-        if (!minutes) return;
-        if (minutes < 105) counts['Kısa Film'] += 1;
-        if (minutes > 105) counts['Uzun Film'] += 1;
-      });
-    return counts;
-  }, [cinemaItems]);
+  const flushSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const pending = pendingRef.current;
+    if (!pending) return;
+    pendingRef.current = null;
+    const json = JSON.stringify(pending);
+    if (json === lastPersistedJsonRef.current) return;
+    lastPersistedJsonRef.current = json;
+    lastPersistedEntriesRef.current = pending.entries;
+    void persistCekilisState(pending);
+  }, []);
 
-  const cinemaGenreOptions = useMemo(() => Object.keys(cinemaGenreCounts), [cinemaGenreCounts]);
+  const applyLoadedState = useCallback((next: CekilisState) => {
+    lastPersistedJsonRef.current = JSON.stringify(next);
+    lastPersistedEntriesRef.current = next.entries;
+    setState(next);
+  }, []);
 
   useEffect(() => {
-    const loadState = async () => {
+    mountedRef.current = true;
+    let cancelled = false;
+    (async () => {
       try {
-        const raw = await getStorageItem(CEKILIS_STATE_KEY);
-        if (raw) {
-          const saved = JSON.parse(raw) as Partial<CekilisPersistedState>;
-          setState({
-            ...getInitialState(),
-            ...saved,
-            duplicateMode: saved.duplicateMode === 'unique' ? 'unique' : 'weighted',
-            history: Array.isArray(saved.history) ? saved.history : [],
-          });
+        await waitForCekilisWrites();
+        const result = await readStoredCekilisState();
+        if (cancelled) return;
+        if (!result.ok) {
+          // Stored data exists but is unreadable: stay read-only (nothing is saved) so it is never overwritten.
+          showSnackbar({ message: tx('Çekiliş verisi okunamadı; veriyi korumak için değişiklikler kaydedilmeyecek.', 'Raffle data could not be read; changes will not be saved to protect your data.'), tone: 'error' });
+          return;
         }
+        const next = result.state;
+        const resting = getRestingRotation(next);
+        rotationRef.current = resting;
+        rotationValue.setValue(resting);
+        applyLoadedState(next);
+        loadedRef.current = true;
+        setLoaded(true);
       } catch (error) {
         console.error('Çekiliş verisi yüklenirken hata:', error);
-      } finally {
-        hasLoadedRef.current = true;
       }
-    };
-    loadState();
-  }, []);
-
-  useEffect(() => {
-    if (!hasLoadedRef.current) return;
-    setStorageJson(CEKILIS_STATE_KEY, state).catch((error) => console.error('Çekiliş verisi kaydedilirken hata:', error));
-  }, [state]);
-
-  useEffect(() => {
+    })();
+    loadHapticsEnabled().then((enabled) => { if (!cancelled) setHapticsEnabled(enabled); });
     return () => {
-      if (tickTimerRef.current) clearTimeout(tickTimerRef.current);
+      cancelled = true;
     };
-  }, []);
+    // Load once on mount; a language change must not re-read storage over unsaved edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyLoadedState, rotationValue]);
 
-  const loadCinemaItems = async () => {
-    const list = await getStorageJson<CinemaItem[]>(CINEMA_STORAGE_KEY, []);
-    setCinemaItems(Array.isArray(list) ? list : []);
-  };
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    pendingRef.current = state;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    if (persistNowRef.current) {
+      persistNowRef.current = false;
+      flushSave();
+      return;
+    }
+    saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+  }, [state, flushSave]);
 
-  const openCinemaModal = async () => {
-    setCinemaTypeFilter('Film');
-    setCinemaGenreFilter('Tümü');
-    setFilmLengthFilter('Tümü');
-    await loadCinemaItems();
-    setCinemaModalVisible(true);
-  };
-
-  const mapCinemaItemToEntryLine = (item: CinemaItem) => [
-    item.title?.trim(),
-    item.category ? `[${item.category}]` : '',
-    item.year ? `(${item.year})` : '',
-    item.genre ? `- ${item.genre}` : '',
-    item.imdbRating ? `• IMDb ${item.imdbRating}` : '',
-  ].filter(Boolean).join(' ');
-
-  const appendHistoryItem = (item: CekilisHistoryItem) => {
-    setState((prev) => {
-      const nextHistory = [item, ...(prev.history || [])];
-      const unsaved = nextHistory.filter((entry) => !entry.saved).slice(0, MAX_UNSAVED_DRAW_HISTORY);
-      const saved = nextHistory.filter((entry) => entry.saved);
-      return { ...prev, history: [...unsaved, ...saved].sort((a, b) => b.createdAt - a.createdAt) };
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') flushSave();
     });
+    return () => subscription.remove();
+  }, [flushSave]);
+
+  const reloadFromStorage = useCallback(async () => {
+    if (runRef.current) {
+      reloadPendingRef.current = true;
+      return;
+    }
+    try {
+      await waitForCekilisWrites();
+      const result = await readStoredCekilisState();
+      if (!mountedRef.current || runRef.current) {
+        if (runRef.current) reloadPendingRef.current = true;
+        return;
+      }
+      // Unreadable stored data: keep what is shown (and keep saving blocked if it never loaded).
+      if (!result.ok) return;
+      const cloud = result.state;
+      if (!loadedRef.current) {
+        // Recovered after a failed first read.
+        applyLoadedState(cloud);
+        loadedRef.current = true;
+        setLoaded(true);
+        return;
+      }
+      const local = stateRef.current;
+      let base: CekilisState | null = null;
+      try {
+        base = lastPersistedJsonRef.current ? (JSON.parse(lastPersistedJsonRef.current) as CekilisState) : null;
+      } catch {
+        base = null;
+      }
+      lastPersistedJsonRef.current = JSON.stringify(cloud);
+      lastPersistedEntriesRef.current = cloud.entries;
+      // Edits not saved yet (typing, weights, counts, mode...) are kept field by field; everything
+      // else follows the newer cloud copy. The merged result is saved by the normal debounce.
+      setState(base ? mergeCekilisStates(base, local, cloud) : cloud);
+    } catch (error) {
+      console.error('Çekiliş verisi yenilenirken hata:', error);
+    }
+  }, [applyLoadedState]);
+
+  useCloudDataReload([CEKILIS_STATE_KEY], () => {
+    void reloadFromStorage();
+  });
+
+  // A late "Geri al" from an earlier screen instance may patch storage after this one loaded.
+  useEffect(() => onCekilisStoragePatched(() => {
+    void reloadFromStorage();
+  }), [reloadFromStorage]);
+
+  useEffect(() => {
+    const unregister = registerCekilisLiveState((updater) => setState(updater));
+    return () => {
+      mountedRef.current = false;
+      const run = runRef.current;
+      runRef.current = null;
+      if (run) {
+        if (run.raf !== null) cancelAnimationFrame(run.raf);
+        if (run.fallback) clearTimeout(run.fallback);
+        run.animation?.stop();
+      }
+      // The result was saved when the spin started; flush any pending edit now.
+      if (loadedRef.current) {
+        pendingRef.current = stateRef.current;
+        flushSave();
+      }
+      unregister();
+      setCekilisSpinActive(false);
+    };
+  }, [flushSave]);
+
+  const toggleHaptics = () => {
+    const next = !hapticsEnabled;
+    setHapticsEnabled(next);
+    saveHapticsEnabled(next);
+    if (next) haptic('selection');
   };
 
-  const createHistoryItem = (mode: DrawMode, winners: string[], backups: string[], entryCount: number): CekilisHistoryItem => ({
-    id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  /** Every vibration of this screen respects the "Titreşim" toggle. */
+  const buzz = () => {
+    if (hapticsRef.current) haptic('selection');
+  };
+
+  // -------------------------------------------------------------------------------------------
+  // Draws
+  // -------------------------------------------------------------------------------------------
+
+  const buildHistoryItem = (mode: DrawMode, winners: string[], backups: string[], entryCount: number, entriesSnapshot: string): CekilisHistoryItem => ({
+    id: createDrawId(),
     mode,
     createdAt: Date.now(),
     winners,
     backups,
     entryCount,
     duplicateMode,
-    entriesSnapshot: state.entries,
+    entriesSnapshot,
     saved: false,
   });
 
-  const runNormalDraw = () => {
-    const winnerTotal = Math.max(1, Number(state.winnerCount) || 1);
-    const backupTotal = Math.max(0, Number(state.backupCount) || 0);
-    const total = winnerTotal + backupTotal;
-    if (drawEntries.length < total) {
-      Alert.alert('Eksik katılımcı', `Toplam ${total} kişi seçmek için en az ${total} giriş olmalı.`);
-      return;
-    }
-
-    const pool = [...drawEntries];
-    const chosen: string[] = [];
-    while (chosen.length < total) {
-      const index = Math.floor(Math.random() * pool.length);
-      chosen.push(pool[index]);
-      pool.splice(index, 1);
-    }
-    const winners = chosen.slice(0, winnerTotal);
-    const backups = chosen.slice(winnerTotal);
-    const historyItem = createHistoryItem('normal', winners, backups, drawEntries.length);
-    setState((prev) => ({
-      ...prev,
-      winners,
-      backups,
-      wheelResult: winners[0] ? `Kazanan: ${winners[0]}` : null,
-    }));
-    appendHistoryItem(historyItem);
-  };
-
-  const scheduleWheelTicks = (durationMs: number) => {
-    if (tickTimerRef.current) clearTimeout(tickTimerRef.current);
-    const startedAt = Date.now();
-    const tick = () => {
-      const progress = Math.min(1, (Date.now() - startedAt) / durationMs);
-      Vibration.vibrate(progress > 0.85 ? 18 : 9);
-      if (progress < 0.97) {
-        tickTimerRef.current = setTimeout(tick, 48 + Math.round((progress ** 2.2) * 260));
-      }
-    };
-    tick();
-  };
-
-  const spinWheel = () => {
-    if (wheelSpinning) return;
-    if (drawEntries.length < 2) {
-      Alert.alert('Eksik katılımcı', 'Çark için en az 2 giriş olmalı.');
-      return;
-    }
-
-    const winnerIndex = Math.floor(Math.random() * drawEntries.length);
-    const anglePerSector = 360 / drawEntries.length;
-    const targetSectorMidAngle = (winnerIndex * anglePerSector) + (anglePerSector / 2);
-    const finalOffset = (360 - targetSectorMidAngle) % 360;
-    const fullSpins = 5 + Math.floor(Math.random() * 4);
-    const totalRotation = (fullSpins * 360) + finalOffset;
-    const durationMs = 5200;
-
-    setWheelSpinning(true);
-    setWinnerModal(null);
-    setState((prev) => ({ ...prev, drawMode: 'wheel', winners: [], backups: [], wheelResult: 'Çark dönüyor...' }));
-    spinValue.setValue(0);
-    scheduleWheelTicks(durationMs);
-
-    Animated.timing(spinValue, {
-      toValue: totalRotation,
-      duration: durationMs,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => {
-      if (tickTimerRef.current) clearTimeout(tickTimerRef.current);
-      const winner = drawEntries[winnerIndex];
-      const historyItem = createHistoryItem('wheel', [winner], [], drawEntries.length);
-      Vibration.vibrate([0, 70, 40, 110]);
-      setWheelSpinning(false);
-      setWinnerModal(winner);
-      setState((prev) => ({
-        ...prev,
-        winners: [winner],
-        backups: [],
-        wheelResult: `Çark sonucu: ${winner}`,
-      }));
-      appendHistoryItem(historyItem);
-    });
-  };
-
-  const addCinemaEntries = () => {
-    if (filteredCinemaPool.length === 0) {
-      Alert.alert('Sonuç yok', 'Seçilen kriterlerde sinema kaydı bulunamadı.');
-      return;
-    }
-    const current = state.entries.split('\n').map((item) => item.trim()).filter(Boolean);
-    const imported = filteredCinemaPool.map(mapCinemaItemToEntryLine);
-    const merged = Array.from(new Set([...current, ...imported]));
-    setState((prev) => ({
-      ...prev,
-      entries: merged.join('\n'),
-      winners: [],
-      backups: [],
-      wheelResult: `${imported.length} sinema kaydı çekiliş listesine aktarıldı.`,
-    }));
-    setCinemaModalVisible(false);
-  };
-
-  const clearResults = () => setState((prev) => ({ ...prev, winners: [], backups: [], wheelResult: null }));
-
-  const clearEverything = () => {
-    Alert.alert('Liste temizlensin mi?', 'Katılımcı listesi ve ekrandaki sonuçlar temizlenir. Geçmiş korunur.', [
-      { text: 'Vazgeç', style: 'cancel' },
-      {
-        text: 'Temizle',
-        style: 'destructive',
-        onPress: () => setState((prev) => ({ ...getInitialState(), duplicateMode, history: prev.history || [] })),
-      },
-    ]);
-  };
-
-  const removeWinnerFromEntries = () => {
-    if (!winnerModal) return;
-    let removed = false;
-    const nextEntries = state.entries
-      .split('\n')
-      .filter((item) => {
-        if (!removed && item.trim() === winnerModal.trim()) {
-          removed = true;
-          return false;
-        }
-        return true;
-      })
-      .join('\n');
-    setState((prev) => ({
-      ...prev,
-      entries: nextEntries,
-      winners: [],
-      backups: [],
-      wheelResult: removed ? 'Kazanan listeden silindi.' : prev.wheelResult,
-    }));
-    setWinnerModal(null);
-  };
-
-  const restoreHistoryEntries = (item: CekilisHistoryItem) => {
-    const fallback = [...item.winners, ...item.backups].filter(Boolean).join('\n');
-    const entries = item.entriesSnapshot?.trim() ? item.entriesSnapshot : fallback;
-    if (!entries) return;
+  /** Saves the result and its history entry immediately (no debounce). */
+  const commitDraw = (item: CekilisHistoryItem) => {
+    persistNowRef.current = true;
     setState((prev) => ({
       ...prev,
       drawMode: item.mode,
-      entries,
-      winners: [],
-      backups: [],
-      wheelResult: 'Kayıtlı çekiliş listeye geri alındı.',
+      winners: item.winners,
+      backups: item.backups,
+      wheelResult: item.winners.length ? `Kazanan: ${item.winners.join(', ')}` : null,
+      lastDrawId: item.id,
+      lastDrawMode: item.mode,
+      lastDrawAt: item.createdAt,
+      history: capHistory([item, ...(prev.history || [])]),
     }));
   };
 
-  const toggleHistorySaved = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      history: (prev.history || []).map((item) => item.id === id ? { ...item, saved: !item.saved } : item),
-    }));
-  };
-
-  const deleteHistoryItem = (id: string) => {
-    setState((prev) => ({ ...prev, history: (prev.history || []).filter((item) => item.id !== id) }));
-  };
-
-  const clearUnsavedHistory = () => {
-    setState((prev) => ({ ...prev, history: (prev.history || []).filter((item) => item.saved) }));
-  };
-
-  const renderWheel = () => {
-    if (drawEntries.length === 0) {
-      return (
-        <View style={[styles.wheelEmpty, { width: wheelSize, height: wheelSize }]}>
-          <Ionicons name="radio-button-off-outline" size={42} color="#48566c" />
-          <Text style={styles.mutedText}>Çark için listeye isim ekle.</Text>
-        </View>
-      );
+  const runNormalDraw = (entriesText = state.entries) => {
+    if (runRef.current) return;
+    const pool = buildCandidates(parseEntries(entriesText), duplicateMode);
+    if (pool.length === 0) {
+      showSnackbar({ message: tx('Önce katılımcı ekle.', 'Add some entries first.'), tone: 'error' });
+      return;
     }
-    const anglePerSector = 360 / drawEntries.length;
-    const rotate = spinValue.interpolate({ inputRange: [0, 360], outputRange: ['0deg', '360deg'] });
+    if (requestedTotal > pool.length) {
+      showSnackbar({
+        message: tx(
+          `${winnerCount} asıl + ${backupCount} yedek için en az ${requestedTotal} farklı isim gerekli (şu an ${pool.length}).`,
+          `${winnerCount} winners + ${backupCount} backups need at least ${requestedTotal} different names (now ${pool.length}).`,
+        ),
+        tone: 'error',
+      });
+      return;
+    }
+    const chosen = pickWeightedUnique(pool, requestedTotal).map((item) => item.name);
+    const item = buildHistoryItem('normal', chosen.slice(0, winnerCount), chosen.slice(winnerCount), pool.length, entriesText);
+    commitDraw(item);
+    if (hapticsRef.current) haptic('success');
+    AccessibilityInfo.announceForAccessibility(`${tx('Kazanan', 'Winner')}: ${item.winners.join(', ')}`);
+  };
 
-    return (
-      <View style={[styles.wheelStage, { width: wheelSize, height: wheelSize + 28 }]}>
-        <View style={styles.pointer} />
-        <Animated.View style={{ transform: [{ rotate }] }}>
-          <Pressable onPress={spinWheel} disabled={wheelSpinning}>
-            <Svg height={wheelSize} width={wheelSize} viewBox={`0 0 ${wheelSize} ${wheelSize}`}>
-              {drawEntries.map((entry, index) => {
-                const startAngle = index * anglePerSector;
-                const endAngle = (index + 1) * anglePerSector;
-                const centerAngle = startAngle + (anglePerSector / 2);
-                const textPoint = getPoint(wheelCenter, labelRadius, centerAngle);
-                const label = entry.length > wheelMaxChars ? `${entry.slice(0, Math.max(2, wheelMaxChars - 1))}...` : entry;
-                return (
-                  <G key={`${entry}-${index}`}>
-                    <Path
-                      d={getSlicePath(wheelCenter, innerRadius, outerRadius, startAngle, endAngle)}
-                      fill={WHEEL_COLORS[index % WHEEL_COLORS.length]}
-                      stroke="rgba(0,0,0,0.22)"
-                      strokeWidth={1}
-                    />
-                    <SvgText
-                      x={textPoint.x}
-                      y={textPoint.y}
-                      fill="#fff"
-                      fontSize={wheelFontSize}
-                      fontWeight="800"
-                      textAnchor="middle"
-                      alignmentBaseline="middle"
-                      transform={`rotate(${centerAngle}, ${textPoint.x}, ${textPoint.y})`}
-                    >
-                      {label}
-                    </SvgText>
-                  </G>
-                );
-              })}
-              <Circle cx={wheelCenter} cy={wheelCenter} r={innerRadius + 8} fill="#0b0f14" />
-              <Circle cx={wheelCenter} cy={wheelCenter} r={innerRadius} fill="#f4f7fb" />
-            </Svg>
-          </Pressable>
-        </Animated.View>
-      </View>
+  const finishSpin = (run: SpinRun) => {
+    if (runRef.current !== run) return;
+    runRef.current = null;
+    if (run.raf !== null) cancelAnimationFrame(run.raf);
+    if (run.fallback) clearTimeout(run.fallback);
+    rotationRef.current = run.to;
+    rotationValue.setValue(run.to);
+    const winnerName = run.candidates[getSliceIndexAtRotation(run.to, run.slices)]?.name || '';
+    tickerRef.current?.setText(winnerName);
+    setSpin(null);
+    setCekilisSpinActive(false);
+    if (hapticsRef.current) haptic('success');
+    AccessibilityInfo.announceForAccessibility(`${tx('Kazanan', 'Winner')}: ${winnerName}`);
+    if (reloadPendingRef.current) {
+      reloadPendingRef.current = false;
+      void reloadFromStorage();
+    }
+  };
+
+  const spinFrame = (run: SpinRun) => {
+    if (runRef.current !== run) return;
+    const now = Date.now();
+    const progress = Math.min(1, Math.max(0, (now - run.startedAt) / run.duration));
+    const angle = run.from + ((run.to - run.from) * spinEasing(progress));
+    const index = getSliceIndexAtRotation(angle, run.slices);
+    if (index !== run.lastIndex) {
+      run.lastIndex = index;
+      if (now - run.lastTickerAt >= MIN_TICKER_INTERVAL_MS || progress > 0.9) {
+        run.lastTickerAt = now;
+        tickerRef.current?.setText(run.candidates[index]?.name || '');
+      }
+      if (hapticsRef.current && now - run.lastHapticAt >= MIN_HAPTIC_INTERVAL_MS) {
+        run.lastHapticAt = now;
+        haptic('selection');
+      }
+    }
+    if (progress < 1) run.raf = requestAnimationFrame(() => spinFrame(run));
+  };
+
+  const spinWheel = (entriesText = state.entries) => {
+    if (runRef.current) return;
+    const pool = buildCandidates(parseEntries(entriesText), duplicateMode);
+    if (pool.length < 2) {
+      showSnackbar({ message: tx('Çark için en az 2 farklı isim gerekli.', 'The wheel needs at least 2 different names.'), tone: 'error' });
+      return;
+    }
+    const slices = computeWheelSlices(pool.map((item) => item.weight));
+    // The winner is decided and saved now; the animation only reveals it.
+    const winnerIndex = pickWeightedIndex(pool.map((item) => item.weight));
+    const from = rotationRef.current;
+    const { rotation: to } = computeSpinTarget(from, slices[winnerIndex]);
+    const item = buildHistoryItem('wheel', [pool[winnerIndex].name], [], pool.length, entriesText);
+    commitDraw(item);
+    setCekilisSpinActive(true);
+    const run: SpinRun = {
+      drawId: item.id,
+      candidates: pool,
+      slices,
+      from,
+      to,
+      startedAt: Date.now(),
+      duration: CEKILIS_SPIN_DURATION_MS,
+      lastIndex: -1,
+      lastHapticAt: 0,
+      lastTickerAt: 0,
+      raf: null,
+      fallback: null,
+      animation: null,
+    };
+    runRef.current = run;
+    setSpin({ drawId: item.id, candidates: pool });
+    // Continue from the current angle (never snap back to 0).
+    rotationValue.setValue(from);
+    const animation = Animated.timing(rotationValue, {
+      toValue: to,
+      duration: CEKILIS_SPIN_DURATION_MS,
+      easing: spinEasing,
+      useNativeDriver: true,
+    });
+    run.animation = animation;
+    // Reveal whether or not the animation finished; finishSpin ignores stale runs.
+    animation.start(() => finishSpin(run));
+    run.raf = requestAnimationFrame(() => spinFrame(run));
+    run.fallback = setTimeout(() => finishSpin(run), CEKILIS_SPIN_DURATION_MS + 800);
+  };
+
+  const runPrimary = () => {
+    if (state.drawMode === 'wheel') spinWheel();
+    else runNormalDraw();
+  };
+
+  const removeWinnersAndRedraw = () => {
+    if (runRef.current || !state.winners.length) return;
+    const keys = new Set(state.winners.map(normalizeNameKey));
+    const before = state.entries;
+    const removedLines = before.split('\n').filter((raw) => {
+      const line = parseEntries(raw)[0];
+      return line ? keys.has(line.key) : false;
+    });
+    const { text: after, removed } = removeNamesFromText(before, keys);
+    if (!removed) {
+      showSnackbar(tx('Kazanan artık listede değil.', 'The winner is no longer in the list.'));
+      return;
+    }
+    setState((prev) => ({ ...prev, entries: after }));
+    showSnackbar({
+      message: state.winners.length === 1
+        ? tx(`"${state.winners[0]}" listeden çıkarıldı.`, `"${state.winners[0]}" removed from the list.`)
+        : tx(`${state.winners.length} kazanan listeden çıkarıldı.`, `${state.winners.length} winners removed from the list.`),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => updateCekilisState((prev) => {
+          if (prev.entries === after) return { ...prev, entries: before };
+          const present = new Set(parseEntries(prev.entries).map((line) => line.key));
+          const restored = removedLines.filter((raw) => {
+            const line = parseEntries(raw)[0];
+            return line ? !present.has(line.key) : false;
+          });
+          if (!restored.length) return prev;
+          const base = prev.entries.replace(/\s+$/, '');
+          return { ...prev, entries: base ? `${base}\n${restored.join('\n')}` : restored.join('\n') };
+        }),
+      },
+    });
+    const remaining = buildCandidates(parseEntries(after), duplicateMode);
+    if (state.drawMode === 'wheel') {
+      if (remaining.length >= 2) spinWheel(after);
+      // Too few names left to spin: the removed winner must not stay on screen as the result.
+      else setState((prev) => ({ ...prev, winners: [], backups: [], wheelResult: null }));
+    } else if (remaining.length >= requestedTotal) {
+      runNormalDraw(after);
+    } else {
+      setState((prev) => ({ ...prev, winners: [], backups: [], wheelResult: null }));
+    }
+  };
+
+  const clearResult = () => {
+    if (runRef.current) return;
+    setState((prev) => ({ ...prev, winners: [], backups: [], wheelResult: null, lastDrawId: undefined }));
+  };
+
+  const resultText = () => {
+    const date = new Date(state.lastDrawAt || Date.now()).toLocaleString(dateLocale);
+    const lines = [`${tx('Çekiliş sonucu', 'Draw result')} (${state.lastDrawMode === 'wheel' ? tx('çark', 'wheel') : tx('normal', 'normal')}) · ${date}`];
+    if (state.winners.length === 1) lines.push(`${tx('Kazanan', 'Winner')}: ${state.winners[0]}`);
+    else if (state.winners.length > 1) {
+      lines.push(`${tx('Kazananlar', 'Winners')}:`);
+      state.winners.forEach((name, index) => lines.push(`${index + 1}. ${name}`));
+    }
+    if (state.backups.length) {
+      lines.push(`${tx('Yedekler', 'Backups')}:`);
+      state.backups.forEach((name, index) => lines.push(`${index + 1}. ${name}`));
+    }
+    return lines.join('\n');
+  };
+
+  const shareText = async (message: string) => {
+    try {
+      await Share.share({ message });
+    } catch {
+      showSnackbar({ message: tx('Paylaşılamadı.', 'Could not share.'), tone: 'error' });
+    }
+  };
+
+  const copyToClipboard = async (message: string, successText: string) => {
+    try {
+      await Clipboard.setStringAsync(message);
+      showSnackbar({ message: successText, tone: 'success' });
+    } catch {
+      showSnackbar({ message: tx('Kopyalanamadı.', 'Could not copy.'), tone: 'error' });
+    }
+  };
+
+  // -------------------------------------------------------------------------------------------
+  // List editing
+  // -------------------------------------------------------------------------------------------
+
+  const exportList = () => {
+    const payload = state.entries.split('\n').map((line) => line.trim()).filter(Boolean).join('\n');
+    if (!payload) return;
+    Alert.alert(tx('Listeyi dışa aktar', 'Export list'), tx(`${payload.split('\n').length} satır`, `${payload.split('\n').length} lines`), [
+      { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
+      { text: tx('Kopyala', 'Copy'), onPress: () => { void copyToClipboard(payload, tx('Liste kopyalandı.', 'List copied.')); } },
+      { text: tx('Paylaş', 'Share'), onPress: () => { void shareText(payload); } },
+    ]);
+  };
+
+  const clearList = () => {
+    if (runRef.current || !state.entries.trim()) return;
+    Alert.alert(
+      tx('Liste temizlensin mi?', 'Clear the list?'),
+      tx('Katılımcı listesi ve ekrandaki sonuç temizlenir. Geçmiş ve ayarlar korunur.', 'The entry list and the current result are cleared. History and settings are kept.'),
+      [
+        { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
+        {
+          text: tx('Temizle', 'Clear'),
+          style: 'destructive',
+          onPress: () => {
+            const current = stateRef.current;
+            const snapshot = { entries: current.entries, winners: current.winners, backups: current.backups, wheelResult: current.wheelResult, lastDrawId: current.lastDrawId };
+            setState((prev) => ({ ...prev, entries: '', winners: [], backups: [], wheelResult: null, lastDrawId: undefined }));
+            showSnackbar({
+              message: tx('Liste temizlendi.', 'List cleared.'),
+              action: { label: tx('Geri al', 'Undo'), onAction: () => updateCekilisState((prev) => (prev.entries.trim() ? prev : { ...prev, ...snapshot })) },
+            });
+          },
+        },
+      ],
     );
   };
 
+  const setWeight = (key: string, weight: number) => {
+    if (runRef.current) return;
+    const next = Math.min(CEKILIS_MAX_WEIGHT, Math.max(1, weight));
+    buzz();
+    setState((prev) => ({ ...prev, entries: setNameWeightInText(prev.entries, key, next) }));
+  };
+
+  const importCinema = (picks: CinemaImportPick[]) => {
+    if (runRef.current) return;
+    const before = state.entries;
+    const { text: after, added } = appendNamesToText(before, picks.map((pick) => pick.title));
+    setCinemaVisible(false);
+    if (!added) {
+      showSnackbar(tx('Bu başlıkların hepsi zaten listede.', 'All of these titles are already in the list.'));
+      return;
+    }
+    const currentKeys = new Set(parseEntries(after).map((line) => line.key));
+    setState((prev) => {
+      const links: Record<string, string> = {};
+      Object.entries(prev.cinemaLinks || {}).forEach(([key, id]) => { if (currentKeys.has(key)) links[key] = id; });
+      picks.forEach((pick) => { links[normalizeNameKey(pick.title)] = pick.id; });
+      return { ...prev, entries: after, cinemaLinks: links };
+    });
+    showSnackbar({
+      message: tx(`${added} başlık listeye eklendi.`, `${added} titles added to the list.`),
+      tone: 'success',
+      action: { label: tx('Geri al', 'Undo'), onAction: () => updateCekilisState((prev) => (prev.entries === after ? { ...prev, entries: before } : prev)) },
+    });
+  };
+
+  const simplifyLegacyLines = () => {
+    if (runRef.current) return;
+    const before = state.entries;
+    const after = simplifyLegacyCinemaLines(before);
+    setState((prev) => ({ ...prev, entries: after }));
+    showSnackbar({
+      message: tx(`${legacyCinemaLineCount} sinema satırı sadeleştirildi.`, `${legacyCinemaLineCount} cinema lines simplified.`),
+      action: { label: tx('Geri al', 'Undo'), onAction: () => updateCekilisState((prev) => (prev.entries === after ? { ...prev, entries: before } : prev)) },
+    });
+  };
+
+  // -------------------------------------------------------------------------------------------
+  // History
+  // -------------------------------------------------------------------------------------------
+
+  const getHistoryEntries = (item: CekilisHistoryItem) => {
+    const fallback = [...(item.winners || []), ...(item.backups || [])].filter(Boolean).join('\n');
+    return item.entriesSnapshot?.trim() ? item.entriesSnapshot : fallback;
+  };
+
+  const applyHistoryEntries = (item: CekilisHistoryItem) => {
+    if (runRef.current) return;
+    const entries = getHistoryEntries(item);
+    if (!entries) return;
+    const current = stateRef.current;
+    const snapshot = { entries: current.entries, winners: current.winners, backups: current.backups, wheelResult: current.wheelResult, lastDrawId: current.lastDrawId, drawMode: current.drawMode };
+    setState((prev) => ({ ...prev, drawMode: item.mode === 'wheel' ? 'wheel' : 'normal', entries, winners: [], backups: [], wheelResult: null, lastDrawId: undefined }));
+    showSnackbar({
+      message: tx('Çekilişin listesi geri yüklendi.', 'Draw list restored.'),
+      action: { label: tx('Geri al', 'Undo'), onAction: () => updateCekilisState((prev) => (prev.entries === entries ? { ...prev, ...snapshot } : prev)) },
+    });
+  };
+
+  const requestRestore = (item: CekilisHistoryItem) => {
+    const entries = getHistoryEntries(item);
+    if (!entries || runRef.current) return;
+    if (state.entries.trim() && state.entries.trim() !== entries.trim()) {
+      Alert.alert(
+        tx('Katılımcı listesi değiştirilsin mi?', 'Replace the entry list?'),
+        tx(`Mevcut ${parsedLines.length} satırlık liste bu çekilişin listesiyle değiştirilecek. "Geri al" ile dönebilirsin.`, `The current ${parsedLines.length}-line list will be replaced. You can undo it.`),
+        [
+          { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
+          { text: tx('Değiştir', 'Replace'), onPress: () => applyHistoryEntries(item) },
+        ],
+      );
+      return;
+    }
+    applyHistoryEntries(item);
+  };
+
+  const toggleSaved = (id: string) => {
+    buzz();
+    setState((prev) => ({ ...prev, history: (prev.history || []).map((item) => (item.id === id ? { ...item, saved: !item.saved } : item)) }));
+  };
+
+  const commitRename = () => {
+    const target = renameTarget;
+    setRenameTarget(null);
+    if (!target) return;
+    const clean = renameDraft.replace(/\s+/g, ' ').trim().slice(0, 60);
+    setState((prev) => ({
+      ...prev,
+      history: (prev.history || []).map((item) => {
+        if (item.id !== target.id) return item;
+        if (!clean) {
+          const next = { ...item };
+          delete next.label;
+          return next;
+        }
+        // Naming a draw also saves it, so it is never pruned automatically.
+        return { ...item, label: clean, saved: true };
+      }),
+    }));
+  };
+
+  const restoreHistoryItems = (items: CekilisHistoryItem[]) => updateCekilisState((prev) => {
+    const current = prev.history || [];
+    const ids = new Set(current.map((item) => item.id));
+    const missing = items.filter((item) => !ids.has(item.id));
+    if (!missing.length) return prev;
+    return { ...prev, history: capHistory([...current, ...missing]) };
+  });
+
+  const deleteHistoryItem = (id: string) => {
+    const removed = history.filter((item) => item.id === id);
+    setState((prev) => ({ ...prev, history: (prev.history || []).filter((item) => item.id !== id) }));
+    if (removed.length) {
+      showSnackbar({
+        message: tx('Çekiliş geçmişten silindi.', 'Draw deleted from history.'),
+        action: { label: tx('Geri al', 'Undo'), onAction: () => restoreHistoryItems(removed) },
+      });
+    }
+  };
+
+  const clearUnsavedHistory = () => {
+    const removed = history.filter((item) => !item.saved && item.id !== spin?.drawId);
+    if (!removed.length) return;
+    const ids = new Set(removed.map((item) => item.id));
+    setState((prev) => ({ ...prev, history: (prev.history || []).filter((item) => !ids.has(item.id)) }));
+    showSnackbar({
+      message: tx(`${removed.length} kayıtsız çekiliş temizlendi.`, `${removed.length} unsaved draws cleared.`),
+      action: { label: tx('Geri al', 'Undo'), onAction: () => restoreHistoryItems(removed) },
+    });
+  };
+
+  // -------------------------------------------------------------------------------------------
+  // Render
+  // -------------------------------------------------------------------------------------------
+
+  const setCount = (field: 'winnerCount' | 'backupCount', value: number) => {
+    const min = field === 'winnerCount' ? 1 : 0;
+    buzz();
+    setState((prev) => ({ ...prev, [field]: String(Math.min(99, Math.max(min, value))) }));
+  };
+
+  const segment = <T extends string>(options: { value: T; label: string }[], selected: T, onSelect: (value: T) => void, small = false, label?: string) => (
+    <View style={styles.segmented} accessibilityRole="radiogroup" accessibilityLabel={label}>
+      {options.map((option) => {
+        const active = option.value === selected;
+        return (
+          <Pressable
+            key={option.value}
+            onPress={() => { if (!active) { buzz(); onSelect(option.value); } }}
+            disabled={spinning}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: active, disabled: spinning }}
+            style={({ pressed }) => [styles.segment, small && styles.segmentSmall, active && styles.segmentActive, pressed && styles.pressed, spinning && !active && styles.disabled]}
+          >
+            <Text style={[styles.segmentText, small && styles.segmentTextSmall, active && styles.segmentTextActive]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier} numberOfLines={1}>
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const stepper = (value: number, min: number, max: number, onChange: (value: number) => void, label: string) => (
+    <View style={styles.stepper} accessibilityLabel={label}>
+      <Pressable
+        onPress={() => onChange(value - 1)}
+        disabled={spinning || value <= min}
+        accessibilityRole="button"
+        accessibilityLabel={tx(`${label}: azalt`, `${label}: decrease`)}
+        style={({ pressed }) => [styles.stepperButton, (spinning || value <= min) && styles.disabled, pressed && styles.pressed]}
+      >
+        <Ionicons name="remove" size={18} color={ckColors.textPrimary} />
+      </Pressable>
+      <Text style={styles.stepperValue} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{value}</Text>
+      <Pressable
+        onPress={() => onChange(value + 1)}
+        disabled={spinning || value >= max}
+        accessibilityRole="button"
+        accessibilityLabel={tx(`${label}: artır`, `${label}: increase`)}
+        style={({ pressed }) => [styles.stepperButton, (spinning || value >= max) && styles.disabled, pressed && styles.pressed]}
+      >
+        <Ionicons name="add" size={18} color={ckColors.textPrimary} />
+      </Pressable>
+    </View>
+  );
+
+  const roundButton = (icon: keyof typeof Ionicons.glyphMap, label: string, onPress: () => void, disabled = false, active = false, danger = false) => (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={4}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled, selected: active }}
+      style={({ pressed }) => [styles.roundButton, active && styles.roundButtonActive, disabled && styles.disabled, pressed && styles.pressed]}
+    >
+      <Ionicons name={icon} size={18} color={danger ? ckColors.dangerText : active ? ckColors.chipActiveText : ckColors.chipText} />
+    </Pressable>
+  );
+
+  const duplicateHelp = duplicateMode === 'weighted'
+    ? tx('Aynı isim birden çok satırdaysa her satır +1 şans sayılır. Kimse iki kez kazanamaz.', 'A name on several lines gets +1 chance per line. Nobody can win twice.')
+    : tx('Aynı isim kaç kez yazılırsa yazılsın tek kişi, tek şans sayılır.', 'A repeated name always counts as one person with one chance.');
+  const primaryLabel = state.drawMode === 'wheel'
+    ? (spinning ? tx('Çark dönüyor…', 'Spinning…') : tx('Çarkı Çevir', 'Spin the Wheel'))
+    : tx('Çekilişi Yap', 'Draw');
+  const primaryDisabled = !loaded || spinning || (state.drawMode === 'wheel' ? candidates.length < 2 : candidates.length === 0 || normalShortage);
+  const tickerIdle = hasResult && state.lastDrawMode === 'wheel'
+    ? state.winners[0]
+    : wheelCandidates.length >= 2 ? tx('Çevirmeye hazır', 'Ready to spin') : tx('En az 2 isim gerekli', 'At least 2 names needed');
+
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.inner}>
-        <View style={styles.headerRow}>
-          <View style={styles.headerIcon}><Ionicons name="aperture-outline" size={22} color="#dbeafe" /></View>
-          <View>
-            <Text style={styles.header}>Çekiliş</Text>
-            <Text style={styles.subHeader}>Normal ve çarklı çekiliş aracı</Text>
-          </View>
-        </View>
+    <AppScreen contentStyle={styles.screenContent}>
+      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        <View style={styles.inner}>
+          <AppHeader title={tx('Çekiliş', 'Raffle')} icon="aperture-outline" subtitle={tx('Normal çekiliş ve çark', 'Random draw and wheel')} />
 
-        <View style={styles.summaryGrid}>
-          <View style={styles.summaryCard}><Text style={styles.summaryLabel}>Katılımcı</Text><Text style={styles.summaryValue}>{drawEntries.length}</Text></View>
-          <View style={styles.summaryCard}><Text style={styles.summaryLabel}>Benzersiz</Text><Text style={styles.summaryValue}>{uniqueEntryCount}</Text></View>
-          <View style={styles.summaryCard}><Text style={styles.summaryLabel}>Tekrar</Text><Text style={styles.summaryValue}>{duplicateEntryCount}</Text></View>
-        </View>
-
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <Text style={styles.cardTitle}>Katılımcı Listesi</Text>
-            {state.entries.trim() ? (
-              <TouchableOpacity style={styles.iconButton} onPress={clearEverything}>
-                <Ionicons name="close" size={18} color="#fff" />
-              </TouchableOpacity>
-            ) : null}
-          </View>
-          <TextInput
-            style={styles.textArea}
-            placeholder="Her satıra bir isim"
-            placeholderTextColor="#677286"
-            multiline
-            value={state.entries}
-            onChangeText={(entries) => setState((prev) => ({ ...prev, entries }))}
-          />
-          <View style={styles.row}>
-            <TouchableOpacity style={styles.secondaryButton} onPress={openCinemaModal}>
-              <Text style={styles.buttonText}>Sinema listesinden aktar</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.secondaryButton} onPress={clearResults}>
-              <Text style={styles.buttonText}>Sonuçları temizle</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Çekiliş Kontrolü</Text>
-          <View style={styles.segmented}>
-            {(['normal', 'wheel'] as DrawMode[]).map((mode) => (
-              <TouchableOpacity key={mode} style={[styles.segmentButton, state.drawMode === mode && styles.segmentButtonActive]} onPress={() => setState((prev) => ({ ...prev, drawMode: mode }))}>
-                <Text style={[styles.segmentText, state.drawMode === mode && styles.segmentTextActive]}>{mode === 'normal' ? 'Normal' : 'Çark'}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <View style={styles.inputGrid}>
-            <View style={styles.smallInputWrap}>
-              <Text style={styles.label}>Asil</Text>
-              <TextInput
-                style={styles.input}
-                keyboardType="numeric"
-                value={state.winnerCount}
-                onChangeText={(winnerCount) => setState((prev) => ({ ...prev, winnerCount: winnerCount.replace(/[^\d]/g, '') }))}
-                onBlur={() => setState((prev) => ({ ...prev, winnerCount: normalizeCountInput(prev.winnerCount, 1, Math.max(1, drawEntries.length)) }))}
-              />
-            </View>
-            <View style={styles.smallInputWrap}>
-              <Text style={styles.label}>Yedek</Text>
-              <TextInput
-                style={styles.input}
-                keyboardType="numeric"
-                value={state.backupCount}
-                onChangeText={(backupCount) => setState((prev) => ({ ...prev, backupCount: backupCount.replace(/[^\d]/g, '') }))}
-                onBlur={() => setState((prev) => ({ ...prev, backupCount: normalizeCountInput(prev.backupCount, 0, Math.max(0, drawEntries.length - 1)) }))}
-              />
-            </View>
-          </View>
-          <View style={styles.segmented}>
-            <TouchableOpacity style={[styles.segmentButton, duplicateMode === 'weighted' && styles.segmentButtonActive]} onPress={() => setState((prev) => ({ ...prev, duplicateMode: 'weighted' }))}>
-              <Text style={[styles.segmentText, duplicateMode === 'weighted' && styles.segmentTextActive]}>Tekrarlar hak</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.segmentButton, duplicateMode === 'unique' && styles.segmentButtonActive]} onPress={() => setState((prev) => ({ ...prev, duplicateMode: 'unique' }))}>
-              <Text style={[styles.segmentText, duplicateMode === 'unique' && styles.segmentTextActive]}>Tek kişi say</Text>
-            </TouchableOpacity>
-          </View>
-          {state.drawMode === 'normal' ? (
-            <TouchableOpacity style={styles.primaryButton} onPress={runNormalDraw} disabled={drawEntries.length === 0}>
-              <Text style={styles.primaryButtonText}>Çekilişi Başlat</Text>
-            </TouchableOpacity>
-          ) : null}
-          {state.wheelResult ? <Text style={styles.statusBox}>{state.wheelResult}</Text> : null}
-        </View>
-
-        {state.drawMode === 'wheel' ? (
+          {/* ------------------------------------------------------------- Katılımcılar */}
           <View style={styles.card}>
-            <Text style={styles.cardTitle}>Çark Sahnesi</Text>
-            <Text style={styles.mutedText}>{drawEntries.length} katılımcı çarkta. Ortasına basınca da döner.</Text>
-            {renderWheel()}
-            <TouchableOpacity style={[styles.primaryButton, wheelSpinning && styles.buttonDisabled]} onPress={spinWheel} disabled={wheelSpinning || drawEntries.length < 2}>
-              <Text style={styles.primaryButtonText}>{wheelSpinning ? 'Çark dönüyor...' : 'Çarkı Çevir'}</Text>
-            </TouchableOpacity>
-            <View style={styles.nameCloud}>
-              {drawEntries.slice(0, 80).map((entry, index) => <Text key={`${entry}-${index}`} style={styles.namePill}>{entry}</Text>)}
-            </View>
-          </View>
-        ) : null}
-
-        {state.drawMode === 'normal' ? (
-          <View style={styles.resultsGrid}>
-            <View style={styles.resultCard}>
-              <Text style={styles.cardTitle}>Kazananlar</Text>
-              {state.winners.length === 0 ? <Text style={styles.mutedText}>Henüz kazanan yok.</Text> : null}
-              {state.winners.map((item, index) => <Text key={`${item}-${index}`} style={styles.resultText}>{index + 1}. {item}</Text>)}
-            </View>
-            <View style={styles.resultCard}>
-              <Text style={styles.cardTitle}>Yedekler</Text>
-              {state.backups.length === 0 ? <Text style={styles.mutedText}>Henüz yedek yok.</Text> : null}
-              {state.backups.map((item, index) => <Text key={`${item}-${index}`} style={styles.resultText}>{index + 1}. {item}</Text>)}
-            </View>
-          </View>
-        ) : null}
-
-        <View style={styles.card}>
-          <View style={styles.cardHead}>
-            <Text style={styles.cardTitle}>Çekiliş Geçmişi</Text>
-            <View style={styles.rowCompact}>
-              <Text style={styles.savedChip}>{savedHistory.length} kayıtlı</Text>
-              <TouchableOpacity style={styles.secondarySmallButton} onPress={clearUnsavedHistory} disabled={unsavedHistory.length === 0}>
-                <Text style={styles.buttonText}>Kayıtsızları temizle</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-          {drawHistory.length === 0 ? <Text style={styles.mutedText}>Henüz çekiliş geçmişi yok.</Text> : null}
-          {drawHistory.map((item) => (
-            <View key={item.id} style={[styles.historyItem, item.saved && styles.historyItemSaved]}>
-              <Text style={styles.historyTitle}>{item.mode === 'wheel' ? 'Çarklı çekiliş' : 'Normal çekiliş'} • {new Date(item.createdAt).toLocaleString('tr-TR')}</Text>
-              <Text style={styles.historyMeta}>{item.winners.join(', ') || 'Kazanan yok'}{item.backups.length ? ` • Yedek: ${item.backups.join(', ')}` : ''}</Text>
-              <Text style={styles.historyMeta}>{item.entryCount} katılımcı • {item.duplicateMode === 'unique' ? 'tekrarlar tek kişi' : 'tekrarlar ekstra hak'}</Text>
-              <View style={styles.row}>
-                <TouchableOpacity style={styles.secondarySmallButton} onPress={() => restoreHistoryEntries(item)}><Text style={styles.buttonText}>Listeye Al</Text></TouchableOpacity>
-                <TouchableOpacity style={[styles.secondarySmallButton, item.saved && styles.primarySmallButton]} onPress={() => toggleHistorySaved(item.id)}><Text style={styles.buttonText}>{item.saved ? 'Kayıtlı' : 'Kaydet'}</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.dangerSmallButton} onPress={() => deleteHistoryItem(item.id)}><Text style={styles.buttonText}>Sil</Text></TouchableOpacity>
+            <View style={styles.cardHead}>
+              <View style={styles.titleRow}>
+                <Text style={styles.cardTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Katılımcılar', 'Entries')}</Text>
+                <Text style={styles.countBadge} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidates.length}</Text>
+              </View>
+              <View style={styles.headActions}>
+                {roundButton('film-outline', tx('Sinema listesinden aktar', 'Import from cinema list'), () => setCinemaVisible(true), spinning)}
+                {roundButton('share-outline', tx('Listeyi dışa aktar', 'Export list'), exportList, !parsedLines.length)}
+                {roundButton('trash-outline', tx('Listeyi temizle', 'Clear list'), clearList, spinning || !state.entries.trim(), false, true)}
               </View>
             </View>
-          ))}
+
+            {legacyCinemaLineCount > 0 ? (
+              <View style={styles.notice}>
+                <Text style={styles.noticeText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx(
+                    `${legacyCinemaLineCount} satır eski sinema biçiminde ("Başlık [Film] (2014) - Tür • IMDb"). Çarkta sadece başlık görünsün mü?`,
+                    `${legacyCinemaLineCount} lines use the old cinema format ("Title [Film] (2014) - Genre • IMDb"). Keep only the title?`,
+                  )}
+                </Text>
+                <Pressable onPress={simplifyLegacyLines} disabled={spinning} accessibilityRole="button" style={({ pressed }) => [styles.smallButton, pressed && styles.pressed]}>
+                  <Text style={styles.smallButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sadece başlık', 'Title only')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {segment(
+              [{ value: 'list', label: tx('Liste', 'List') }, { value: 'weights', label: tx('Ağırlıklar ve şans', 'Weights & odds') }],
+              entriesView,
+              setEntriesView,
+              true,
+              tx('Liste görünümü', 'List view'),
+            )}
+
+            {entriesView === 'list' ? (
+              <>
+                <TextInput
+                  style={[styles.textArea, spinning && styles.textAreaLocked]}
+                  placeholder={tx('Her satıra bir isim\nAli\nAyşe x2\nMehmet | 3', 'One name per line\nAli\nAyşe x2\nMehmet | 3')}
+                  placeholderTextColor={ckColors.textMuted}
+                  multiline
+                  editable={!spinning && loaded}
+                  autoCorrect={false}
+                  autoCapitalize="words"
+                  value={state.entries}
+                  onChangeText={(entries) => { if (!runRef.current) setState((prev) => ({ ...prev, entries })); }}
+                  onBlur={flushSave}
+                  accessibilityLabel={tx('Katılımcı listesi, her satıra bir isim', 'Entry list, one name per line')}
+                  maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+                />
+                <View style={styles.metaRow}>
+                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{parsedLines.length}</Text><Text style={styles.metaChipText}>{tx('satır', 'lines')}</Text></View>
+                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{candidates.length}</Text><Text style={styles.metaChipText}>{tx('kişi', 'people')}</Text></View>
+                  {duplicateLineCount > 0 ? (
+                    <View style={[styles.metaChip, styles.metaChipWarn]}><Text style={styles.metaChipStrong}>{duplicateLineCount}</Text><Text style={styles.metaChipText}>{tx('tekrar', 'repeats')}</Text></View>
+                  ) : null}
+                  {hasCustomWeights ? <View style={styles.metaChip}><Text style={styles.metaChipText}>{tx('özel ağırlık var', 'custom weights')}</Text></View> : null}
+                </View>
+                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {duplicateHelp} {tx('Ağırlık için', 'For weights use')} <Text style={styles.code}>Ali x3</Text> {tx('veya', 'or')} <Text style={styles.code}>Ali | 3</Text>.
+                </Text>
+              </>
+            ) : (
+              <View style={styles.weightList}>
+                {candidates.length === 0 ? <Text style={styles.emptyText}>{tx('Listede isim yok.', 'No names in the list.')}</Text> : null}
+                {candidates.map((candidate) => {
+                  const percent = totalWeight ? (candidate.weight / totalWeight) * 100 : 0;
+                  return (
+                    <View key={candidate.key} style={styles.weightRow}>
+                      <View style={styles.weightName}>
+                        <Text style={styles.weightNameText} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidate.name}</Text>
+                        {candidate.lineCount > 1 ? <Text style={styles.weightSub}>{tx(`${candidate.lineCount} satır`, `${candidate.lineCount} lines`)}</Text> : null}
+                        <View style={styles.weightBarTrack}><View style={[styles.weightBarFill, { width: `${Math.max(2, Math.min(100, percent))}%` }]} /></View>
+                      </View>
+                      <Text style={styles.weightPercent} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>%{formatChancePercent(candidate.weight, totalWeight, dateLocale)}</Text>
+                      {stepper(candidate.weight, 1, CEKILIS_MAX_WEIGHT, (value) => setWeight(candidate.key, value), tx(`${candidate.name} ağırlığı`, `${candidate.name} weight`))}
+                    </View>
+                  );
+                })}
+                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx('Yüzde, tek çekimde kazanma şansıdır. Ağırlığı değiştirmek o ismin tekrar satırlarını tek satırda birleştirir.', 'The percentage is the chance to win a single pick. Changing a weight merges that name’s repeated lines into one.')}
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {/* ------------------------------------------------------------- Çekiliş */}
+          <View style={styles.card}>
+            <View style={styles.cardHead}>
+              <Text style={styles.cardTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Çekiliş', 'Draw')}</Text>
+              <Pressable
+                onPress={toggleHaptics}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: hapticsEnabled }}
+                accessibilityLabel={tx('Titreşim', 'Vibration')}
+                style={({ pressed }) => [styles.smallButton, hapticsEnabled && styles.roundButtonActive, pressed && styles.pressed]}
+              >
+                <Ionicons name={hapticsEnabled ? 'phone-portrait-outline' : 'remove-circle-outline'} size={16} color={hapticsEnabled ? ckColors.chipActiveText : ckColors.textMuted} />
+                <Text style={[styles.smallButtonText, !hapticsEnabled && { color: ckColors.textMuted }]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {hapticsEnabled ? tx('Titreşim açık', 'Vibration on') : tx('Titreşim kapalı', 'Vibration off')}
+                </Text>
+              </Pressable>
+            </View>
+
+            {segment(
+              [{ value: 'normal', label: tx('Normal çekiliş', 'Random draw') }, { value: 'wheel', label: tx('Çark', 'Wheel') }],
+              state.drawMode,
+              (mode) => setState((prev) => ({ ...prev, drawMode: mode })),
+              false,
+              tx('Çekiliş modu', 'Draw mode'),
+            )}
+
+            <View style={styles.panel}>
+              {state.drawMode === 'normal' ? (
+                <View style={styles.countsRow}>
+                  <View style={styles.countItem}>
+                    <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Asıl', 'Winners')}</Text>
+                    {stepper(winnerCount, 1, 99, (value) => setCount('winnerCount', value), tx('Asıl sayısı', 'Winner count'))}
+                  </View>
+                  <View style={styles.countItem}>
+                    <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Yedek', 'Backups')}</Text>
+                    {stepper(backupCount, 0, 99, (value) => setCount('backupCount', value), tx('Yedek sayısı', 'Backup count'))}
+                  </View>
+                </View>
+              ) : (
+                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx('Çark tek kazanan seçer; dilim boyu kazanma şansıyla orantılıdır. "Çıkar ve tekrar çevir" ile sıradakini seç.', 'The wheel picks one winner; slice size matches the odds. Use "Remove & spin again" for the next one.')}
+                </Text>
+              )}
+              <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Tekrarlanan isimler', 'Repeated names')}</Text>
+              {segment(
+                [{ value: 'weighted', label: tx('Ekstra hak', 'Extra chance') }, { value: 'unique', label: tx('Tek kişi say', 'Count once') }],
+                duplicateMode,
+                (mode) => setState((prev) => ({ ...prev, duplicateMode: mode })),
+                true,
+                tx('Tekrarlanan isimler', 'Repeated names'),
+              )}
+              {normalShortage ? (
+                <Text style={styles.warning} accessibilityRole="alert" maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx(`${requestedTotal} kişi seçmek için en az ${requestedTotal} farklı isim gerekli; listede ${candidates.length} var.`, `Picking ${requestedTotal} needs at least ${requestedTotal} different names; the list has ${candidates.length}.`)}
+                </Text>
+              ) : null}
+            </View>
+
+            {state.drawMode === 'wheel' ? (
+              <View style={styles.stage}>
+                <SpinTicker ref={tickerRef} idleText={tickerIdle} live={spinning} winner={hasResult && state.lastDrawMode === 'wheel'} />
+                {wheelCandidates.length > 0 ? (
+                  <CekilisWheel
+                    candidates={wheelCandidates}
+                    size={wheelSize}
+                    rotation={rotationValue}
+                    highlightKey={spinning ? null : highlightKey}
+                    spinning={spinning}
+                    canSpin={wheelCandidates.length >= 2 && loaded}
+                    onSpin={() => spinWheel()}
+                    spinLabel={tx('Çevir', 'Spin')}
+                  />
+                ) : (
+                  <Text style={styles.emptyText}>{tx('Çark için listeye en az 2 isim ekle.', 'Add at least 2 names for the wheel.')}</Text>
+                )}
+                {wheelCandidates.length > CEKILIS_LABELED_SLICE_LIMIT ? (
+                  <Text style={styles.hintCenter} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                    {tx(`${wheelCandidates.length} isim var; dilimler etiketsiz, üstteki kutu o an ibreden geçen ismi gösterir.`, `${wheelCandidates.length} names; slices are unlabeled and the box above shows the name passing the pointer.`)}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+
+            <Pressable
+              onPress={runPrimary}
+              disabled={primaryDisabled}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: primaryDisabled, busy: spinning }}
+              style={({ pressed }) => [styles.primaryButton, primaryDisabled && styles.disabled, pressed && styles.pressed]}
+            >
+              <Ionicons name={state.drawMode === 'wheel' ? 'sync-outline' : 'shuffle-outline'} size={20} color="#fff" />
+              <Text style={styles.primaryButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{primaryLabel}</Text>
+            </Pressable>
+
+            <View style={[styles.result, hasResult && styles.resultActive]}>
+              {resultHidden ? (
+                <Text style={styles.resultEmpty} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Çark dönüyor… Sonuç kaydedildi, durunca görünecek.', 'Spinning… The result is saved and appears when it stops.')}</Text>
+              ) : hasResult ? (
+                <>
+                  <View style={styles.resultHead}>
+                    <Text style={styles.resultKicker} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{state.winners.length > 1 ? tx('Kazananlar', 'Winners') : tx('Kazanan', 'Winner')}</Text>
+                    <Text style={styles.resultMeta} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                      {state.lastDrawMode === 'wheel' ? tx('Çark', 'Wheel') : tx('Normal çekiliş', 'Random draw')}
+                      {state.lastDrawAt ? ` · ${new Date(state.lastDrawAt).toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit' })}` : ''}
+                    </Text>
+                  </View>
+                  {state.winners.length === 1 ? (
+                    <Text style={styles.resultSingle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{state.winners[0]}</Text>
+                  ) : (
+                    state.winners.map((name, index) => (
+                      <View key={`${name}-${index}`} style={styles.resultRow}>
+                        <Text style={styles.resultRank} maxFontSizeMultiplier={1}>{index + 1}</Text>
+                        <Text style={styles.resultName} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{name}</Text>
+                      </View>
+                    ))
+                  )}
+                  {state.backups.length ? (
+                    <View style={styles.backups}>
+                      <Text style={styles.resultKickerMuted} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Yedekler', 'Backups')}</Text>
+                      {state.backups.map((name, index) => (
+                        <Text key={`${name}-${index}`} style={styles.backupText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{index + 1}. {name}</Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <AppButton
+                    title={state.winners.length > 1
+                      ? tx('Kazananları çıkar, tekrar çek', 'Remove winners & draw again')
+                      : state.lastDrawMode === 'wheel' ? tx('Çıkar ve tekrar çevir', 'Remove & spin again') : tx('Kazananı çıkar, tekrar çek', 'Remove winner & draw again')}
+                    onPress={removeWinnersAndRedraw}
+                    disabled={spinning}
+                    leftIcon={<Ionicons name="refresh" size={18} color="#fff" />}
+                  />
+                  <View style={styles.resultActions}>
+                    <AppButton title={tx('Paylaş', 'Share')} variant="secondary" size="sm" onPress={() => { void shareText(resultText()); }} style={styles.flex1} />
+                    <AppButton title={tx('Kopyala', 'Copy')} variant="secondary" size="sm" onPress={() => { void copyToClipboard(resultText(), tx('Sonuç kopyalandı.', 'Result copied.')); }} style={styles.flex1} />
+                    <AppButton title={tx('Temizle', 'Clear')} variant="secondary" size="sm" onPress={clearResult} disabled={spinning} style={styles.flex1} />
+                  </View>
+                </>
+              ) : (
+                <Text style={styles.resultEmpty} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {candidates.length === 0
+                    ? tx('Başlamak için listeye isim ekle.', 'Add names to the list to start.')
+                    : state.drawMode === 'wheel'
+                      ? tx('Çarkı çevir; ibre kazananın diliminde durur.', 'Spin the wheel; the pointer stops on the winner.')
+                      : tx(`${candidates.length} kişi arasından ${winnerCount} asıl${backupCount ? ` ve ${backupCount} yedek` : ''} seçilecek.`, `${winnerCount} winner(s)${backupCount ? ` and ${backupCount} backup(s)` : ''} from ${candidates.length} people.`)}
+                </Text>
+              )}
+            </View>
+          </View>
+
+          {/* ------------------------------------------------------------- Geçmiş */}
+          <View style={styles.card}>
+            <View style={styles.cardHead}>
+              <View style={styles.titleRow}>
+                <Text style={styles.cardTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Geçmiş', 'History')}</Text>
+                {savedCount ? <Text style={styles.countBadge}>{tx(`${savedCount} kayıtlı`, `${savedCount} saved`)}</Text> : null}
+              </View>
+              {unsavedCount > 0 ? (
+                <Pressable onPress={clearUnsavedHistory} disabled={spinning} accessibilityRole="button" hitSlop={6}>
+                  <Text style={[styles.linkText, spinning && styles.disabled]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Kayıtsızları temizle', 'Clear unsaved')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {history.length === 0 ? (
+              <Text style={styles.emptyText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Henüz çekiliş yok. Önemli olanları kaydedip adlandırabilirsin.', 'No draws yet. You can save and name the important ones.')}</Text>
+            ) : null}
+            {history.map((item) => {
+              const winners = Array.isArray(item.winners) ? item.winners : [];
+              const backups = Array.isArray(item.backups) ? item.backups : [];
+              const hidden = resultHidden && item.id === spin?.drawId;
+              const title = item.label?.trim() || (hidden ? tx('Çark dönüyor…', 'Spinning…') : winners.join(', ') || tx('Kazanan yok', 'No winner'));
+              let date = '';
+              try {
+                date = new Date(item.createdAt).toLocaleString(dateLocale, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+              } catch {
+                date = '';
+              }
+              const meta = [
+                item.mode === 'wheel' ? tx('Çark', 'Wheel') : tx('Normal', 'Random'),
+                date,
+                tx(`${item.entryCount ?? 0} kişi`, `${item.entryCount ?? 0} people`),
+                item.label?.trim() && !hidden ? `${tx('Kazanan', 'Winner')}: ${winners.join(', ') || '—'}` : '',
+                backups.length && !hidden ? `${tx('Yedek', 'Backup')}: ${backups.join(', ')}` : '',
+              ].filter(Boolean).join(' · ');
+              return (
+                <View key={item.id} style={[styles.historyRow, item.saved && styles.historyRowSaved]}>
+                  <View style={[styles.historyIcon, item.mode === 'wheel' && styles.historyIconWheel]}>
+                    <Ionicons name={item.mode === 'wheel' ? 'aperture-outline' : 'shuffle-outline'} size={16} color={ckColors.chipActiveText} />
+                  </View>
+                  <Pressable
+                    style={styles.historyMain}
+                    onPress={() => requestRestore(item)}
+                    disabled={spinning}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${title}. ${meta}`}
+                    accessibilityHint={tx('Bu çekilişin listesini geri yükler', 'Restores this draw’s list')}
+                  >
+                    <Text style={styles.historyTitle} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{title}</Text>
+                    <Text style={styles.historyMeta} numberOfLines={2} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{meta}</Text>
+                  </Pressable>
+                  <View style={styles.historyActions}>
+                    <Pressable onPress={() => requestRestore(item)} disabled={spinning} accessibilityRole="button" accessibilityLabel={tx('Listeye al', 'Use list')} style={({ pressed }) => [styles.iconButton, spinning && styles.disabled, pressed && styles.pressed]}>
+                      <Ionicons name="arrow-undo-outline" size={18} color={ckColors.chipText} />
+                    </Pressable>
+                    <Pressable onPress={() => toggleSaved(item.id)} accessibilityRole="button" accessibilityState={{ selected: Boolean(item.saved) }} accessibilityLabel={item.saved ? tx('Kaydı kaldır', 'Unsave') : tx('Kaydet', 'Save')} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
+                      <Ionicons name={item.saved ? 'star' : 'star-outline'} size={18} color={item.saved ? ckColors.winner : ckColors.chipText} />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => { setRenameDraft(item.label || ''); setRenameTarget(item); }}
+                      accessibilityRole="button"
+                      accessibilityLabel={tx('Adlandır', 'Rename')}
+                      style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}
+                    >
+                      <Ionicons name="create-outline" size={18} color={ckColors.chipText} />
+                    </Pressable>
+                    <Pressable onPress={() => deleteHistoryItem(item.id)} accessibilityRole="button" accessibilityLabel={tx('Geçmişten sil', 'Delete from history')} style={({ pressed }) => [styles.iconButton, pressed && styles.pressed]}>
+                      <Ionicons name="trash-outline" size={18} color={ckColors.dangerText} />
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })}
+            <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+              {tx('Son 10 kayıtsız çekiliş tutulur; kaydettiğin veya adlandırdığın çekilişler sen silene kadar kalır (toplam en fazla 50).', 'The last 10 unsaved draws are kept; saved or named draws stay until you delete them (50 max).')}
+            </Text>
+          </View>
         </View>
       </ScrollView>
 
-      <Modal visible={cinemaModalVisible} transparent animationType="fade" onRequestClose={() => setCinemaModalVisible(false)}>
+      <CekilisCinemaImportModal visible={cinemaVisible} existingKeys={existingKeys} onClose={() => setCinemaVisible(false)} onImport={importCinema} />
+
+      <Modal visible={renameTarget !== null} transparent animationType="fade" onRequestClose={() => setRenameTarget(null)}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Sinema listesinden aktar</Text>
-            <View style={styles.row}>
-              {(['Film', 'Dizi'] as CinemaDrawType[]).map((type) => (
-                <TouchableOpacity key={type} style={[styles.chip, cinemaTypeFilter === type && styles.chipActive]} onPress={() => { setCinemaTypeFilter(type); setCinemaGenreFilter('Tümü'); setFilmLengthFilter('Tümü'); }}>
-                  <Text style={[styles.chipText, cinemaTypeFilter === type && styles.chipTextActive]}>{type} ({cinemaTypeCounts[type]})</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            {cinemaTypeFilter === 'Film' ? (
-              <View style={styles.row}>
-                {(['Tümü', 'Kısa Film', 'Uzun Film'] as FilmLengthFilter[]).map((filter) => (
-                  <TouchableOpacity key={filter} style={[styles.chip, filmLengthFilter === filter && styles.chipActive]} onPress={() => setFilmLengthFilter(filter)}>
-                    <Text style={[styles.chipText, filmLengthFilter === filter && styles.chipTextActive]}>{filter} ({cinemaFilmLengthCounts[filter]})</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            ) : null}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.genreRow}>
-              {cinemaGenreOptions.map((genre) => (
-                <TouchableOpacity key={genre} style={[styles.chip, cinemaGenreFilter === genre && styles.chipActive]} onPress={() => setCinemaGenreFilter(genre)}>
-                  <Text style={[styles.chipText, cinemaGenreFilter === genre && styles.chipTextActive]}>{genre} ({cinemaGenreCounts[genre] || 0})</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <Text style={styles.mutedText}>Hazır havuz: {filteredCinemaPool.length} kayıt</Text>
-            <View style={styles.row}>
-              <TouchableOpacity style={styles.secondaryButton} onPress={() => setCinemaModalVisible(false)}><Text style={styles.buttonText}>Vazgeç</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.primaryButtonFlex} onPress={addCinemaEntries}><Text style={styles.primaryButtonText}>Listeye Aktar</Text></TouchableOpacity>
+            <Text style={styles.modalTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Çekilişi adlandır', 'Name this draw')}</Text>
+            <TextInput
+              style={styles.input}
+              value={renameDraft}
+              onChangeText={setRenameDraft}
+              placeholder={tx('Örn. Cuma film gecesi', 'e.g. Friday movie night')}
+              placeholderTextColor={ckColors.textMuted}
+              maxLength={60}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={commitRename}
+              accessibilityLabel={tx('Çekiliş adı', 'Draw name')}
+              maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+            />
+            <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Adlandırılan çekiliş otomatik olarak kaydedilir. Boş bırakırsan ad kaldırılır.', 'A named draw is saved automatically. Leave it empty to remove the name.')}</Text>
+            <View style={styles.modalActions}>
+              <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" onPress={() => setRenameTarget(null)} style={styles.flex1} />
+              <AppButton title={tx('Kaydet', 'Save')} onPress={commitRename} style={styles.flex1} />
             </View>
           </View>
         </View>
       </Modal>
-
-      <Modal visible={Boolean(winnerModal)} transparent animationType="fade" onRequestClose={() => setWinnerModal(null)}>
-        <View style={styles.winnerOverlay}>
-          <View style={styles.confettiLayer}>
-            {Array.from({ length: 42 }).map((_, index) => (
-              <View
-                key={`confetti-${index}`}
-                style={[
-                  styles.confetti,
-                  {
-                    left: `${(index * 23) % 100}%`,
-                    top: `${(index * 37) % 78}%`,
-                    backgroundColor: WHEEL_COLORS[index % WHEEL_COLORS.length],
-                    transform: [{ rotate: `${(index * 31) % 180}deg` }],
-                  },
-                ]}
-              />
-            ))}
-          </View>
-          <View style={styles.winnerDialog}>
-            <Text style={styles.winnerRibbon}>Bir kazananımız var!</Text>
-            <Text style={styles.winnerName}>{winnerModal}</Text>
-            <View style={styles.row}>
-              <TouchableOpacity style={styles.secondaryButton} onPress={() => setWinnerModal(null)}><Text style={styles.buttonText}>Kapat</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.dangerButtonFlex} onPress={removeWinnerFromEntries}><Text style={styles.buttonText}>Sil</Text></TouchableOpacity>
-              <TouchableOpacity style={styles.primaryButtonFlex} onPress={() => { setWinnerModal(null); spinWheel(); }}><Text style={styles.primaryButtonText}>Tekrar çevir</Text></TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-    </SafeAreaView>
+    </AppScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#050608' },
-  inner: { padding: 16, gap: 14, paddingBottom: 40 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 8 },
-  headerIcon: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0d1726', borderWidth: 1, borderColor: '#1f3f68' },
-  header: { color: '#fff', fontSize: 28, fontWeight: '900' },
-  subHeader: { color: '#8f98a8', marginTop: 2 },
-  summaryGrid: { flexDirection: 'row', gap: 10 },
-  summaryCard: { flex: 1, backgroundColor: '#101114', borderWidth: 1, borderColor: '#24262c', borderRadius: 14, padding: 12 },
-  summaryLabel: { color: '#8f98a8', fontSize: 11, fontWeight: '800', textTransform: 'uppercase' },
-  summaryValue: { color: '#fff', fontSize: 24, fontWeight: '900', marginTop: 5 },
-  card: { backgroundColor: '#0d0e11', borderWidth: 1, borderColor: '#24262c', borderRadius: 18, padding: 14, gap: 12 },
-  cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  cardTitle: { color: '#fff', fontSize: 18, fontWeight: '900' },
-  textArea: { minHeight: 170, borderRadius: 14, padding: 14, color: '#fff', backgroundColor: '#070d16', borderWidth: 1, borderColor: '#183152', textAlignVertical: 'top', fontSize: 16 },
-  inputGrid: { flexDirection: 'row', gap: 10 },
-  smallInputWrap: { flex: 1 },
-  label: { color: '#8f98a8', marginBottom: 6, fontWeight: '700' },
-  input: { height: 46, borderRadius: 12, paddingHorizontal: 12, color: '#fff', backgroundColor: '#070d16', borderWidth: 1, borderColor: '#183152', fontSize: 16 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
-  rowCompact: { flexDirection: 'row', gap: 6, alignItems: 'center', flexShrink: 1, justifyContent: 'flex-end' },
-  segmented: { flexDirection: 'row', gap: 8, backgroundColor: '#08090b', borderRadius: 14, padding: 4 },
-  segmentButton: { flex: 1, borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
-  segmentButtonActive: { backgroundColor: '#2f80ed' },
-  segmentText: { color: '#a7adba', fontWeight: '800' },
-  segmentTextActive: { color: '#fff' },
-  primaryButton: { backgroundColor: '#2f80ed', borderRadius: 14, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', shadowColor: '#2f80ed', shadowOpacity: 0.25, shadowRadius: 14 },
-  primaryButtonFlex: { flex: 1, backgroundColor: '#2f80ed', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
-  secondaryButton: { flex: 1, minWidth: 130, backgroundColor: '#1a1b1f', borderWidth: 1, borderColor: '#30333b', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
-  secondarySmallButton: { backgroundColor: '#1a1b1f', borderWidth: 1, borderColor: '#30333b', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 10 },
-  primarySmallButton: { backgroundColor: '#173d70', borderColor: '#2f80ed' },
-  dangerSmallButton: { backgroundColor: '#541b1b', borderWidth: 1, borderColor: '#813030', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 12 },
-  dangerButtonFlex: { flex: 1, backgroundColor: '#671f1f', borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
-  iconButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#671f1f', alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: '#fff', fontWeight: '800', textAlign: 'center' },
-  primaryButtonText: { color: '#fff', fontWeight: '900', textAlign: 'center' },
-  buttonDisabled: { opacity: 0.55 },
-  statusBox: { color: '#dbeafe', backgroundColor: '#0b1627', borderColor: '#234d80', borderWidth: 1, borderRadius: 12, padding: 12, fontWeight: '800' },
-  mutedText: { color: '#8f98a8', lineHeight: 20 },
-  wheelStage: { alignSelf: 'center', alignItems: 'center', justifyContent: 'flex-end', marginVertical: 8 },
-  pointer: { position: 'absolute', top: 0, zIndex: 2, width: 0, height: 0, borderLeftWidth: 16, borderRightWidth: 16, borderTopWidth: 30, borderLeftColor: 'transparent', borderRightColor: 'transparent', borderTopColor: '#ff4545' },
-  wheelEmpty: { alignSelf: 'center', alignItems: 'center', justifyContent: 'center', borderRadius: 999, backgroundColor: '#0a0f16', borderWidth: 1, borderColor: '#24262c' },
-  nameCloud: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, maxHeight: 150, overflow: 'hidden' },
-  namePill: { color: '#d6d9df', backgroundColor: '#1a1b1f', borderWidth: 1, borderColor: '#30333b', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6, fontWeight: '700' },
-  resultsGrid: { gap: 12 },
-  resultCard: { backgroundColor: '#0d0e11', borderWidth: 1, borderColor: '#24262c', borderRadius: 18, padding: 14, gap: 8 },
-  resultText: { color: '#e6f7eb', fontSize: 16, fontWeight: '800' },
-  historyItem: { borderWidth: 1, borderColor: '#2b2d34', borderRadius: 14, padding: 12, gap: 8, backgroundColor: '#121316' },
-  historyItemSaved: { borderColor: '#2f80ed', backgroundColor: '#0b1627' },
-  historyTitle: { color: '#fff', fontWeight: '900' },
-  historyMeta: { color: '#9ca3af' },
-  savedChip: { color: '#fff', backgroundColor: '#1a1b1f', borderWidth: 1, borderColor: '#30333b', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 7, fontWeight: '800' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', padding: 16 },
-  modalCard: { backgroundColor: '#101114', borderWidth: 1, borderColor: '#30333b', borderRadius: 18, padding: 16, gap: 12 },
-  modalTitle: { color: '#fff', fontSize: 20, fontWeight: '900' },
-  genreRow: { maxHeight: 48 },
-  chip: { backgroundColor: '#1a1b1f', borderWidth: 1, borderColor: '#30333b', borderRadius: 999, paddingVertical: 9, paddingHorizontal: 12, marginRight: 8 },
-  chipActive: { backgroundColor: '#173d70', borderColor: '#2f80ed' },
-  chipText: { color: '#d6d9df', fontWeight: '800' },
-  chipTextActive: { color: '#fff' },
-  winnerOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.78)', justifyContent: 'center', padding: 18 },
-  confettiLayer: { ...StyleSheet.absoluteFillObject },
-  confetti: { position: 'absolute', width: 9, height: 15, borderRadius: 2 },
-  winnerDialog: { backgroundColor: '#181a1f', borderRadius: 18, borderWidth: 1, borderColor: '#30333b', overflow: 'hidden' },
-  winnerRibbon: { backgroundColor: '#c8102e', color: '#fff', padding: 14, fontSize: 18, fontWeight: '900' },
-  winnerName: { color: '#fff', padding: 20, fontSize: 28, lineHeight: 36, fontWeight: '800', textAlign: 'center' },
-});

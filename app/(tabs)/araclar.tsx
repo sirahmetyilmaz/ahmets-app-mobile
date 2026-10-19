@@ -8,37 +8,40 @@ import { AppCard } from '@/components/ui/AppCard';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { getStorageItem } from '@/utils/storage';
 
 // "Araçlar" için tip tanımı
 interface ToolItem {
-  name: string;
-  path: '/tools/tts' | '/tools/ortalama' | '/tools/metinanaliz' | '/tools/cekilis' | '/tools/krediKartiAsgari' | '/tools/krediKartiGecikme' | '/tools/taksitliNakitAvans' | '/tools/kitaplik' | '/tools/sinema' | '/tools/arsiv' | '/tools/yedekler';
+  name: { tr: string; en: string };
+  path: '/tools/tts' | '/tools/ortalama' | '/tools/metinanaliz' | '/tools/cekilis' | '/tools/krediKartiAsgari' | '/tools/krediKartiGecikme' | '/tools/taksitliNakitAvans' | '/tools/borcHesaplayici' | '/tools/altinDoviz' | '/tools/kitaplik' | '/tools/sinema' | '/tools/arsiv' | '/tools/yedekler';
   icon: keyof typeof Ionicons.glyphMap;
 }
 
 // "Araçlar" sekmesine taşınan ekranların listesi
 const tools: ToolItem[] = [
-  { name: 'Arşiv', path: '/tools/arsiv', icon: 'archive-outline' },
-  { name: 'Yedekler', path: '/tools/yedekler', icon: 'cloud-done-outline' },
-  { name: 'Sinema', path: '/tools/sinema', icon: 'film-outline' },
-  { name: 'Çekiliş', path: '/tools/cekilis', icon: 'shuffle-outline' },
-  { name: 'Kitaplık', path: '/tools/kitaplik', icon: 'library-outline' },
-  { name: 'Metin Okuma (TTS)', path: '/tools/tts', icon: 'volume-medium-outline' },
-  { name: 'Ortalama Hesaplama', path: '/tools/ortalama', icon: 'calculator-outline' },
-  { name: 'Metin Analizi', path: '/tools/metinanaliz', icon: 'text-outline' },
-  { name: 'Kredi Kartı Asgari Ödeme', path: '/tools/krediKartiAsgari', icon: 'card-outline' },
-  { name: 'Kredi Kartı Gecikme Faizi', path: '/tools/krediKartiGecikme', icon: 'alert-circle-outline' },
-  { name: 'Taksitli Nakit Avans', path: '/tools/taksitliNakitAvans', icon: 'cash-outline' },
+  { name: { tr: 'Arşiv', en: 'Archive' }, path: '/tools/arsiv', icon: 'archive-outline' },
+  { name: { tr: 'Yedekler', en: 'Backups' }, path: '/tools/yedekler', icon: 'cloud-done-outline' },
+  { name: { tr: 'Sinema', en: 'Cinema' }, path: '/tools/sinema', icon: 'film-outline' },
+  { name: { tr: 'Çekiliş', en: 'Draw' }, path: '/tools/cekilis', icon: 'shuffle-outline' },
+  { name: { tr: 'Kitaplık', en: 'Library' }, path: '/tools/kitaplik', icon: 'library-outline' },
+  { name: { tr: 'Metin Okuma (TTS)', en: 'Text to Speech' }, path: '/tools/tts', icon: 'volume-medium-outline' },
+  { name: { tr: 'Ortalama Hesaplama', en: 'Average Calculator' }, path: '/tools/ortalama', icon: 'calculator-outline' },
+  { name: { tr: 'Metin Analizi', en: 'Text Analysis' }, path: '/tools/metinanaliz', icon: 'text-outline' },
+  { name: { tr: 'Kredi Kartı Asgari Ödeme', en: 'Credit Card Minimum Payment' }, path: '/tools/krediKartiAsgari', icon: 'card-outline' },
+  { name: { tr: 'Kredi Kartı Gecikme Faizi', en: 'Credit Card Late Interest' }, path: '/tools/krediKartiGecikme', icon: 'alert-circle-outline' },
+  { name: { tr: 'Taksitli Nakit Avans', en: 'Installment Cash Advance' }, path: '/tools/taksitliNakitAvans', icon: 'cash-outline' },
+  { name: { tr: 'Borç Hesaplayıcı', en: 'Debt Planner' }, path: '/tools/borcHesaplayici', icon: 'wallet-outline' },
+  { name: { tr: 'Altın & Döviz', en: 'Gold & FX' }, path: '/tools/altinDoviz', icon: 'trending-up-outline' },
 ];
 
 export default function AraclarScreen() {
   const router = useRouter();
   const { logout, syncNow, isSyncing, user, isGuest, changePassword, updateProfileName, lastSyncAt, pendingSyncCount, syncError, isOnline } = useAuth();
-  const { language, setLanguage, t, tx, translateText } = useLanguage();
+  const { language, setLanguage, t, tx } = useLanguage();
+  const dateLocale = language === 'en' ? 'en-US' : 'tr-TR';
   const [isAccountMenuVisible, setAccountMenuVisible] = useState(false);
   const [profileName, setProfileName] = useState(user?.displayName || '');
   const [profileNameDraft, setProfileNameDraft] = useState(user?.displayName || '');
@@ -68,7 +71,7 @@ export default function AraclarScreen() {
   const handleSaveProfileName = async () => {
     const normalizedName = profileNameDraft.trim().replace(/\s+/g, ' ');
     if (!normalizedName) {
-      Alert.alert('Eksik Bilgi', 'Ad alanı boş olamaz.');
+      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Ad alanı boş olamaz.', 'Name cannot be empty.'));
       return;
     }
 
@@ -77,9 +80,9 @@ export default function AraclarScreen() {
       await updateProfileName(normalizedName);
       setProfileName(normalizedName);
       setProfileNameDraft(normalizedName);
-      Alert.alert('Kaydedildi', 'Adınız güncellendi.');
+      Alert.alert(tx('Kaydedildi', 'Saved'), tx('Adınız güncellendi.', 'Your name has been updated.'));
     } catch (error: any) {
-      Alert.alert('Hata', error?.message || 'Adınız güncellenemedi.');
+      Alert.alert(tx('Hata', 'Error'), error?.message || tx('Adınız güncellenemedi.', 'Your name could not be updated.'));
     } finally {
       setIsSavingProfileName(false);
     }
@@ -107,18 +110,24 @@ export default function AraclarScreen() {
 
         <AppCard style={styles.accountBox}>
           <Text style={styles.accountTitle}>{t('account_title')}</Text>
-          {!isGuest ? <Text style={styles.accountName}>{profileName || 'Ad belirlenmedi'}</Text> : null}
+          {!isGuest ? <Text style={styles.accountName}>{profileName || tx('Ad belirlenmedi', 'No name set')}</Text> : null}
           <Text style={styles.accountEmail}>{isGuest ? t('guest_session') : user?.email || t('login_title')}</Text>
           {!isGuest ? (
             <View style={[styles.syncStatusBox, (!isOnline || syncError) ? styles.syncStatusWarning : null]}>
               <View style={styles.syncStatusTitleRow}>
                 <View style={[styles.syncStatusDot, (!isOnline || syncError) ? styles.syncStatusDotWarning : null]} />
                 <Text style={styles.syncStatusTitle}>
-                  {!isOnline ? 'Çevrimdışı' : pendingSyncCount > 0 ? `${pendingSyncCount} değişiklik bekliyor` : 'Bulutla güncel'}
+                  {!isOnline
+                    ? tx('Çevrimdışı', 'Offline')
+                    : pendingSyncCount > 0
+                      ? tx(`${pendingSyncCount} değişiklik bekliyor`, `${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} pending`)
+                      : tx('Bulutla güncel', 'Up to date with cloud')}
                 </Text>
               </View>
               <Text style={styles.syncStatusDetail}>
-                {syncError || (lastSyncAt ? `Son senkron: ${new Date(lastSyncAt).toLocaleString('tr-TR')}` : 'Henüz senkron bilgisi yok')}
+                {syncError || (lastSyncAt
+                  ? `${tx('Son senkron', 'Last sync')}: ${new Date(lastSyncAt).toLocaleString(dateLocale)}`
+                  : tx('Henüz senkron bilgisi yok', 'No sync info yet'))}
               </Text>
             </View>
           ) : null}
@@ -149,17 +158,28 @@ export default function AraclarScreen() {
           ) : null}
         </AppCard>
 
-        {tools.map((tool) => (
-          <AppButton
-            key={tool.path}
-            title={translateText(tool.name)}
-            onPress={() => router.push(tool.path)}
-            variant="secondary"
-            style={styles.toolButton}
-            leftIcon={<Ionicons name={tool.icon} size={24} color={uiColors.primary} style={styles.icon} />}
-            rightIcon={<Ionicons name="chevron-forward-outline" size={22} color="#4A4A4A" />}
-          />
-        ))}
+        <View style={styles.toolGrid}>
+          {tools.map((tool) => {
+            const toolName = tx(tool.name.tr, tool.name.en);
+            return (
+              <TouchableOpacity
+                key={tool.path}
+                style={styles.toolCard}
+                onPress={() => router.push(tool.path)}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel={toolName}
+              >
+                <View style={styles.toolIconWrap}>
+                  <Ionicons name={tool.icon} size={26} color={uiColors.primary} />
+                </View>
+                <Text style={styles.toolCardText} numberOfLines={2} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {toolName}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
       </ScrollView>
 
       <Modal
@@ -171,10 +191,12 @@ export default function AraclarScreen() {
         <TouchableOpacity style={styles.menuOverlay} activeOpacity={1} onPress={() => setAccountMenuVisible(false)}>
           <TouchableOpacity activeOpacity={1} style={styles.menuCard}>
             <Text style={styles.menuTitle}>{t('account_menu')}</Text>
-            <Text style={styles.menuLabel}>Adınız</Text>
+            <Text style={styles.menuLabel}>{tx('Adınız', 'Your name')}</Text>
             <AppInput
               style={styles.profileNameInput}
-              placeholder="Adınız"
+              placeholder={tx('Adınız', 'Your name')}
+              autoComplete="name"
+              textContentType="name"
               value={profileNameDraft}
               onChangeText={setProfileNameDraft}
               maxLength={40}
@@ -182,7 +204,7 @@ export default function AraclarScreen() {
               autoCorrect={false}
             />
             <AppButton
-              title={isSavingProfileName ? 'Kaydediliyor...' : 'Adı Kaydet'}
+              title={isSavingProfileName ? tx('Kaydediliyor...', 'Saving...') : tx('Adı Kaydet', 'Save Name')}
               onPress={handleSaveProfileName}
               disabled={isSavingProfileName}
               variant="secondary"
@@ -250,17 +272,36 @@ const styles = StyleSheet.create({
   accountButton: {
     marginBottom: 10,
   },
-  toolButton: {
+  toolGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+  },
+  toolCard: {
+    width: '48.5%',
+    minHeight: 104,
     backgroundColor: uiColors.surface,
-    minHeight: 58,
-    paddingHorizontal: 20,
-    borderRadius: uiRadius.md,
-    marginBottom: 15,
+    borderRadius: uiRadius.lg,
     borderWidth: 1,
     borderColor: uiColors.border,
+    padding: 14,
+    marginBottom: 12,
+    justifyContent: 'space-between',
   },
-  icon: {
-    marginRight: 8,
+  toolIconWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: uiRadius.md,
+    backgroundColor: 'rgba(10, 111, 245, 0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+  toolCardText: {
+    color: uiColors.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
+    lineHeight: 19,
   },
   menuOverlay: {
     flex: 1,

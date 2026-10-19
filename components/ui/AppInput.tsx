@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, TextInput, TextInputProps } from 'react-native';
 
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 export function AppInput(props: TextInputProps) {
@@ -9,6 +9,8 @@ export function AppInput(props: TextInputProps) {
   return (
     <TextInput
       placeholderTextColor={uiColors.textMuted}
+      selectionColor={uiColors.primary}
+      maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
       {...props}
       placeholder={translateText(typeof props.placeholder === 'string' ? props.placeholder : '')}
       style={[styles.input, props.style]}

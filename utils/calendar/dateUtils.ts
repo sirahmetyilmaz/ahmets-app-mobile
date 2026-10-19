@@ -1,7 +1,5 @@
-import type { CalendarCollectionId, CustomEvent, EventNotification, EventRecurrence, EventReminder, ReminderUnit } from '@/utils/calendar/types';
-import { isCalendarCollectionId } from '@/utils/calendar/types';
-
-const ALL_DAY_EVENT_LABELS = ['tüm gün', 'tum gün', 'all day'];
+import type { CustomEvent, EventRecurrence } from '@/utils/calendar/types';
+import { getCanonicalUntilDateKey, normalizeCalendarEvent, normalizeCanonicalRecurrence } from '@/utils/calendar/normalize';
 
 const RRULE_WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const;
 const RRULE_CODE_TO_JS_DAY: Record<string, number> = {
@@ -20,47 +18,6 @@ const getRRuleWeekdayCode = (dateKey: string) => {
   return RRULE_WEEKDAY_CODES[parsed.getDay()] || 'MO';
 };
 
-const getRecurrenceUntilIsoDate = (until?: string) => {
-  if (!until) return undefined;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(until)) return until;
-  if (/^\d{8}T\d{6}Z$/.test(until)) {
-    return `${until.slice(0, 4)}-${until.slice(4, 6)}-${until.slice(6, 8)}`;
-  }
-  return undefined;
-};
-
-const sortByDayCodes = (weekdayCodes: readonly string[]) =>
-  RRULE_WEEKDAY_CODES.filter((code): code is (typeof RRULE_WEEKDAY_CODES)[number] => weekdayCodes.includes(code));
-
-const getMonthlyWeekOrderLabel = (weekOrder: number) => {
-  if (weekOrder === 1) return 'ilk';
-  if (weekOrder === 2) return 'ikinci';
-  if (weekOrder === 3) return 'üçüncü';
-  if (weekOrder === 4) return 'dördüncü';
-  return 'beşinci';
-};
-
-const getRecurrenceWeekdayLabel = (weekdayCode: string) => {
-  if (weekdayCode === 'MO') return 'Pazartesi';
-  if (weekdayCode === 'TU') return 'Salı';
-  if (weekdayCode === 'WE') return 'Çarşamba';
-  if (weekdayCode === 'TH') return 'Perşembe';
-  if (weekdayCode === 'FR') return 'Cuma';
-  if (weekdayCode === 'SA') return 'Cumartesi';
-  return 'Pazar';
-};
-
-const buildRRuleString = (json: NonNullable<EventRecurrence['json']>) => {
-  const parts = [`FREQ=${json.freq}`];
-  if (json.interval && json.interval > 1) parts.push(`INTERVAL=${json.interval}`);
-  if (json.byDay?.length) parts.push(`BYDAY=${json.byDay.join(',')}`);
-  if (typeof json.bySetPos === 'number') parts.push(`BYSETPOS=${json.bySetPos}`);
-  if (typeof json.byMonth === 'number') parts.push(`BYMONTH=${json.byMonth}`);
-  if (typeof json.byMonthDay === 'number') parts.push(`BYMONTHDAY=${json.byMonthDay}`);
-  if (json.until) parts.push(`UNTIL=${json.until}`);
-  if (typeof json.count === 'number') parts.push(`COUNT=${json.count}`);
-  return `RRULE:${parts.join(';')}`;
-};
 
 export const getLocalDateString = (date: Date = new Date()) => {
   const year = date.getFullYear();
@@ -95,24 +52,6 @@ export const parseTimeToMinutes = (value?: string) => {
   return hour * 60 + minute;
 };
 
-const parseEventTimeRange = (value?: string) => {
-  if (!value) return null;
-  const trimmed = value.trim();
-  const match = trimmed.match(/^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/);
-  if (!match) return null;
-  const [, startHour, startMinute, endHour, endMinute] = match;
-  return {
-    start: `${startHour}:${startMinute}`,
-    end: `${endHour}:${endMinute}`,
-  };
-};
-
-const isAllDayEventLabel = (value?: string) => {
-  if (!value) return false;
-  const normalized = value.trim().toLocaleLowerCase('tr-TR');
-  return ALL_DAY_EVENT_LABELS.includes(normalized);
-};
-
 export const buildMonthGridDateKeys = (year: number, monthIndex: number) => {
   const firstDay = new Date(year, monthIndex, 1);
   const jsWeekday = firstDay.getDay();
@@ -128,263 +67,12 @@ export const buildMonthGridDateKeys = (year: number, monthIndex: number) => {
   });
 };
 
-const remindersToNotifications = (reminders: EventReminder[] | undefined, allDay: boolean): EventNotification[] | undefined => {
-  if (!Array.isArray(reminders) || reminders.length === 0) return undefined;
-  const mapped = reminders
-    .map((item): EventNotification | null => {
-      const amount = Math.max(0, Math.floor(Number(item.amount) || 0));
-      if (allDay) {
-        return { type: 'notification', daysBefore: amount, atTime: '09:00' };
-      }
-      if (item.unit === 'day') return { type: 'notification', offsetMinutes: -(amount * 1440) };
-      if (item.unit === 'hour') return { type: 'notification', offsetMinutes: -(amount * 60) };
-      return { type: 'notification', offsetMinutes: -amount };
-    })
-    .filter((item): item is EventNotification => Boolean(item));
+/**
+ * Canonical stored shape of a custom event. The rules live in utils/calendar/normalize.ts, which is kept
+ * byte-identical with the web app (src/pages/takvim/normalize.ts) so both apps write exactly the same JSON.
+ */
+export const normalizeCustomEvent = (event: CustomEvent): CustomEvent => normalizeCalendarEvent(event);
 
-  return mapped.length ? mapped : undefined;
-};
-
-const notificationsToLegacyReminders = (notifications: EventNotification[] | undefined, allDay: boolean): EventReminder[] | undefined => {
-  if (!Array.isArray(notifications) || notifications.length === 0) return undefined;
-  const mapped = notifications
-    .map((notification): EventReminder | null => {
-      if ('offsetMinutes' in notification) {
-        const absolute = Math.abs(notification.offsetMinutes);
-        if (absolute % 1440 === 0 && absolute !== 0) return { amount: absolute / 1440, unit: 'day' };
-        if (absolute % 60 === 0 && absolute !== 0) return { amount: absolute / 60, unit: 'hour' };
-        return { amount: absolute, unit: 'minute' };
-      }
-
-      if (allDay) {
-        return { amount: Math.max(0, notification.daysBefore), unit: 'day' };
-      }
-
-      const minutesFromDays = Math.max(0, notification.daysBefore) * 1440;
-      return { amount: minutesFromDays, unit: 'minute' };
-    })
-    .filter((item): item is EventReminder => Boolean(item));
-
-  return mapped.length ? mapped : undefined;
-};
-
-const sanitizeNotifications = (notifications: unknown, allDay: boolean): EventNotification[] | undefined => {
-  if (!Array.isArray(notifications)) return undefined;
-  const safe = notifications.reduce<EventNotification[]>((acc, item) => {
-    if (!item || typeof item !== 'object') return acc;
-    if ('offsetMinutes' in item && Number.isFinite(Number((item as { offsetMinutes?: unknown }).offsetMinutes))) {
-      acc.push({ type: 'notification', offsetMinutes: Math.trunc(Number((item as { offsetMinutes?: unknown }).offsetMinutes)) });
-      return acc;
-    }
-    if (
-      'daysBefore' in item
-      && Number.isFinite(Number((item as { daysBefore?: unknown }).daysBefore))
-      && typeof (item as { atTime?: unknown }).atTime === 'string'
-      && /^([01]\d|2[0-3]):([0-5]\d)$/.test((item as { atTime: string }).atTime)
-    ) {
-      acc.push({
-        type: 'notification',
-        daysBefore: Math.max(0, Math.trunc(Number((item as { daysBefore?: unknown }).daysBefore))),
-        atTime: (item as { atTime: string }).atTime,
-      });
-    }
-    return acc;
-  }, []);
-
-  if (!safe.length) return undefined;
-  return allDay ? safe : safe.map((item) => ('offsetMinutes' in item ? item : { type: 'notification', offsetMinutes: -(item.daysBefore * 1440) }));
-};
-
-const getNthWeekdayOfMonth = (dateKey: string) => {
-  const parsed = parseDateKey(dateKey);
-  if (!parsed) return 1;
-  return Math.ceil(parsed.getDate() / 7);
-};
-
-const buildRecurrenceSummaryFromJson = (
-  dateKey: string,
-  json: NonNullable<EventRecurrence['json']>,
-  exdates?: string[]
-): EventRecurrence => {
-  const weekdayCode = getRRuleWeekdayCode(dateKey);
-  const interval = Math.max(1, json.interval || 1);
-  const byDay = sortByDayCodes(json.byDay || []);
-  const eventDate = parseDateKey(dateKey) || new Date();
-  const eventDayOfMonth = eventDate.getDate();
-  let labelBase = '';
-
-  if (json.freq === 'DAILY') {
-    labelBase = interval === 1 ? 'Her gün' : `${interval} günde bir`;
-  }
-
-  if (json.freq === 'WEEKLY') {
-    const weekdays = byDay.length ? byDay : [weekdayCode];
-    labelBase = interval === 1 ? 'Her hafta' : `${interval} haftada bir`;
-    labelBase = `${labelBase} ${weekdays.map(getRecurrenceWeekdayLabel).join(', ')}`;
-  }
-
-  if (json.freq === 'MONTHLY') {
-    if (typeof json.byMonthDay === 'number') {
-      labelBase = interval === 1
-        ? `Her ayın ${json.byMonthDay}. günü`
-        : `${interval} ayda bir, ayın ${json.byMonthDay}. günü`;
-    } else {
-      const selectedWeekday = byDay[0] || weekdayCode;
-      labelBase = interval === 1
-        ? `Her ayın ${getMonthlyWeekOrderLabel(json.bySetPos || getNthWeekdayOfMonth(dateKey))} ${getRecurrenceWeekdayLabel(selectedWeekday)} günü`
-        : `${interval} ayda bir, ayın ${getMonthlyWeekOrderLabel(json.bySetPos || getNthWeekdayOfMonth(dateKey))} ${getRecurrenceWeekdayLabel(selectedWeekday)} günü`;
-    }
-  }
-
-  if (json.freq === 'YEARLY') {
-    const month = json.byMonth || eventDate.getMonth() + 1;
-    const day = json.byMonthDay || eventDayOfMonth;
-    labelBase = interval === 1
-      ? `Her yıl ${String(day).padStart(2, '0')}.${String(month).padStart(2, '0')}`
-      : `${interval} yılda bir`;
-  }
-
-  const untilIso = getRecurrenceUntilIsoDate(json.until);
-  if (untilIso) {
-    labelBase = `${labelBase} • ${formatShortCalendarDate(untilIso, 'tr')} tarihine kadar`;
-  }
-
-  if (typeof json.count === 'number') {
-    labelBase = `${labelBase} • ${json.count} tekrar`;
-  }
-
-  const normalizedExdates = Array.isArray(exdates)
-    ? Array.from(new Set(exdates.filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value)))).sort((a, b) => a.localeCompare(b))
-    : undefined;
-
-  return {
-    label: labelBase,
-    rrule: buildRRuleString(json),
-    exdates: normalizedExdates,
-    json,
-    freq: json.freq === 'DAILY' ? 'daily' : json.freq === 'WEEKLY' ? 'weekly' : json.freq === 'MONTHLY' ? 'monthly' : 'yearly',
-    interval: interval > 1 ? interval : undefined,
-    until: untilIso,
-    count: json.count,
-    byWeekDays: (json.byDay || []).map((code) => RRULE_CODE_TO_JS_DAY[code]).filter((day) => Number.isInteger(day)),
-    byDay: json.byDay,
-    bySetPos: json.bySetPos,
-    byMonth: json.byMonth,
-    byMonthDay: json.byMonthDay,
-    exceptions: normalizedExdates,
-  };
-};
-
-const normalizeRecurrence = (dateKey: string, recurrence?: EventRecurrence) => {
-  if (!recurrence || typeof recurrence !== 'object') return undefined;
-
-  if (recurrence.json?.freq) {
-    const safeJson: NonNullable<EventRecurrence['json']> = {
-      freq: recurrence.json.freq,
-      interval: Number.isFinite(Number(recurrence.json.interval)) && Number(recurrence.json.interval) > 0
-        ? Math.floor(Number(recurrence.json.interval))
-        : undefined,
-      byDay: Array.isArray(recurrence.json.byDay)
-        ? sortByDayCodes(recurrence.json.byDay.filter((item) => RRULE_WEEKDAY_CODES.includes(item as (typeof RRULE_WEEKDAY_CODES)[number])))
-        : undefined,
-      bySetPos: Number.isFinite(Number(recurrence.json.bySetPos)) ? Number(recurrence.json.bySetPos) : undefined,
-      byMonth: Number.isFinite(Number(recurrence.json.byMonth)) ? Number(recurrence.json.byMonth) : undefined,
-      byMonthDay: Number.isFinite(Number(recurrence.json.byMonthDay)) ? Number(recurrence.json.byMonthDay) : undefined,
-      until: getRecurrenceUntilIsoDate(recurrence.json.until)
-        ? `${getRecurrenceUntilIsoDate(recurrence.json.until)!.replaceAll('-', '')}T235900Z`
-        : undefined,
-      count: Number.isFinite(Number(recurrence.json.count)) && Number(recurrence.json.count) > 0
-        ? Math.floor(Number(recurrence.json.count))
-        : undefined,
-    };
-    return buildRecurrenceSummaryFromJson(dateKey, safeJson, recurrence.exdates || recurrence.exceptions);
-  }
-
-  if (!recurrence.freq) return undefined;
-  const interval = Number.isFinite(Number(recurrence.interval)) && Number(recurrence.interval) > 0
-    ? Math.floor(Number(recurrence.interval))
-    : undefined;
-  const freq = recurrence.freq === 'daily' ? 'DAILY' : recurrence.freq === 'weekly' ? 'WEEKLY' : recurrence.freq === 'monthly' ? 'MONTHLY' : 'YEARLY';
-  const json: NonNullable<EventRecurrence['json']> = {
-    freq,
-    interval,
-  };
-
-  if (recurrence.freq === 'weekly') {
-    const byDay = Array.isArray(recurrence.byWeekDays) && recurrence.byWeekDays.length
-      ? recurrence.byWeekDays
-        .map((day) => RRULE_WEEKDAY_CODES[Number(day)] || null)
-        .filter((item): item is (typeof RRULE_WEEKDAY_CODES)[number] => Boolean(item))
-      : undefined;
-    json.byDay = byDay?.length ? sortByDayCodes(byDay) : undefined;
-  }
-
-  if (recurrence.freq === 'monthly' && Array.isArray(recurrence.byWeekDays) && recurrence.byWeekDays.length === 1 && recurrence.bySetPos) {
-    json.byDay = [RRULE_WEEKDAY_CODES[recurrence.byWeekDays[0]] || getRRuleWeekdayCode(dateKey)];
-    json.bySetPos = recurrence.bySetPos;
-  }
-
-  if (recurrence.freq === 'yearly') {
-    const eventDate = parseDateKey(dateKey) || new Date();
-    json.byMonth = recurrence.byMonth || eventDate.getMonth() + 1;
-    json.byMonthDay = recurrence.byMonthDay || eventDate.getDate();
-  }
-
-  if (recurrence.freq === 'monthly' && !json.bySetPos) {
-    const eventDate = parseDateKey(dateKey) || new Date();
-    json.byMonthDay = recurrence.byMonthDay || eventDate.getDate();
-  }
-
-  if (recurrence.until && /^\d{4}-\d{2}-\d{2}$/.test(recurrence.until)) {
-    json.until = `${recurrence.until.replaceAll('-', '')}T235900Z`;
-  }
-  if (Number.isFinite(Number(recurrence.count)) && Number(recurrence.count) > 0) {
-    json.count = Math.floor(Number(recurrence.count));
-  }
-
-  return buildRecurrenceSummaryFromJson(dateKey, json, recurrence.exceptions || recurrence.exdates);
-};
-
-export const normalizeCustomEvent = (event: CustomEvent): CustomEvent => {
-  const normalizedTitle = String(event.title || '').trim() || 'Başlıksız';
-  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(event.date) ? event.date : getLocalDateString();
-  const safeEndDate = event.endDate && /^\d{4}-\d{2}-\d{2}$/.test(event.endDate) ? event.endDate : undefined;
-  const parsedLegacyRange = parseEventTimeRange(event.time);
-  const safeTime = event.time && /^([01]\d|2[0-3]):([0-5]\d)$/.test(event.time)
-    ? event.time
-    : parsedLegacyRange?.start;
-  const safeEndTime = event.endTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(event.endTime)
-    ? event.endTime
-    : parsedLegacyRange?.end;
-  const safeAllDay = Boolean(event.allDay) || isAllDayEventLabel(event.time);
-  const safeLegacyReminders = Array.isArray(event.reminders)
-    ? event.reminders
-      .map((item) => ({
-        amount: Number(item?.amount),
-        unit: item?.unit,
-      }))
-      .filter((item): item is EventReminder => Number.isFinite(item.amount) && item.amount >= 0 && ['minute', 'hour', 'day'].includes(String(item.unit)))
-      .map((item) => ({ amount: Math.floor(item.amount), unit: item.unit as ReminderUnit }))
-    : undefined;
-  const safeNotifications = sanitizeNotifications(event.notifications, safeAllDay) || remindersToNotifications(safeLegacyReminders, safeAllDay);
-  const safeRecurrence = normalizeRecurrence(safeDate, event.recurrence);
-  const normalizedLegacyReminders = notificationsToLegacyReminders(safeNotifications, safeAllDay) || safeLegacyReminders;
-
-  return {
-    ...event,
-    date: safeDate,
-    endDate: safeEndDate,
-    time: safeAllDay ? undefined : safeTime,
-    endTime: safeAllDay ? undefined : safeEndTime,
-    title: normalizedTitle,
-    description: String(event.description || '').trim() || undefined,
-    allDay: safeAllDay,
-    reminders: normalizedLegacyReminders && normalizedLegacyReminders.length ? normalizedLegacyReminders : undefined,
-    notifications: safeNotifications && safeNotifications.length ? safeNotifications : undefined,
-    collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : ('personal' as CalendarCollectionId),
-    recurrence: safeRecurrence,
-  };
-};
 
 export const isDateInRangeInclusive = (dateKey: string, startDate: string, endDate?: string) => {
   const normalizedEnd = endDate && endDate >= startDate ? endDate : startDate;
@@ -404,41 +92,243 @@ export const parseDateKey = (value: string): Date | null => {
   return date;
 };
 
-export const getDayDifference = (startDateKey: string, endDateKey: string) => {
-  const start = parseDateKey(startDateKey);
-  const end = parseDateKey(endDateKey);
-  if (!start || !end) return 0;
-  const ms = end.getTime() - start.getTime();
-  return Math.max(0, Math.floor(ms / (24 * 60 * 60 * 1000)));
+const dateKeyToUtcDayNumber = (dateKey: string) => {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  if (!year || !month || !day) return NaN;
+  return Math.round(Date.UTC(year, month - 1, day) / 86400000);
 };
 
-const getNthWeekdayOccurrenceDate = (year: number, monthIndex: number, weekdayCode: string, setPos: number) => {
-  const targetWeekday = RRULE_CODE_TO_JS_DAY[weekdayCode];
-  if (!Number.isInteger(targetWeekday) || !Number.isInteger(setPos) || setPos < 1) return null;
-  const firstOfMonth = new Date(year, monthIndex, 1);
-  const offset = (targetWeekday - firstOfMonth.getDay() + 7) % 7;
-  const candidate = new Date(year, monthIndex, 1 + offset + ((setPos - 1) * 7));
-  if (candidate.getMonth() !== monthIndex) return null;
+export const getDayDifference = (startDateKey: string, endDateKey: string) => {
+  if (!parseDateKey(startDateKey) || !parseDateKey(endDateKey)) return 0;
+  const diff = dateKeyToUtcDayNumber(endDateKey) - dateKeyToUtcDayNumber(startDateKey);
+  return Number.isFinite(diff) ? Math.max(0, diff) : 0;
+};
+
+/** Signed day difference (end - start); 0 for invalid input. */
+const getSignedDayDifference = (startDateKey: string, endDateKey: string) => {
+  const diff = dateKeyToUtcDayNumber(endDateKey) - dateKeyToUtcDayNumber(startDateKey);
+  return Number.isFinite(diff) ? diff : 0;
+};
+
+const isLeapYear = (year: number) => (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+
+/**
+ * Date of a fixed annual (month/day) entry in a given year. 29 February falls back to
+ * 28 February in non-leap years so birthdays on that day are never lost.
+ */
+export const resolveFixedAnnualDateForYear = (month: string | number, day: string | number, year: number) => {
+  const monthNumber = Number(month);
+  let dayNumber = Number(day);
+  if (!Number.isInteger(monthNumber) || !Number.isInteger(dayNumber) || monthNumber < 1 || monthNumber > 12 || dayNumber < 1) return null;
+  if (monthNumber === 2 && dayNumber === 29 && !isLeapYear(year)) dayNumber = 28;
+  const candidate = new Date(year, monthNumber - 1, dayNumber);
+  if (candidate.getMonth() !== monthNumber - 1 || candidate.getDate() !== dayNumber) return null;
   return getLocalDateString(candidate);
 };
 
+/** ISO-8601 week number (weeks start on Monday, week 1 contains the first Thursday). */
+export const getIsoWeekNumber = (dateKey: string) => {
+  const parsed = parseDateKey(dateKey);
+  if (!parsed) return 0;
+  const target = new Date(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
+  const dayNumber = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNumber);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  return Math.ceil(((target.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+};
+
+type RecurrenceJson = NonNullable<EventRecurrence['json']>;
+
+const RRULE_MONDAY_FIRST_CODES = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const;
+const MAX_RULE_ITERATIONS = 20000;
+
+const daysInMonth = (year: number, monthIndex: number) => new Date(year, monthIndex + 1, 0).getDate();
+
+/** Day keys in a month matching the weekday codes, optionally reduced by BYSETPOS (negative = from the end). */
+const getMonthWeekdayMatches = (year: number, monthIndex: number, codes: readonly string[], setPos?: number) => {
+  const wanted = new Set(codes.map((code) => RRULE_CODE_TO_JS_DAY[code]).filter((value) => Number.isInteger(value)));
+  if (!wanted.size) return [];
+  const matches: string[] = [];
+  const total = daysInMonth(year, monthIndex);
+  for (let day = 1; day <= total; day += 1) {
+    const date = new Date(year, monthIndex, day);
+    if (wanted.has(date.getDay())) matches.push(getLocalDateString(date));
+  }
+  if (typeof setPos !== 'number' || !Number.isInteger(setPos) || setPos === 0) return matches;
+  const picked = setPos > 0 ? matches[setPos - 1] : matches[matches.length + setPos];
+  return picked ? [picked] : [];
+};
+
+const getMonthDayKey = (year: number, monthIndex: number, monthDay: number) => {
+  const total = daysInMonth(year, monthIndex);
+  const resolvedDay = monthDay < 0 ? total + monthDay + 1 : monthDay;
+  if (resolvedDay < 1 || resolvedDay > total) return null;
+  return getLocalDateString(new Date(year, monthIndex, resolvedDay));
+};
+
+/**
+ * Walks the occurrence starts of a recurrence rule in chronological order (RFC 5545 semantics:
+ * weekly periods start on Monday, COUNT counts occurrences before EXDATE removal, DTSTART is only
+ * an occurrence when it matches the rule). `onStart` returns false to stop early.
+ * When the rule has no COUNT the walk fast-forwards close to `fromDate`.
+ */
+const walkRecurrenceStarts = (
+  dtstart: string,
+  json: RecurrenceJson,
+  untilIso: string | undefined,
+  fromDate: string,
+  hardEnd: string,
+  onStart: (start: string) => boolean,
+) => {
+  const interval = Math.max(1, Math.floor(Number(json.interval) || 1));
+  const count = typeof json.count === 'number' && json.count > 0 ? Math.floor(json.count) : undefined;
+  const limit = untilIso && untilIso < hardEnd ? untilIso : hardEnd;
+  const base = parseDateKey(dtstart);
+  if (!base || limit < dtstart) return;
+  const canFastForward = !count && fromDate > dtstart;
+  let emitted = 0;
+  let iterations = 0;
+
+  // Returns false when the walk must stop.
+  const emit = (start: string) => {
+    if (start < dtstart) return true;
+    if (start > limit) return false;
+    emitted += 1;
+    if (!onStart(start)) return false;
+    return !(count && emitted >= count);
+  };
+
+  if (json.freq === 'DAILY') {
+    const dayFilter = Array.isArray(json.byDay) && json.byDay.length
+      ? new Set(json.byDay.map((code) => RRULE_CODE_TO_JS_DAY[code]).filter((value) => Number.isInteger(value)))
+      : null;
+    let cursor = dtstart;
+    if (canFastForward) {
+      const steps = Math.floor(getSignedDayDifference(dtstart, fromDate) / interval);
+      if (steps > 0) cursor = addDaysToDateKey(dtstart, steps * interval);
+    }
+    while (cursor <= limit && iterations < MAX_RULE_ITERATIONS) {
+      iterations += 1;
+      const matches = !dayFilter || dayFilter.has((parseDateKey(cursor) || base).getDay());
+      if (matches && !emit(cursor)) return;
+      cursor = addDaysToDateKey(cursor, interval);
+    }
+    return;
+  }
+
+  if (json.freq === 'WEEKLY') {
+    const codes = Array.isArray(json.byDay) && json.byDay.length
+      ? RRULE_MONDAY_FIRST_CODES.filter((code) => json.byDay!.includes(code))
+      : [getRRuleWeekdayCode(dtstart)];
+    const mondayOffset = (base.getDay() + 6) % 7;
+    const firstWeekStart = addDaysToDateKey(dtstart, -mondayOffset);
+    let period = 0;
+    if (canFastForward) {
+      const periods = Math.floor(getSignedDayDifference(firstWeekStart, fromDate) / (7 * interval));
+      if (periods > 0) period = periods;
+    }
+    while (iterations < MAX_RULE_ITERATIONS) {
+      iterations += 1;
+      const weekStart = addDaysToDateKey(firstWeekStart, period * 7 * interval);
+      if (weekStart > limit) return;
+      for (const code of codes) {
+        const start = addDaysToDateKey(weekStart, RRULE_MONDAY_FIRST_CODES.indexOf(code as (typeof RRULE_MONDAY_FIRST_CODES)[number]));
+        if (start < dtstart) continue;
+        if (!emit(start)) return;
+      }
+      period += 1;
+    }
+    return;
+  }
+
+  if (json.freq === 'MONTHLY') {
+    const baseYear = base.getFullYear();
+    const baseMonth = base.getMonth();
+    let monthOffset = 0;
+    if (canFastForward) {
+      const from = parseDateKey(fromDate);
+      if (from) {
+        const monthsBetween = (from.getFullYear() - baseYear) * 12 + (from.getMonth() - baseMonth);
+        const steps = Math.floor(Math.max(0, monthsBetween - 1) / interval);
+        monthOffset = steps * interval;
+      }
+    }
+    while (iterations < MAX_RULE_ITERATIONS) {
+      iterations += 1;
+      const monthDate = new Date(baseYear, baseMonth + monthOffset, 1);
+      if (getLocalDateString(monthDate) > limit) return;
+      const year = monthDate.getFullYear();
+      const monthIndex = monthDate.getMonth();
+      let starts: string[] = [];
+      if (typeof json.byMonthDay === 'number' && json.byMonthDay !== 0) {
+        const key = getMonthDayKey(year, monthIndex, json.byMonthDay);
+        starts = key ? [key] : [];
+      } else if (Array.isArray(json.byDay) && json.byDay.length) {
+        starts = getMonthWeekdayMatches(year, monthIndex, json.byDay, json.bySetPos);
+      } else {
+        const key = getMonthDayKey(year, monthIndex, base.getDate());
+        starts = key && Number(key.slice(8, 10)) === base.getDate() ? [key] : [];
+      }
+      for (const start of starts) {
+        if (!emit(start)) return;
+      }
+      monthOffset += interval;
+    }
+    return;
+  }
+
+  if (json.freq === 'YEARLY') {
+    const monthIndex = (typeof json.byMonth === 'number' && json.byMonth >= 1 && json.byMonth <= 12 ? json.byMonth : base.getMonth() + 1) - 1;
+    let yearOffset = 0;
+    if (canFastForward) {
+      const from = parseDateKey(fromDate);
+      if (from) {
+        const yearsBetween = from.getFullYear() - base.getFullYear();
+        const steps = Math.floor(Math.max(0, yearsBetween - 1) / interval);
+        yearOffset = steps * interval;
+      }
+    }
+    while (iterations < MAX_RULE_ITERATIONS) {
+      iterations += 1;
+      const year = base.getFullYear() + yearOffset;
+      if (`${year}-01-01` > limit) return;
+      let starts: string[] = [];
+      if (Array.isArray(json.byDay) && json.byDay.length && typeof json.byMonthDay !== 'number') {
+        starts = getMonthWeekdayMatches(year, monthIndex, json.byDay, json.bySetPos);
+      } else {
+        const monthDay = typeof json.byMonthDay === 'number' && json.byMonthDay !== 0 ? json.byMonthDay : base.getDate();
+        const key = getMonthDayKey(year, monthIndex, monthDay);
+        // RFC 5545: an invalid date (e.g. 29 Feb in a non-leap year) is skipped, not moved.
+        starts = key && (monthDay < 0 || Number(key.slice(8, 10)) === monthDay) ? [key] : [];
+      }
+      for (const start of starts) {
+        if (!emit(start)) return;
+      }
+      yearOffset += interval;
+    }
+  }
+};
+
+const getEventDurationDays = (event: Pick<CustomEvent, 'date' | 'endDate'>) => (
+  event.endDate && event.endDate > event.date ? getDayDifference(event.date, event.endDate) : 0
+);
+
+/**
+ * Occurrence spans of an event that overlap [windowStart, windowEnd].
+ * For recurring events `endDate` is a per-occurrence span (each occurrence lasts endDate - date
+ * days); the series itself only ends via UNTIL/COUNT.
+ */
 export const getEventOccurrenceSpansInWindow = (
   event: CustomEvent,
   windowStart: string,
   windowEnd: string,
   maxOccurrences = 800,
+  options?: { ignoreExdates?: boolean },
 ): Array<{ start: string; end: string }> => {
   const safeWindowStart = windowStart <= windowEnd ? windowStart : windowEnd;
   const safeWindowEnd = windowEnd >= windowStart ? windowEnd : windowStart;
-  const recurrence = normalizeRecurrence(event.date, event.recurrence);
+  const recurrence = normalizeCanonicalRecurrence(event.date, event.recurrence);
   const recurrenceJson = recurrence?.json;
-  const baseRangeEnd = getRangeEndDate(event);
-  const hasEventEndDate = Boolean(event.endDate && event.endDate >= event.date);
-  const until = getRecurrenceUntilIsoDate(recurrence?.json?.until || recurrence?.until);
-  const durationDaysRaw = getDayDifference(event.date, baseRangeEnd);
-  const durationDays = (!hasEventEndDate && until)
-    ? Math.max(0, Math.min(durationDaysRaw, getDayDifference(event.date, until)))
-    : durationDaysRaw;
 
   if (!recurrenceJson?.freq) {
     const start = event.date;
@@ -447,129 +337,39 @@ export const getEventOccurrenceSpansInWindow = (
     return [{ start, end }];
   }
 
-  const interval = Math.max(1, recurrenceJson.interval || 1);
-  const effectiveEnd = hasEventEndDate
-    ? (baseRangeEnd < safeWindowEnd ? baseRangeEnd : safeWindowEnd)
-    : (until && until < safeWindowEnd ? until : safeWindowEnd);
-  if (effectiveEnd < event.date || effectiveEnd < safeWindowStart) return [];
-
-  const exceptionSet = new Set((recurrence?.exdates || recurrence?.exceptions || []).filter((dateKey) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey)));
+  const durationDays = getEventDurationDays(event);
+  const untilIso = getCanonicalUntilDateKey(recurrenceJson.until || recurrence?.until);
+  const exceptionSet = options?.ignoreExdates
+    ? new Set<string>()
+    : new Set((recurrence?.exdates || recurrence?.exceptions || []).filter((dateKey) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey)));
   const result: Array<{ start: string; end: string }> = [];
+  const fromDate = addDaysToDateKey(safeWindowStart, -durationDays);
 
-  let generatedCount = 0;
-  const pushOccurrence = (start: string) => {
-    if (start < event.date || start > effectiveEnd) return;
-    if (recurrenceJson.count && generatedCount >= recurrenceJson.count) return;
-
-    generatedCount += 1;
-    if (exceptionSet.has(start)) return;
-
-    let end = addDaysToDateKey(start, durationDays);
-    if (!hasEventEndDate && until && end > until) end = until;
-    if (end < safeWindowStart || start > safeWindowEnd) return;
+  walkRecurrenceStarts(event.date, recurrenceJson, untilIso, fromDate, safeWindowEnd, (start) => {
+    if (exceptionSet.has(start)) return true;
+    const end = durationDays > 0 ? addDaysToDateKey(start, durationDays) : start;
+    if (end < safeWindowStart) return true;
+    if (start > safeWindowEnd) return false;
     result.push({ start, end });
-  };
-
-  if (recurrenceJson.freq === 'DAILY') {
-    let cursor = event.date;
-    let safety = 0;
-    while (cursor <= effectiveEnd && safety < maxOccurrences) {
-      pushOccurrence(cursor);
-      if (recurrenceJson.count && generatedCount >= recurrenceJson.count) break;
-      cursor = addDaysToDateKey(cursor, interval);
-      safety += 1;
-    }
-    return result;
-  }
-
-  if (recurrenceJson.freq === 'WEEKLY') {
-    const baseDate = parseDateKey(event.date);
-    if (!baseDate) return result;
-    const baseWeekday = baseDate.getDay();
-    const byDayCodes = Array.isArray(recurrenceJson.byDay) && recurrenceJson.byDay.length
-      ? sortByDayCodes(recurrenceJson.byDay)
-      : [getRRuleWeekdayCode(event.date)];
-
-    let weekAnchor = event.date;
-    let safety = 0;
-    while (weekAnchor <= effectiveEnd && safety < maxOccurrences) {
-      for (const code of byDayCodes) {
-        const targetWeekday = RRULE_CODE_TO_JS_DAY[code];
-        const offset = (targetWeekday - baseWeekday + 7) % 7;
-        const occurrenceStart = addDaysToDateKey(weekAnchor, offset);
-        if (occurrenceStart < event.date || occurrenceStart > effectiveEnd) continue;
-        pushOccurrence(occurrenceStart);
-        if (recurrenceJson.count && generatedCount >= recurrenceJson.count) return result;
-      }
-      weekAnchor = addDaysToDateKey(weekAnchor, 7 * interval);
-      safety += 1;
-    }
-
-    return result;
-  }
-
-  if (recurrenceJson.freq === 'MONTHLY') {
-    const baseDate = parseDateKey(event.date);
-    if (!baseDate) return result;
-    const baseYear = baseDate.getFullYear();
-    const baseMonth = baseDate.getMonth();
-    const baseDay = baseDate.getDate();
-
-    let monthOffset = 0;
-    let safety = 0;
-    while (safety < maxOccurrences) {
-      let occurrenceStart = '';
-
-      if (typeof recurrenceJson.byMonthDay === 'number') {
-        const candidate = new Date(baseYear, baseMonth + monthOffset, recurrenceJson.byMonthDay);
-        if (candidate.getDate() === recurrenceJson.byMonthDay) {
-          occurrenceStart = getLocalDateString(candidate);
-        }
-      } else if (typeof recurrenceJson.bySetPos === 'number' && recurrenceJson.byDay?.length) {
-        occurrenceStart = getNthWeekdayOccurrenceDate(baseYear, baseMonth + monthOffset, recurrenceJson.byDay[0], recurrenceJson.bySetPos) || '';
-      } else {
-        const candidate = new Date(baseYear, baseMonth + monthOffset, baseDay);
-        if (candidate.getDate() === baseDay) {
-          occurrenceStart = getLocalDateString(candidate);
-        }
-      }
-
-      if (!occurrenceStart) {
-        monthOffset += interval;
-        safety += 1;
-        continue;
-      }
-
-      if (occurrenceStart > effectiveEnd) break;
-      pushOccurrence(occurrenceStart);
-      if (recurrenceJson.count && generatedCount >= recurrenceJson.count) break;
-
-      monthOffset += interval;
-      safety += 1;
-    }
-    return result;
-  }
-
-  const baseDate = parseDateKey(event.date);
-  if (!baseDate) return result;
-  const baseMonth = recurrenceJson.byMonth ? recurrenceJson.byMonth - 1 : baseDate.getMonth();
-  const baseDay = recurrenceJson.byMonthDay || baseDate.getDate();
-
-  let yearOffset = 0;
-  let safety = 0;
-  while (safety < maxOccurrences) {
-    const candidate = new Date(baseDate.getFullYear() + yearOffset, baseMonth, baseDay);
-    if (candidate.getMonth() === baseMonth && candidate.getDate() === baseDay) {
-      const occurrenceStart = getLocalDateString(candidate);
-      if (occurrenceStart > effectiveEnd) break;
-      pushOccurrence(occurrenceStart);
-      if (recurrenceJson.count && generatedCount >= recurrenceJson.count) break;
-    }
-    yearOffset += interval;
-    safety += 1;
-  }
+    return result.length < maxOccurrences;
+  });
 
   return result;
+};
+
+/**
+ * Raw rule occurrence starts (EXDATEs ignored) from the series start through `throughDate`.
+ * Used for COUNT-based splitting, where RFC 5545 counts excluded dates too.
+ */
+export const getRawRecurrenceStartsThrough = (event: CustomEvent, throughDate: string, maxOccurrences = 5000) => (
+  getEventOccurrenceSpansInWindow({ ...event, endDate: undefined }, event.date, throughDate, maxOccurrences, { ignoreExdates: true })
+    .map((span) => span.start)
+);
+
+/** First occurrence span that is ongoing on or starts after `fromDate` (searches up to ~5 years ahead). */
+export const getNextOccurrenceSpan = (event: CustomEvent, fromDate: string, horizonDays = 1830) => {
+  const spans = getEventOccurrenceSpansInWindow(event, fromDate, addDaysToDateKey(fromDate, horizonDays), 1);
+  return spans[0] || null;
 };
 
 export const isCustomEventActiveOnDate = (event: CustomEvent, dateKey: string) => (

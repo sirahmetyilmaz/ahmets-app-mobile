@@ -58,7 +58,7 @@ export type ReminderQuickPresetId =
   | 'twoWeeksBefore'
   | 'custom';
 
-export type CalendarVisualMode = 'year' | 'month' | 'week' | 'day';
+export type CalendarVisualMode = 'year' | 'month' | 'week' | 'day' | 'agenda';
 
 export const ALL_DAY_REMINDER_PRESETS: ReminderQuickPresetId[] = ['none', 'sameDay', 'oneDayBefore', 'twoDaysBefore', 'oneWeekBefore', 'twoWeeksBefore', 'custom'];
 export const TIMED_REMINDER_PRESETS: ReminderQuickPresetId[] = ['none', 'sameDay', 'tenMinutesBefore', 'thirtyMinutesBefore', 'oneHourBefore', 'oneDayBefore', 'oneWeekBefore', 'custom'];
@@ -77,6 +77,11 @@ export interface CustomEvent {
   notifications?: EventNotification[];
   collectionId?: CalendarCollectionId;
   isImportant?: boolean;
+  /**
+   * true: on a recurring event `endDate` is the length of every occurrence (written by the current
+   * editors). Without it, older builds meant the series end; see utils/calendar/normalize.ts.
+   */
+  endDateIsSpan?: boolean;
 }
 
 export interface ImportantDayMarking {

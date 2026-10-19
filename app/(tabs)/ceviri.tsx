@@ -1,13 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import NetInfo from '@react-native-community/netinfo';
 import { isRunningInExpoGo } from 'expo';
 import { Asset } from 'expo-asset';
+import * as Clipboard from 'expo-clipboard';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker'; // ImagePicker import edildi
+import { useFocusEffect } from 'expo-router';
+import * as Speech from 'expo-speech';
 import { openDatabaseSync, SQLiteDatabase } from 'expo-sqlite';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
+    AppState,
+    BackHandler,
     FlatList,
     Keyboard,
     KeyboardAvoidingView,
@@ -18,46 +25,155 @@ import {
     View,
 } from 'react-native';
 
+import { CeviriQuiz } from '@/components/screens/ceviri/CeviriQuiz';
+import { langColors } from '@/components/screens/ceviri/langTheme';
+import { LearnedWordsView } from '@/components/screens/ceviri/LearnedWordsView';
+import {
+    addRecentSearch,
+    applyQuizAnswer,
+    detectDirectionFromText,
+    guessDirection,
+    isSameLearnedPair,
+    normalizeLearnedWords,
+    normalizeRecentSearches,
+    RECENT_SEARCHES_LIMIT,
+    type LearnedWord,
+    type RecentSearch,
+} from '@/components/screens/ceviri/learnedWords';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiColors } from '@/constants/uiTheme';
+import { useSnackbar } from '@/components/ui/Snackbar';
+import { uiColors, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
-import { getStorageJson, setStorageJson } from '@/utils/storage';
-import { DEEPL_TRANSLATE_URL, fetchWithWorkerAuth } from '@/utils/workerApi';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
+import { haptic } from '@/utils/haptics';
+import { getStorageItem, getStorageJson, setStorageJson } from '@/utils/storage';
+import { DEEPL_TRANSLATE_URL, fetchWithWorkerAuth, isWorkerAuthRequiredError } from '@/utils/workerApi';
 
 const DB_NAME = 'en-tr-sozluk.db';
 const LEARNED_WORDS_KEY = '@CeviriScreen:learnedWords';
 const RECENT_SEARCHES_KEY = '@CeviriScreen:recentSearches';
+/** Device-local hand-off from other screens (e.g. Metin Analizi): text to translate on open. */
+const HANDOFF_KEY = '@Handoff:ceviriText';
 const LEARNED_WORDS_NOTIFICATION_CHANNEL_ID = 'learned_words_reminder_channel';
-const LEARNED_WORD_NOTIFICATION_IDS = ['learned_word_morning_reminder', 'learned_word_evening_reminder'] as const;
-const RECENT_SEARCHES_MAX_COUNT = 12;
+// Old daily reminder ids (never actually scheduled because the trigger had no `type`); still cancelled for safety.
+const LEGACY_LEARNED_WORD_NOTIFICATION_IDS = ['learned_word_morning_reminder', 'learned_word_evening_reminder'] as const;
+// Reminders are scheduled as one-off DATE triggers (a different random word each time), identified by this prefix.
+const LEARNED_WORD_REMINDER_PREFIX = 'learned_word_reminder_';
+const LEARNED_WORD_REMINDER_TYPE = 'learned_word_reminder';
+// 12:00 and 20:30 every day.
+const LEARNED_WORD_REMINDER_TIMES = [
+  { hour: 12, minute: 0 },
+  { hour: 20, minute: 30 },
+] as const;
+// The tab is lazy, so reminders are only refreshed when it mounts; schedule two weeks ahead.
+const LEARNED_WORD_REMINDER_DAYS = 14;
+const RECENT_SEARCHES_MAX_COUNT = RECENT_SEARCHES_LIMIT;
+const DEEPL_TIMEOUT_MS = 8000;
+const SUGGESTION_DEBOUNCE_MS = 250;
+// `word = ? COLLATE NOCASE` (exact) and `word LIKE 'x%'` (prefix) both use this index. SQLite's
+// LOWER() and NOCASE both fold ASCII only, so results match the old `LOWER(word) = LOWER(?)` query.
+const DICTIONARY_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_dictionary_word_nocase ON dictionary(word COLLATE NOCASE)';
+// Same for TR→EN lookups (`tr = ? COLLATE NOCASE`, `tr LIKE 'x%'`), which used to scan the whole table.
+const DICTIONARY_TR_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS idx_dictionary_tr_nocase ON dictionary(tr COLLATE NOCASE)';
 type NotificationsModule = typeof import('expo-notifications');
+type TranslationDirection = 'en2tr' | 'tr2en';
+type DictionaryRow = { word: string; tr: string };
+type LearnedWordItem = LearnedWord;
+type RecentSearchItem = RecentSearch;
+type ScreenView = 'translate' | 'learned' | 'quiz';
 
 const loadNotificationsModule = async (): Promise<NotificationsModule | null> => {
   if (isRunningInExpoGo()) return null;
   return import('expo-notifications');
 };
 
-interface LearnedWordItem {
-  id: string;
-  originalWord: string;
-  translatedWord: string;
-  direction: 'en2tr' | 'tr2en';
-  createdAt: number;
-}
+const isSameDictionaryRow = (a: DictionaryRow, b: DictionaryRow) =>
+  a.word?.toLowerCase() === b.word?.toLowerCase() && a.tr?.toLowerCase() === b.tr?.toLowerCase();
 
-interface RecentSearchItem {
-  id: string;
-  query: string;
-  direction: 'en2tr' | 'tr2en';
-  createdAt: number;
-}
+/** Exact matches first, then prefix matches (deduplicated). Never throws. */
+const queryDictionary = async (
+  database: SQLiteDatabase,
+  query: string,
+  dir: TranslationDirection,
+  likeLimit: number
+): Promise<{ rows: DictionaryRow[]; hasExactMatch: boolean }> => {
+  const exactMatchQuerySql =
+    dir === 'en2tr'
+      ? 'SELECT word, tr FROM dictionary WHERE word = ? COLLATE NOCASE'
+      : 'SELECT word, tr FROM dictionary WHERE tr = ? COLLATE NOCASE';
+  const likeQuerySql =
+    dir === 'en2tr'
+      ? `SELECT word, tr FROM dictionary WHERE word LIKE ? LIMIT ${likeLimit}`
+      : `SELECT word, tr FROM dictionary WHERE tr LIKE ? LIMIT ${likeLimit}`;
+  const rows: DictionaryRow[] = [];
+  let hasExactMatch = false;
+  try {
+    const exactMatches = await database.getAllAsync<DictionaryRow>(exactMatchQuerySql, [query]);
+    hasExactMatch = exactMatches.length > 0;
+    rows.push(...exactMatches);
+  } catch (error) {
+    console.error('DB Tam Eşleşme Arama Hatası (exactMatch):', error);
+  }
+  try {
+    const likeMatches = await database.getAllAsync<DictionaryRow>(likeQuerySql, [`${query}%`]);
+    likeMatches.forEach((item) => {
+      if (!rows.some((existing) => isSameDictionaryRow(existing, item))) rows.push(item);
+    });
+  } catch (error) {
+    console.error('DB LIKE Arama Hatası (likeResults):', error);
+  }
+  return { rows, hasExactMatch };
+};
 
+const pad2 = (value: number) => String(value).padStart(2, '0');
+
+const shuffleArray = <T,>(items: T[]): T[] => {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+};
+
+/** Reads and removes the hand-off text (plain text or a JSON string / { text }). */
+const consumeHandoffText = async (): Promise<string> => {
+  try {
+    const raw = await AsyncStorage.getItem(HANDOFF_KEY);
+    if (raw === null) return '';
+    await AsyncStorage.removeItem(HANDOFF_KEY);
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'string') return parsed.trim();
+      if (parsed && typeof parsed === 'object' && typeof (parsed as { text?: unknown }).text === 'string') {
+        return String((parsed as { text: string }).text).trim();
+      }
+    } catch {
+      // Plain (non-JSON) text.
+    }
+    return raw.trim();
+  } catch {
+    return '';
+  }
+};
+
+const speakWord = (text: string, isEnglish: boolean) => {
+  const content = text.trim();
+  if (!content) return;
+  try {
+    Speech.stop();
+    Speech.speak(content.slice(0, 600), { language: isEnglish ? 'en-US' : 'tr-TR', rate: 0.95 });
+  } catch (error) {
+    console.error('Seslendirme hatası:', error);
+  }
+};
 
 const CeviriScreen = () => {
   const { tx } = useLanguage();
+  const { showSnackbar } = useSnackbar();
   const [input, setInput] = useState('');
   const [results, setResults] = useState<{ word: string; tr: string }[]>([]);
   const [direction, setDirection] = useState<'en2tr' | 'tr2en'>('en2tr');
@@ -68,28 +184,25 @@ const CeviriScreen = () => {
   const [debouncedInput, setDebouncedInput] = useState('');
   const [learnedWords, setLearnedWords] = useState<LearnedWordItem[]>([]);
   const [recentSearches, setRecentSearches] = useState<RecentSearchItem[]>([]);
-  const [isLearnedWordsExpanded, setIsLearnedWordsExpanded] = useState(false); // Yeni state
+  const [view, setView] = useState<ScreenView>('translate');
   const [isOcrLoading, setIsOcrLoading] = useState(false); // OCR yükleme durumu için state
   const [isInputFromOcr, setIsInputFromOcr] = useState(false); // OCR ile metin eklendi mi?
+  const [hasLoadedLearnedWords, setHasLoadedLearnedWords] = useState(false);
+  // True only after '@CeviriScreen:learnedWords' was read as a list (or is empty): see saveLearnedWordsToStorage.
+  const learnedWordsWritableRef = useRef(false);
+  const [lookupHint, setLookupHint] = useState<string | null>(null);
+  const [isLookupPending, setIsLookupPending] = useState(false);
+  const lookupRequestIdRef = useRef(0);
+  // Set when the user picked the direction by hand; typing auto-detect then waits until the input is cleared.
+  const manualDirectionRef = useRef(false);
+  // Submit / blur / hand-off: the next result for this text is saved to "Son Aramalar" without the auto rules.
+  const pendingExplicitSaveRef = useRef<{ text: string; direction: TranslationDirection } | null>(null);
 
   const networkOrApiErrorAlertShownSinceLastSuccess = React.useRef(false);
 
-  const detectDirectionFromText = (text: string): 'en2tr' | 'tr2en' => {
-    const normalized = text.toLocaleLowerCase('tr-TR');
-    const turkishCharMatches = normalized.match(/[çğıöşü]/g)?.length || 0;
-    const asciiLetterMatches = normalized.match(/[a-z]/g)?.length || 0;
-    const turkishWordHits = [' ve ', ' bir ', ' için ', ' değil ', 'çok ', ' ile '].reduce(
-      (acc, word) => (normalized.includes(word) ? acc + 1 : acc),
-      0
-    );
-    if (turkishCharMatches > 0 || turkishWordHits >= 2) return 'tr2en';
-    if (asciiLetterMatches > 0) return 'en2tr';
-    return 'en2tr';
-  };
-
   const recognizeTextFromImage = async (uri: string): Promise<string | null> => {
     if (Platform.OS === 'web') {
-      Alert.alert('OCR Desteklenmiyor', 'Web sürümünde OCR özelliği henüz desteklenmiyor.');
+      Alert.alert(tx('OCR Desteklenmiyor', 'OCR Not Supported'), tx('Web sürümünde OCR özelliği henüz desteklenmiyor.', 'OCR is not supported on the web version yet.'));
       return null;
     }
     try {
@@ -98,7 +211,7 @@ const CeviriScreen = () => {
       return result.text;
     } catch (error) {
       console.error("ML Kit Text Recognition Hatası:", error);
-      Alert.alert("OCR Hatası", "Resimden metin okunurken bir sorun oluştu. Lütfen tekrar deneyin.");
+      Alert.alert(tx('OCR Hatası', 'OCR Error'), tx('Resimden metin okunurken bir sorun oluştu. Lütfen tekrar deneyin.', 'Something went wrong while reading text from the image. Please try again.'));
       return null;
     }
   };
@@ -112,18 +225,55 @@ const CeviriScreen = () => {
 
         const dbDir = FileSystem.documentDirectory + 'SQLite';
         const dbPath = `${dbDir}/${DB_NAME}`;
+        const versionPath = `${dbPath}.version`;
         const fileInfo = await FileSystem.getInfoAsync(dbPath);
+        // The dictionary is read-only bundled data, so it is safe to replace it when an app
+        // update ships a different file (the asset hash changes). User words live elsewhere.
+        const bundledVersion = asset.hash || '';
+        const versionInfo = fileInfo.exists ? await FileSystem.getInfoAsync(versionPath) : null;
+        if (fileInfo.exists && versionInfo && !versionInfo.exists && bundledVersion) {
+          // Installs from before version tracking: adopt the existing copy instead of deleting and
+          // re-copying 69 MB on the first launch after the update.
+          await FileSystem.writeAsStringAsync(versionPath, bundledVersion).catch(() => undefined);
+        }
+        const installedVersion = fileInfo.exists
+          ? await FileSystem.readAsStringAsync(versionPath).catch(() => '')
+          : '';
+        const needsCopy = !fileInfo.exists || (bundledVersion !== '' && installedVersion !== bundledVersion);
 
-        if (!fileInfo.exists) {
+        if (needsCopy) {
           await FileSystem.makeDirectoryAsync(dbDir, { intermediates: true });
+          // Copy to a temp file first, so a failed copy (e.g. a full disk) never removes the working dictionary.
+          const tempPath = `${dbPath}.tmp`;
+          await FileSystem.deleteAsync(tempPath, { idempotent: true });
           await FileSystem.copyAsync({
             from: asset.localUri!,
-            to: dbPath,
+            to: tempPath,
           });
+          if (fileInfo.exists) {
+            await FileSystem.deleteAsync(dbPath, { idempotent: true });
+            await FileSystem.deleteAsync(`${dbPath}-wal`, { idempotent: true });
+            await FileSystem.deleteAsync(`${dbPath}-shm`, { idempotent: true });
+          }
+          // A rollback journal left by an interrupted index build must never be applied to a fresh copy.
+          await FileSystem.deleteAsync(`${dbPath}-journal`, { idempotent: true });
+          await FileSystem.moveAsync({ from: tempPath, to: dbPath });
+          if (bundledVersion) await FileSystem.writeAsStringAsync(versionPath, bundledVersion);
         }
 
         const database = openDatabaseSync(DB_NAME);
         setDb(database);
+        // Build the lookup indexes once per (re)copied file in the background (a few seconds on the
+        // first run; async queries simply wait for them). IF NOT EXISTS makes later opens a no-op.
+        database
+          .execAsync(DICTIONARY_INDEX_SQL)
+          .catch((indexError) => {
+            console.error('Sözlük indeksi oluşturulamadı:', indexError);
+          })
+          .then(() => database.execAsync(DICTIONARY_TR_INDEX_SQL))
+          .catch((indexError) => {
+            console.error('Türkçe sözlük indeksi oluşturulamadı:', indexError);
+          });
       } catch (error) {
         console.error("Veritabanı kurulum hatası:", error);
         setDb(null); // Hata durumunda db'yi null olarak ayarla
@@ -136,17 +286,59 @@ const CeviriScreen = () => {
     setupDb();
   }, []);
 
+  const saveLearnedWordsToStorage = async (words: LearnedWordItem[]) => {
+    // Not loaded yet, or the stored value is not a readable list: never overwrite it.
+    if (!learnedWordsWritableRef.current) return;
+    try {
+      await setStorageJson(LEARNED_WORDS_KEY, words);
+    } catch (e) {
+      console.error("Öğrenilen kelimeler kaydedilirken hata:", e);
+    }
+  };
+
+  const saveRecentSearchesToStorage = async (items: RecentSearchItem[]) => {
+    try {
+      await setStorageJson(RECENT_SEARCHES_KEY, items);
+    } catch (e) {
+      console.error("Son aramalar kaydedilirken hata:", e);
+    }
+  };
+
+  // Newer learned words / searches from another device replace the loaded copy (the tab stays mounted).
+  const reloadTranslationDataRef = useRef<() => void>(() => undefined);
+  useCloudDataReload([LEARNED_WORDS_KEY, RECENT_SEARCHES_KEY], () => reloadTranslationDataRef.current());
+
   useEffect(() => {
     const loadInitialData = async () => {
       try {
-        const storedWords = await getStorageJson<LearnedWordItem[]>(LEARNED_WORDS_KEY, []);
-        if (Array.isArray(storedWords)) setLearnedWords(storedWords);
-        const storedRecentSearches = await getStorageJson<RecentSearchItem[]>(RECENT_SEARCHES_KEY, []);
+        // Raw read: a stored value that exists but is not a readable list must never be overwritten
+        // (getStorageJson would turn it into [] and the first star would replace it).
+        const rawWords = await getStorageItem(LEARNED_WORDS_KEY);
+        let storedWords: unknown = [];
+        if (rawWords !== null && rawWords.trim() !== '') {
+          try {
+            storedWords = JSON.parse(rawWords);
+          } catch {
+            storedWords = undefined;
+          }
+          if (storedWords === null) storedWords = [];
+        }
+        learnedWordsWritableRef.current = Array.isArray(storedWords);
+        if (Array.isArray(storedWords)) {
+          // One-time, idempotent fix-up: fills missing fields, re-orients old reversed TR→EN entries
+          // and merges exact duplicates (all other fields are kept). Written back only if it changed.
+          const { words, changed } = normalizeLearnedWords(storedWords);
+          setLearnedWords(words);
+          if (changed) await saveLearnedWordsToStorage(words);
+          // Reminders are only (re)scheduled once the real list is known, so a failed load never cancels them.
+          setHasLoadedLearnedWords(true);
+        }
+        const storedRecentSearches = await getStorageJson<unknown>(RECENT_SEARCHES_KEY, []);
         if (Array.isArray(storedRecentSearches)) {
-          const normalizedRecentSearches = storedRecentSearches.slice(0, RECENT_SEARCHES_MAX_COUNT);
-          setRecentSearches(normalizedRecentSearches);
-          if (normalizedRecentSearches.length !== storedRecentSearches.length) {
-            await setStorageJson(RECENT_SEARCHES_KEY, normalizedRecentSearches);
+          const { items, changed } = normalizeRecentSearches(storedRecentSearches);
+          setRecentSearches(items);
+          if (changed) {
+            await setStorageJson(RECENT_SEARCHES_KEY, items);
           }
         }
       } catch (e) {
@@ -154,6 +346,7 @@ const CeviriScreen = () => {
       }
     };
     loadInitialData();
+    reloadTranslationDataRef.current = () => { void loadInitialData(); };
 
     // Android için bildirim kanalını ayarla
     if (Platform.OS === 'android') {
@@ -172,6 +365,38 @@ const CeviriScreen = () => {
       })();
     }
   }, []);
+
+  // Hand-off from another screen: prefill, translate and save it as an explicit search (once).
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      void consumeHandoffText().then((text) => {
+        if (cancelled || !text) return;
+        const nextDirection = detectDirectionFromText(text);
+        manualDirectionRef.current = true;
+        pendingExplicitSaveRef.current = { text, direction: nextDirection };
+        setView('translate');
+        setIsInputFromOcr(false);
+        setSuggestions([]);
+        setDirection(nextDirection);
+        setInput(text);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [])
+  );
+
+  // Android back: the learned words / flashcard views return to the translator first.
+  useEffect(() => {
+    if (view === 'translate') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      setView((current) => (current === 'quiz' ? 'learned' : 'translate'));
+      return true;
+    });
+    return () => subscription.remove();
+  }, [view]);
+
   useEffect(() => {
     // Debounce logic for input
     const handler = setTimeout(() => {
@@ -191,124 +416,127 @@ const CeviriScreen = () => {
       return;
     }
 
-    const fetchSuggestionsFromDb = () => {
-      const currentTrimmedInput = input.trim();
-      const suggestionSearchTerm = currentTrimmedInput + '%';
-      const suggestionQuerySql =
-        direction === 'en2tr'
-          ? `SELECT DISTINCT word FROM dictionary WHERE word LIKE ? LIMIT 4`
-          : `SELECT DISTINCT tr FROM dictionary WHERE tr LIKE ? LIMIT 4`;
-      try {
-        const rawSuggestions = db.getAllSync(suggestionQuerySql, [suggestionSearchTerm]);
-        const processedSuggestions = rawSuggestions.map((item: any) =>
-          direction === 'en2tr' ? item.word : item.tr
-        );
-        setSuggestions(processedSuggestions);
-      } catch (error) {
-        console.error('DB Öneri Hatası (suggestions):', error);
-        setSuggestions([]);
-      }
-    };
+    let cancelled = false;
+    const suggestionSearchTerm = input.trim() + '%';
+    const suggestionQuerySql =
+      direction === 'en2tr'
+        ? `SELECT DISTINCT word FROM dictionary WHERE word LIKE ? LIMIT 4`
+        : `SELECT DISTINCT tr FROM dictionary WHERE tr LIKE ? LIMIT 4`;
+    // Debounced + async so typing never blocks on the (large) dictionary.
+    const handler = setTimeout(() => {
+      db.getAllAsync<{ word?: string; tr?: string }>(suggestionQuerySql, [suggestionSearchTerm])
+        .then((rawSuggestions) => {
+          if (cancelled) return;
+          setSuggestions(
+            rawSuggestions
+              .map((item) => (direction === 'en2tr' ? item.word : item.tr))
+              .filter((item): item is string => typeof item === 'string' && item.length > 0)
+          );
+        })
+        .catch((error) => {
+          console.error('DB Öneri Hatası (suggestions):', error);
+          if (!cancelled) setSuggestions([]);
+        });
+    }, SUGGESTION_DEBOUNCE_MS);
 
-    fetchSuggestionsFromDb();
+    return () => {
+      cancelled = true;
+      clearTimeout(handler);
+    };
   }, [input, direction, db, loadingDb, isInputFromOcr]); // isInputFromOcr bağımlılıklara eklendi
 
   useEffect(() => {
-    // Ana çeviri için useEffect (debouncedInput değiştikçe çalışır)
-    if (loadingDb) {
+    // Ana çeviri (debouncedInput değiştikçe çalışır). Offline-first: single words come from the
+    // local dictionary; DeepL is only used for phrases or dictionary misses.
+    const requestId = ++lookupRequestIdRef.current;
+    let cancelled = false;
+    // An older response must never overwrite a newer query.
+    const isStale = () => cancelled || requestId !== lookupRequestIdRef.current;
+
+    if (loadingDb || !debouncedInput) {
       setResults([]);
       setTranslationSource(null);
+      setLookupHint(null);
+      setIsLookupPending(false);
       return;
     }
 
-    // debouncedInput zaten trimlenmiş olarak geliyor.
-    if (!debouncedInput) {
-      setResults([]);
-      setTranslationSource(null);
-      return;
-    }
+    const query = debouncedInput; // zaten trimlenmiş
+    const dir = direction;
+    const isSingleWord = !/\s/.test(query);
+    const abortController = new AbortController();
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    let dbRows: DictionaryRow[] = [];
+    let hasQueriedDb = false;
 
-    const fetchResultsFromDbOnly = () => {
-      console.log("Yerel veritabanı ana sonuçlar için kullanılıyor.");
-      if (!db) {
-        setResults([]);
-        if (debouncedInput) setTranslationSource('api');
-        else setTranslationSource(null);
-        return;
+    const showDbResults = async (hint: string | null) => {
+      if (db && !hasQueriedDb) {
+        dbRows = (await queryDictionary(db, query, dir, 20)).rows;
+        hasQueriedDb = true;
       }
-      let finalResults: { word: string; tr: string }[] = [];
-      // debouncedInput zaten useEffect başında kontrol edildiği için boş olmamalı,
-      // ama yine de bir güvenlik kontrolü eklenebilir.
-      if (!debouncedInput) {
-        setResults([]);
-        setTranslationSource(null);
-        return;
-      }
-      const searchTermForResults = debouncedInput + '%'; // debouncedInput zaten trimlenmiş
-
-      
-      // 1. Tam eşleşmeyi ara
-      const exactMatchQuerySql =
-        direction === 'en2tr'
-          ? 'SELECT word, tr FROM dictionary WHERE LOWER(word) = LOWER(?)'
-          : 'SELECT word, tr FROM dictionary WHERE LOWER(tr) = LOWER(?)';
-      try {
-        const exactMatchResult = db.getAllSync(exactMatchQuerySql, [debouncedInput]) as { word: string; tr: string }[];
-        if (exactMatchResult.length > 0) {
-          exactMatchResult.forEach(match => finalResults.push(match));
-        }
-      } catch (error) {
-        console.error('DB Tam Eşleşme Arama Hatası (exactMatch):', error);
-      }
-      // 2. Benzer sonuçları (LIKE) ara.
-      const likeQueryLimit = 20;
-      const resultsQuerySql =
-        direction === 'en2tr'
-          ? `SELECT word, tr FROM dictionary WHERE word LIKE ? LIMIT ${likeQueryLimit}`
-          : `SELECT word, tr FROM dictionary WHERE tr LIKE ? LIMIT ${likeQueryLimit}`;
-      const queryParams = [searchTermForResults];
-
-      try {
-        const likeResults = db.getAllSync(resultsQuerySql, queryParams) as { word: string; tr: string }[];
-        likeResults.forEach(likeItem => {
-          const isDuplicateOfExactMatch = finalResults.some(
-            exactItem =>
-              (exactItem.word?.toLowerCase() === likeItem.word?.toLowerCase()) && // Null check eklendi
-              (exactItem.tr?.toLowerCase() === likeItem.tr?.toLowerCase())   // Null check eklendi
-          );
-          if (!isDuplicateOfExactMatch) {
-            finalResults.push(likeItem);
-          }
-        });
-        setResults(finalResults);
-        if (finalResults.length === 0 && debouncedInput.includes(" ")) { // Eğer boşluk varsa ve DB'den sonuç yoksa API'yi zorla (cümle çevirisi için)
-            console.log("DB'de cümle için sonuç bulunamadı, API denemesi yapıldı (veya yapılacak).");
-        }
-      } catch (error) {
-        console.error('DB LIKE Arama Hatası (likeResults):', error);
-        setResults([]); // Hata durumunda sonuçları temizle
-      }
-      // Çeviri kaynağını ayarla
-      if (debouncedInput) setTranslationSource('db');
-      else setTranslationSource(null);
+      if (isStale()) return;
+      setResults(dbRows);
+      setTranslationSource(db ? 'db' : null);
+      setLookupHint(hint);
     };
 
-    const fetchFromApi = async () => {
-      console.log("DeepL API kullanılıyor.");
+    const runLookup = async () => {
+      setIsLookupPending(true);
+
+      if (db && isSingleWord) {
+        const { rows, hasExactMatch } = await queryDictionary(db, query, dir, 20);
+        hasQueriedDb = true;
+        dbRows = rows;
+        if (isStale()) return;
+        if (hasExactMatch) {
+          setResults(rows);
+          setTranslationSource('db');
+          setLookupHint(null);
+          return;
+        }
+        // Prefix matches are shown right away while the online translation loads.
+        if (rows.length > 0) {
+          setResults(rows);
+          setTranslationSource('db');
+        }
+      }
+
       if (!DEEPL_TRANSLATE_URL) {
-        Alert.alert("Bağlantı Eksik", "Çeviri servisi için Worker adresi tanımlı değil. Şimdilik yerel sözlük kullanılacak.");
-        fetchResultsFromDbOnly();
+        if (!networkOrApiErrorAlertShownSinceLastSuccess.current) {
+          Alert.alert(
+            tx('Bağlantı Eksik', 'Missing Connection'),
+            tx('Çeviri servisi için Worker adresi tanımlı değil. Şimdilik yerel sözlük kullanılacak.', 'No Worker URL is configured for the translation service. The local dictionary will be used for now.')
+          );
+          networkOrApiErrorAlertShownSinceLastSuccess.current = true;
+        }
+        await showDbResults(null);
         return;
       }
 
+      try {
+        const netState = await NetInfo.fetch();
+        if (isStale()) return;
+        if (netState.isConnected === false) {
+          await showDbResults(tx('Çevrimdışı: yerel sözlük kullanılıyor.', 'Offline: using the local dictionary.'));
+          return;
+        }
+      } catch {
+        // NetInfo unavailable: just try the request (it has a timeout).
+      }
 
-      const sourceLang = direction === 'en2tr' ? 'EN' : 'TR';
-      const targetLang = direction === 'en2tr' ? 'TR' : 'EN';
+      const sourceLang = dir === 'en2tr' ? 'EN' : 'TR';
+      const targetLang = dir === 'en2tr' ? 'TR' : 'EN';
 
       const params = new URLSearchParams();
-      params.append('text', debouncedInput); // API'ye debounced ve trimlenmiş metni gönder
+      params.append('text', query); // API'ye debounced ve trimlenmiş metni gönder
       params.append('target_lang', targetLang);
       params.append('source_lang', sourceLang);
+
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        abortController.abort();
+      }, DEEPL_TIMEOUT_MS);
 
       try {
         const response = await fetchWithWorkerAuth(DEEPL_TRANSLATE_URL, {
@@ -317,127 +545,126 @@ const CeviriScreen = () => {
             'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
           },
           body: params.toString(),
+          signal: abortController.signal,
         });
-        const data = await response.json();
+        const data = await response.json().catch(() => null);
+        if (isStale()) return;
 
-        if (response.ok && data.translations && data.translations.length > 0) {
+        if (response.ok && data?.translations && data.translations.length > 0) {
           const translatedText = data.translations[0].text;
-          let apiResultItem: { word: string; tr: string };
-          if (direction === 'en2tr') {
-            apiResultItem = { word: debouncedInput, tr: translatedText };
-          } else { // tr2en
-            apiResultItem = { word: translatedText, tr: debouncedInput };
-          } 
-          const mergedResults: { word: string; tr: string }[] = [apiResultItem];
-          const shouldFetchAlternatives = !debouncedInput.includes(' ');
-
-          if (shouldFetchAlternatives && db) {
-            const appendIfUnique = (item: { word: string; tr: string }) => {
-              const exists = mergedResults.some(
-                (existing) =>
-                  existing.word?.toLowerCase() === item.word?.toLowerCase() &&
-                  existing.tr?.toLowerCase() === item.tr?.toLowerCase()
-              );
-              if (!exists) mergedResults.push(item);
-            };
-
-            const exactMatchQuerySql =
-              direction === 'en2tr'
-                ? 'SELECT word, tr FROM dictionary WHERE LOWER(word) = LOWER(?)'
-                : 'SELECT word, tr FROM dictionary WHERE LOWER(tr) = LOWER(?)';
-            const likeQuerySql =
-              direction === 'en2tr'
-                ? 'SELECT word, tr FROM dictionary WHERE word LIKE ? LIMIT 8'
-                : 'SELECT word, tr FROM dictionary WHERE tr LIKE ? LIMIT 8';
-
-            try {
-              const exactMatches = db.getAllSync(exactMatchQuerySql, [debouncedInput]) as { word: string; tr: string }[];
-              exactMatches.forEach(appendIfUnique);
-
-              const likeMatches = db.getAllSync(likeQuerySql, [`${debouncedInput}%`]) as { word: string; tr: string }[];
-              likeMatches.forEach(appendIfUnique);
-            } catch (error) {
-              console.error('API sonrası alternatif anlamlar alınırken hata:', error);
-            }
+          const apiResultItem: DictionaryRow = dir === 'en2tr'
+            ? { word: query, tr: translatedText }
+            : { word: translatedText, tr: query };
+          const mergedResults: DictionaryRow[] = [apiResultItem];
+          if (isSingleWord) {
+            dbRows.forEach((item) => {
+              if (!mergedResults.some((existing) => isSameDictionaryRow(existing, item))) mergedResults.push(item);
+            });
           }
 
           setResults(mergedResults.slice(0, 8));
           setTranslationSource('api');
+          setLookupHint(null);
           networkOrApiErrorAlertShownSinceLastSuccess.current = false; // Başarılı API çağrısında bayrağı sıfırla
         } else {
           // API'den geçerli bir yanıt geldi ancak çeviri başarılı değil (örn: 403, 429)
-          let detailedErrorMessage = 'Bilinmeyen API hatası.';
+          let detailedErrorMessage = tx('Bilinmeyen API hatası.', 'Unknown API error.');
           if (data && data.message) {
             detailedErrorMessage = data.message;
           } else if (!response.ok) {
-            detailedErrorMessage = `Sunucu hatası: ${response.status} ${response.statusText || ''}`.trim();
+            detailedErrorMessage = `${tx('Sunucu hatası', 'Server error')}: ${response.status} ${response.statusText || ''}`.trim();
           } else { // response.ok ama çeviri yok
-            detailedErrorMessage = 'DeepL API yanıtında çeviri bulunamadı.';
+            detailedErrorMessage = tx('DeepL API yanıtında çeviri bulunamadı.', 'No translation found in the DeepL API response.');
           }
           console.error("DeepL API Error (non-network/fetch):", detailedErrorMessage, response.status, data);
 
           if (!networkOrApiErrorAlertShownSinceLastSuccess.current) {
-            let alertTitle = "API Hatası";
-            let alertMessage = `${detailedErrorMessage} Yerel sözlük kullanılacak.`;
+            const localFallback = tx('Yerel sözlük kullanılacak.', 'The local dictionary will be used.');
+            let alertTitle = tx('API Hatası', 'API Error');
+            let alertMessage = `${detailedErrorMessage} ${localFallback}`;
 
             if (response.status === 403) {
-              alertTitle = "API Kimlik Doğrulama Hatası";
+              alertTitle = tx('API Kimlik Doğrulama Hatası', 'API Authentication Error');
               if (detailedErrorMessage.toLowerCase().includes('legacy authentication method')) {
-                alertMessage = 'DeepL kimlik doğrulama yöntemi güncellendi. İstek artık header tabanlı gönderiliyor. Anahtarı kontrol edip tekrar dene. Yerel sözlük kullanılacak. (Hata: 403)';
+                alertMessage = tx(
+                  'DeepL kimlik doğrulama yöntemi güncellendi. İstek artık header tabanlı gönderiliyor. Anahtarı kontrol edip tekrar dene. Yerel sözlük kullanılacak. (Hata: 403)',
+                  'The DeepL authentication method was updated. Requests are now sent header-based. Check the key and try again. The local dictionary will be used. (Error: 403)'
+                );
               } else {
-                alertMessage = `Çeviri servisi yetkilendirilemedi. Yerel sözlük kullanılacak. (Hata: 403)`;
+                alertMessage = tx('Çeviri servisi yetkilendirilemedi. Yerel sözlük kullanılacak. (Hata: 403)', 'The translation service could not be authorized. The local dictionary will be used. (Error: 403)');
               }
             } else if (response.status === 429) {
-                alertTitle = "API Kullanım Limiti";
-                alertMessage = `DeepL API kullanım limitine ulaşıldı. Bir süre sonra tekrar deneyin. Yerel sözlük kullanılacak. (Hata: 429)`;
+                alertTitle = tx('API Kullanım Limiti', 'API Rate Limit');
+                alertMessage = tx('DeepL API kullanım limitine ulaşıldı. Bir süre sonra tekrar deneyin. Yerel sözlük kullanılacak. (Hata: 429)', 'The DeepL API rate limit was reached. Try again later. The local dictionary will be used. (Error: 429)');
             } else if (response.status === 456) {
-                alertTitle = "API Kota Hatası";
-                alertMessage = `DeepL API kotası aşıldı. Yerel sözlük kullanılacak. (Hata: 456)`;
+                alertTitle = tx('API Kota Hatası', 'API Quota Error');
+                alertMessage = tx('DeepL API kotası aşıldı. Yerel sözlük kullanılacak. (Hata: 456)', 'The DeepL API quota was exceeded. The local dictionary will be used. (Error: 456)');
             } else if (!response.ok) {
-                alertTitle = "Sunucu Taraflı API Hatası";
-                alertMessage = `API sunucusundan beklenmedik bir yanıt alındı (${response.status}). Yerel sözlük kullanılacak.`;
+                alertTitle = tx('Sunucu Taraflı API Hatası', 'Server-side API Error');
+                alertMessage = tx(
+                  `API sunucusundan beklenmedik bir yanıt alındı (${response.status}). Yerel sözlük kullanılacak.`,
+                  `Unexpected response from the API server (${response.status}). The local dictionary will be used.`
+                );
             }
             Alert.alert(alertTitle, alertMessage);
             networkOrApiErrorAlertShownSinceLastSuccess.current = true;
           }
-          fetchResultsFromDbOnly();
+          await showDbResults(null);
         }
-      } catch (apiError: any) {
-        console.error("DeepL API Çeviri Hatası (network/fetch):", apiError.message);
-        if (!networkOrApiErrorAlertShownSinceLastSuccess.current) {
-          Alert.alert("API Bağlantı Hatası", `Çevrimiçi çeviri yapılırken bir bağlantı sorunu oluştu. İnternet bağlantınızı kontrol edin. Yerel sözlük kullanılacak.`);
-          networkOrApiErrorAlertShownSinceLastSuccess.current = true;
+      } catch (apiError: unknown) {
+        if (isStale()) return; // aborted because a newer query started
+        if (isWorkerAuthRequiredError(apiError)) {
+          // Guest: no online translation, fall back silently with a small hint.
+          await showDbResults(tx('Çevrimiçi çeviri için giriş yap. Yerel sözlük kullanılıyor.', 'Sign in for online translation. Using the local dictionary.'));
+          return;
         }
-        fetchResultsFromDbOnly();
+        console.error('DeepL API Çeviri Hatası (network/fetch):', timedOut ? 'timeout' : (apiError as { message?: string })?.message);
+        await showDbResults(
+          timedOut
+            ? tx('Çeviri servisi yanıt vermedi. Yerel sözlük kullanılıyor.', 'The translation service did not respond. Using the local dictionary.')
+            : tx('Çevrimiçi çeviriye ulaşılamadı. Yerel sözlük kullanılıyor.', 'Online translation is unreachable. Using the local dictionary.')
+        );
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
     };
-    fetchFromApi(); // Her zaman önce API'yi dene
 
-  }, [debouncedInput, direction, db, loadingDb]); // input yerine debouncedInput'a bağlandı
+    runLookup()
+      .catch((error) => console.error('Çeviri araması başarısız:', error))
+      .finally(() => {
+        if (!isStale()) setIsLookupPending(false);
+      });
 
-  const saveLearnedWordsToStorage = async (words: LearnedWordItem[]) => {
-    try {
-      await setStorageJson(LEARNED_WORDS_KEY, words);
-    } catch (e) {
-      console.error("Öğrenilen kelimeler kaydedilirken hata:", e);
-    }
-  };
-
-  const saveRecentSearchesToStorage = async (items: RecentSearchItem[]) => {
-    try {
-      await setStorageJson(RECENT_SEARCHES_KEY, items);
-    } catch (e) {
-      console.error("Son aramalar kaydedilirken hata:", e);
-    }
-  };
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      abortController.abort();
+    };
+  }, [debouncedInput, direction, db, loadingDb, tx]); // input yerine debouncedInput'a bağlandı
 
   const scheduleLearnedWordNotifications = useCallback(async (currentLearnedWords: LearnedWordItem[]) => {
     const notifications = await loadNotificationsModule();
     if (!notifications) return;
-    for (const id of LEARNED_WORD_NOTIFICATION_IDS) {
+
+    // Önce önceden planlanmış tüm kelime hatırlatmalarını iptal et (eski günlük id'ler + DATE hatırlatmaları).
+    const idsToCancel = new Set<string>(LEGACY_LEARNED_WORD_NOTIFICATION_IDS);
+    try {
+      const scheduled = await notifications.getAllScheduledNotificationsAsync();
+      scheduled.forEach((item) => {
+        const identifier = String(item?.identifier || '');
+        const dataType = (item?.content?.data as { type?: unknown } | null | undefined)?.type;
+        if (identifier && (identifier.startsWith(LEARNED_WORD_REMINDER_PREFIX) || dataType === LEARNED_WORD_REMINDER_TYPE)) {
+          idsToCancel.add(identifier);
+        }
+      });
+    } catch (error) {
+      console.log('Planlı kelime hatırlatmaları okunamadı:', error);
+    }
+    for (const id of idsToCancel) {
       try {
         await notifications.cancelScheduledNotificationAsync(id);
       } catch {
+        // ignore stale cancel errors
       }
     }
 
@@ -446,75 +673,156 @@ const CeviriScreen = () => {
       return;
     }
 
-    const scheduleNotificationForTime = async (hour: number, minute: number, identifier: string) => {
-      const randomIndex = Math.floor(Math.random() * currentLearnedWords.length);
-      const randomWord = currentLearnedWords[randomIndex];
-      const notificationBody = `${randomWord.originalWord} ➔ ${randomWord.translatedWord}`;
-
-      try {
-        await notifications.scheduleNotificationAsync({
-          content: {
-            title: tx('✍️ Kelime Hatırlatma!', '✍️ Word Reminder!'),
-            body: notificationBody,
-            sound: 'default',
-            data: { wordId: randomWord.id },
-            ...(Platform.OS === 'android' && { channelId: LEARNED_WORDS_NOTIFICATION_CHANNEL_ID }),
-          },
-          trigger: {
-            hour: hour,     // Bildirimin saati
-            minute: minute, // Bildirimin dakikası
-            // repeats: true, // DailyTrigger için 'repeats' gerekli değil, zaten günlük tekrarlar.
-          } as any, // Genel tipe cast et
-          identifier: identifier,
-        });
-        console.log(`${identifier} için bildirim planlandı: ${hour}:${minute} - ${notificationBody}`);
-      } catch (e) {
-        console.error(`${identifier} bildirimi planlanırken hata:`, e);
-      }
+    // A shuffled "bag" so the upcoming reminders show different words (no repeat until all were used).
+    let bag: LearnedWordItem[] = [];
+    let lastWordId: string | null = null;
+    const pickNextWord = () => {
+      if (bag.length === 0) bag = shuffleArray(currentLearnedWords);
+      let index = bag.length - 1;
+      if (bag.length > 1 && bag[index].id === lastWordId) index = 0;
+      const [word] = bag.splice(index, 1);
+      lastWordId = word.id;
+      return word;
     };
 
-    // Sabah 09:00 için
-    await scheduleNotificationForTime(12, 0, LEARNED_WORD_NOTIFICATION_IDS[0]); // Sabah 12:00
-    // Akşam 19:00 için
-    await scheduleNotificationForTime(20, 30, LEARNED_WORD_NOTIFICATION_IDS[1]); // Akşam 20:30
+    const now = Date.now();
+    let scheduledCount = 0;
+    for (let dayOffset = 0; dayOffset < LEARNED_WORD_REMINDER_DAYS; dayOffset += 1) {
+      for (let slot = 0; slot < LEARNED_WORD_REMINDER_TIMES.length; slot += 1) {
+        const { hour, minute } = LEARNED_WORD_REMINDER_TIMES[slot];
+        const triggerDate = new Date();
+        triggerDate.setHours(0, 0, 0, 0);
+        triggerDate.setDate(triggerDate.getDate() + dayOffset);
+        triggerDate.setHours(hour, minute, 0, 0);
+        if (triggerDate.getTime() <= now + 60 * 1000) continue;
+
+        const word = pickNextWord();
+        const identifier = `${LEARNED_WORD_REMINDER_PREFIX}${triggerDate.getFullYear()}${pad2(triggerDate.getMonth() + 1)}${pad2(triggerDate.getDate())}_${slot}`;
+        try {
+          await notifications.scheduleNotificationAsync({
+            identifier,
+            content: {
+              title: tx('✍️ Kelime Hatırlatma!', '✍️ Word Reminder!'),
+              body: `${word.originalWord} ➔ ${word.translatedWord}`,
+              sound: 'default',
+              data: { screen: 'ceviri', type: LEARNED_WORD_REMINDER_TYPE, wordId: word.id },
+            },
+            trigger: {
+              type: notifications.SchedulableTriggerInputTypes.DATE,
+              date: triggerDate,
+              ...(Platform.OS === 'android' ? { channelId: LEARNED_WORDS_NOTIFICATION_CHANNEL_ID } : {}),
+            },
+          });
+          scheduledCount += 1;
+        } catch (e) {
+          console.error(`${identifier} bildirimi planlanırken hata:`, e);
+        }
+      }
+    }
+    console.log(`${scheduledCount} kelime hatırlatması planlandı (${LEARNED_WORD_REMINDER_DAYS} gün, 12:00 ve 20:30).`);
   }, [tx]);
 
-  // learnedWords değiştiğinde bildirimleri yeniden planla
+  // Runs are chained so two reschedules never interleave their cancel/schedule steps.
+  const reminderScheduleQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastReminderScheduleAtRef = useRef(0);
+  const learnedWordsRef = useRef<LearnedWordItem[]>([]);
   useEffect(() => {
-    // Uygulama ilk açıldığında ve learnedWords yüklendiğinde hemen planlama yapma,
-    // bunun yerine kullanıcı bir kelime eklediğinde/çıkardığında tetiklensin
-    // veya belirli aralıklarla/app focus olduğunda güncellensin.
-    // Şimdilik, her learnedWords değişiminde güncelleyelim.
-    scheduleLearnedWordNotifications(learnedWords);
-  }, [learnedWords, scheduleLearnedWordNotifications]);
+    learnedWordsRef.current = learnedWords;
+  }, [learnedWords]);
 
+  const queueReminderReschedule = useCallback((words: LearnedWordItem[]) => {
+    lastReminderScheduleAtRef.current = Date.now();
+    reminderScheduleQueueRef.current = reminderScheduleQueueRef.current
+      .then(() => scheduleLearnedWordNotifications(words))
+      .catch((error) => console.error('Kelime hatırlatmaları planlanamadı:', error));
+  }, [scheduleLearnedWordNotifications]);
+
+  // Only the words themselves matter for reminders: flashcard progress fields do not reschedule.
+  const reminderSignature = useMemo(
+    () => learnedWords.map((word) => `${word.id}\u0001${word.originalWord}\u0001${word.translatedWord}`).join('\u0002'),
+    [learnedWords]
+  );
+
+  // Uygulama açılışında (sekme yüklendiğinde) ve öğrenilen kelimeler değiştiğinde yeniden planla.
+  useEffect(() => {
+    if (!hasLoadedLearnedWords) return;
+    const handle = setTimeout(() => queueReminderReschedule(learnedWordsRef.current), 1000);
+    return () => clearTimeout(handle);
+  }, [hasLoadedLearnedWords, reminderSignature, queueReminderReschedule]);
+
+  // App back in the foreground: top the reminder window up (at most every 6 hours).
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state !== 'active' || !hasLoadedLearnedWords) return;
+      if (Date.now() - lastReminderScheduleAtRef.current < 6 * 60 * 60 * 1000) return;
+      queueReminderReschedule(learnedWordsRef.current);
+    });
+    return () => subscription.remove();
+  }, [hasLoadedLearnedWords, queueReminderReschedule]);
+
+  const updateRecentSearches = useCallback((updater: (prev: RecentSearchItem[]) => RecentSearchItem[]) => {
+    setRecentSearches((prev) => {
+      const next = updater(prev);
+      if (next !== prev) saveRecentSearchesToStorage(next);
+      return next;
+    });
+  }, []);
+
+  // Saves the shown lookup to "Son Aramalar". Automatic saves need a real result and replace the
+  // half-typed prefixes saved a moment earlier ("kit" → "kitap"); submit / blur / hand-off are explicit.
   useEffect(() => {
     const trimmed = debouncedInput.trim();
     if (!trimmed || results.length === 0) return;
     if (trimmed !== input.trim()) return;
-    if (!trimmed.includes(' ') && trimmed.length < 3) return;
 
+    const pending = pendingExplicitSaveRef.current;
+    const explicit = Boolean(pending && pending.text === trimmed && pending.direction === direction);
     const normalizedTrimmed = trimmed.toLocaleLowerCase('tr-TR');
-    const hasExactResult = results.some((item) => {
+    const exactRow = results.find((item) => {
       const sourceText = direction === 'en2tr' ? item.word : item.tr;
       return String(sourceText || '').toLocaleLowerCase('tr-TR') === normalizedTrimmed;
     });
+    const hasRealResult = Boolean(exactRow) || translationSource === 'api';
 
-    if (!hasExactResult && translationSource !== 'api' && !trimmed.includes(' ')) return;
+    if (!explicit) {
+      if (!trimmed.includes(' ') && trimmed.length < 3) return;
+      if (!hasRealResult && !trimmed.includes(' ')) return;
+    } else if (isLookupPending && !hasRealResult) {
+      // Wait for the online result before saving an explicit search.
+      return;
+    }
+    if (explicit) pendingExplicitSaveRef.current = null;
 
-    setRecentSearches((prev) => {
-      if (prev[0] && prev[0].query === trimmed && prev[0].direction === direction) {
-        return prev;
-      }
-      const filtered = prev.filter((item) => !(item.query === trimmed && item.direction === direction));
-      const next: RecentSearchItem[] = [
-        { id: `${direction}-${Date.now()}`, query: trimmed, direction, createdAt: Date.now() },
-        ...filtered,
-      ].slice(0, RECENT_SEARCHES_MAX_COUNT);
-      saveRecentSearchesToStorage(next);
-      return next;
-    });
-  }, [debouncedInput, direction, input, results, translationSource]);
+    const resultRow = exactRow || (translationSource === 'api' ? results[0] : undefined);
+    const resultText = resultRow ? String(direction === 'en2tr' ? resultRow.tr : resultRow.word) : undefined;
+    updateRecentSearches((prev) => addRecentSearch(prev, trimmed, direction, { result: resultText, explicit }));
+  }, [debouncedInput, direction, input, results, translationSource, isLookupPending, updateRecentSearches]);
+
+  const requestExplicitSave = () => {
+    const text = input.trim();
+    if (!text) return;
+    pendingExplicitSaveRef.current = { text, direction };
+    // Already showing this lookup: let the save effect run now.
+    if (debouncedInput === text && !isLookupPending && results.length > 0) {
+      setResults((prev) => [...prev]);
+    }
+  };
+
+  const handleInputChange = (text: string) => {
+    setInput(text);
+    if (isInputFromOcr) {
+      setIsInputFromOcr(false); // Kullanıcı yazmaya başlarsa OCR bayrağını sıfırla
+    }
+    if (!text.trim()) {
+      manualDirectionRef.current = false;
+      return;
+    }
+    // Typing auto-detect: only switches on a clear signal (Turkish letters, English-only letter groups).
+    if (!manualDirectionRef.current) {
+      const guessed = guessDirection(text);
+      if (guessed && guessed !== direction) setDirection(guessed);
+    }
+  };
 
   const handleSwapDirection = () => {
     const oldInput = input.trim();
@@ -538,6 +846,8 @@ const CeviriScreen = () => {
         }
       }
     }
+    haptic('selection');
+    manualDirectionRef.current = Boolean(newInputText);
     setDirection(newDirection);
     setInput(newInputText); // Yeni input, useEffect'i tetikleyerek yeni çeviriyi getirecek
     setIsInputFromOcr(false); // Yön değiştirildiğinde OCR bayrağını sıfırla
@@ -546,36 +856,50 @@ const CeviriScreen = () => {
   };
 
   const isWordLearned = (original: string, translated: string, dir: 'en2tr' | 'tr2en') => {
-    return learnedWords.some(
-      lw => lw.originalWord === original && lw.translatedWord === translated && lw.direction === dir
-    );
+    return learnedWords.some((lw) => isSameLearnedPair(lw, original, translated, dir));
   };
 
   const toggleLearnedWord = (wordItem: { word: string; tr: string }) => {
+    // Convention (same as web): originalWord = the source text the user typed, translatedWord = the translation.
     const original = direction === 'en2tr' ? wordItem.word : wordItem.tr;
     const translated = direction === 'en2tr' ? wordItem.tr : wordItem.word;
 
-    let updatedLearnedWords;
-    if (isWordLearned(original, translated, direction)) {
+    if (!learnedWordsWritableRef.current) {
+      showSnackbar({ message: tx('Öğrenilen kelimeler okunamadı; veriyi korumak için değişiklik kaydedilmedi.', 'Learned words could not be read; nothing was saved to protect your data.'), tone: 'error' });
+      return;
+    }
+    const dir = direction;
+    // Functional update on the latest list (a cloud reload or another tap may have changed it).
+    if (isWordLearned(original, translated, dir)) {
       // Kelime zaten öğrenilmiş, çıkar
-      updatedLearnedWords = learnedWords.filter(
-        lw => !(lw.originalWord === original && lw.translatedWord === translated && lw.direction === direction)
-      );
-      Alert.alert(tx("Kaldırıldı", "Removed"), `"${original}" ${tx('kelimesi öğrenilenlerden kaldırıldı.', 'was removed from learned words.')}`);
+      setLearnedWords((prev) => {
+        const next = prev.filter((lw) => !isSameLearnedPair(lw, original, translated, dir));
+        if (next.length === prev.length) return prev;
+        saveLearnedWordsToStorage(next);
+        return next;
+      });
+      haptic('light');
+      showSnackbar({ message: `"${original}" ${tx('kelimesi öğrenilenlerden kaldırıldı.', 'was removed from learned words.')}` });
     } else {
       // Kelimeyi öğrenilenlere ekle
       const newLearnedWord: LearnedWordItem = {
-        id: `${original}-${direction}-${Date.now()}`,
+        id: `${original}-${dir}-${Date.now()}`,
         originalWord: original,
         translatedWord: translated,
-        direction: direction,
+        direction: dir,
         createdAt: Date.now(),
       };
-      updatedLearnedWords = [newLearnedWord, ...learnedWords];
-      Alert.alert(tx("Eklendi", "Added"), `"${original}" ${tx('kelimesi öğrenilenlere eklendi.', 'was added to learned words.')}`);
+      setLearnedWords((prev) => {
+        if (prev.some((lw) => isSameLearnedPair(lw, original, translated, dir))) return prev;
+        const next = [newLearnedWord, ...prev];
+        saveLearnedWordsToStorage(next);
+        return next;
+      });
+      // tone 'success' also fires the success haptic.
+      showSnackbar({ message: `"${original}" ${tx('kelimesi öğrenilenlere eklendi.', 'was added to learned words.')}`, tone: 'success' });
+      // Starring is a clear "this was my search" signal.
+      requestExplicitSave();
     }
-    setLearnedWords(updatedLearnedWords);
-    saveLearnedWordsToStorage(updatedLearnedWords);
   };
 
   const handleImageSelection = async (source: 'camera' | 'gallery') => {
@@ -592,7 +916,7 @@ const CeviriScreen = () => {
           quality: 0.7,
         });
       } else {
-        Alert.alert('İzin Gerekli', 'Kamerayı kullanmak için izin vermelisiniz.');
+        Alert.alert(tx('İzin Gerekli', 'Permission Required'), tx('Kamerayı kullanmak için izin vermelisiniz.', 'You need to allow camera access.'));
       }
     } else { // gallery
       const mediaLibraryPermission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -605,7 +929,7 @@ const CeviriScreen = () => {
           quality: 0.7,
         });
       } else {
-        Alert.alert('İzin Gerekli', 'Galeriden resim seçmek için izin vermelisiniz.');
+        Alert.alert(tx('İzin Gerekli', 'Permission Required'), tx('Galeriden resim seçmek için izin vermelisiniz.', 'You need to allow photo library access to pick an image.'));
       }
     }
 
@@ -619,38 +943,77 @@ const CeviriScreen = () => {
         const recognizedText = await recognizeTextFromImage(imageUri);
         if (recognizedText && recognizedText.trim() !== '') {
           const normalizedText = recognizedText.trim();
+          manualDirectionRef.current = true;
           setDirection(detectDirectionFromText(normalizedText));
           setInput(normalizedText);
           setIsInputFromOcr(true); // OCR ile metin eklendiğini işaretle
         } else if (recognizedText === null) {
           // OCR fonksiyonu içinde uyarı verildi, burada ek bir şey yapmaya gerek yok.
         } else {
-          Alert.alert('Metin Bulunamadı', 'Resimde okunabilir metin bulunamadı.');
+          Alert.alert(tx('Metin Bulunamadı', 'No Text Found'), tx('Resimde okunabilir metin bulunamadı.', 'No readable text was found in the image.'));
         }
       } catch (error) {
         console.error("OCR Hatası:", error);
-        Alert.alert('OCR Hatası', 'Metin tanıma sırasında bir sorun oluştu.');
+        Alert.alert(tx('OCR Hatası', 'OCR Error'), tx('Metin tanıma sırasında bir sorun oluştu.', 'Something went wrong during text recognition.'));
       } finally {
         setIsOcrLoading(false);
       }
     }
   };
 
-  const removeLearnedWordById = (idToRemove: string) => {
-    const wordToRemove = learnedWords.find(lw => lw.id === idToRemove);
-    if (!wordToRemove) return;
+  const removeLearnedWord = (wordToRemove: LearnedWordItem) => {
+    const index = learnedWords.findIndex((lw) => lw.id === wordToRemove.id);
+    if (index < 0) return;
 
-    const updatedLearnedWords = learnedWords.filter(lw => lw.id !== idToRemove);
-    setLearnedWords(updatedLearnedWords);
-    saveLearnedWordsToStorage(updatedLearnedWords);
-    // Yıldızlanan kelime listesi boşaldıysa ve açıksa, bölümü kapat
-    if (updatedLearnedWords.length === 0 && isLearnedWordsExpanded) {
-      setIsLearnedWordsExpanded(false);
+    // Functional update on the latest list, so words changed meanwhile (cloud reload, quiz) are kept.
+    setLearnedWords((prev) => {
+      const next = prev.filter((lw) => lw.id !== wordToRemove.id);
+      if (next.length === prev.length) return prev;
+      saveLearnedWordsToStorage(next);
+      return next;
+    });
+    haptic('light');
+    showSnackbar({
+      message: `"${wordToRemove.originalWord}" ${tx('kelimesi öğrenilenlerden kaldırıldı.', 'was removed from learned words.')}`,
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          setLearnedWords((prev) => {
+            if (prev.some((lw) => lw.id === wordToRemove.id)) return prev;
+            const restored = [...prev];
+            restored.splice(Math.max(0, Math.min(index, restored.length)), 0, wordToRemove);
+            saveLearnedWordsToStorage(restored);
+            return restored;
+          });
+        },
+      },
+    });
+  };
+
+  const answerQuiz = (id: string, known: boolean) => {
+    setLearnedWords((prev) => {
+      const next = prev.map((item) => (item.id === id ? applyQuizAnswer(item, known) : item));
+      saveLearnedWordsToStorage(next);
+      return next;
+    });
+  };
+
+  const copyResultToClipboard = async (item: DictionaryRow) => {
+    const source = direction === 'en2tr' ? item.word : item.tr;
+    const target = direction === 'en2tr' ? item.tr : item.word;
+    try {
+      await Clipboard.setStringAsync(`${source} → ${target}`);
+      haptic('light');
+      showSnackbar({ message: tx('Panoya kopyalandı.', 'Copied to clipboard.') });
+    } catch (error) {
+      console.error('Kopyalama hatası:', error);
+      showSnackbar({ message: tx('Kopyalanamadı.', 'Could not copy.'), tone: 'error' });
     }
-    Alert.alert(tx("Kaldırıldı", "Removed"), `"${wordToRemove.originalWord}" ${tx('kelimesi öğrenilenlerden kaldırıldı.', 'was removed from learned words.')}`);
   };
 
   const applyRecentSearch = (item: RecentSearchItem) => {
+    haptic('selection');
+    manualDirectionRef.current = true;
     setDirection(item.direction);
     setInput(item.query);
     setIsInputFromOcr(false);
@@ -658,8 +1021,23 @@ const CeviriScreen = () => {
   };
 
   const clearRecentSearches = () => {
+    const snapshot = recentSearches;
+    if (snapshot.length === 0) return;
     setRecentSearches([]);
     saveRecentSearchesToStorage([]);
+    haptic('light');
+    showSnackbar({
+      message: tx('Son aramalar temizlendi.', 'Recent searches cleared.'),
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          updateRecentSearches((prev) => [
+            ...prev,
+            ...snapshot.filter((item) => !prev.some((x) => x.query === item.query && x.direction === item.direction)),
+          ].slice(0, RECENT_SEARCHES_MAX_COUNT));
+        },
+      },
+    });
   };
 
   if (loadingDb) {
@@ -686,74 +1064,144 @@ const CeviriScreen = () => {
     );
   };
 
+  if (view === 'learned') {
+    return (
+      <AppScreen>
+        <LearnedWordsView
+          words={learnedWords}
+          tx={tx}
+          onBack={() => setView('translate')}
+          onRemove={removeLearnedWord}
+          onSpeak={speakWord}
+          onStartQuiz={() => setView('quiz')}
+        />
+      </AppScreen>
+    );
+  }
+
+  if (view === 'quiz') {
+    return (
+      <AppScreen>
+        <CeviriQuiz
+          words={learnedWords}
+          tx={tx}
+          onAnswer={answerQuiz}
+          onSpeak={speakWord}
+          onClose={() => setView('learned')}
+        />
+      </AppScreen>
+    );
+  }
+
+  const trimmedInput = input.trim();
+  const isSearching = trimmedInput.length > 0 && (isLookupPending || debouncedInput !== trimmedInput);
+  const sourceLabel = direction === 'en2tr' ? tx('İngilizce', 'English') : tx('Türkçe', 'Turkish');
+  const targetLabel = direction === 'en2tr' ? tx('Türkçe', 'Turkish') : tx('İngilizce', 'English');
+  const missedCount = learnedWords.filter((item) => item.lastResult === 'unknown').length;
 
   return (
     <AppScreen>
       <KeyboardAvoidingView
         style={styles.flexGrow}
         // @ts-ignore TODO: style array type issue
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={styles.inner}>
           <AppHeader title={tx('Çeviri Sözlüğü', 'Translation Dictionary')} icon="language-outline" />
-          <View style={styles.headerActionsContainer}>
+
+          <View style={styles.directionBar}>
+            <View style={styles.langPill}>
+              <Text style={styles.langPillLabel}>{tx('Kaynak', 'From')}</Text>
+              <Text style={styles.langPillText}>{sourceLabel}</Text>
+            </View>
             <AppIconButton
-              style={styles.headerActionButton}
-              onPress={openImagePickerOptions}
-              icon={<Ionicons name="camera-outline" size={26} color="#007AFF" />}
-            />
-            <AppIconButton
-              style={styles.headerActionButton}
+              style={styles.swapButton}
               onPress={handleSwapDirection}
-              icon={<Ionicons name="swap-horizontal-outline" size={26} color="#007AFF" />}
+              accessibilityLabel={tx('Çeviri yönünü değiştir', 'Swap translation direction')}
+              accessibilityHint={tx('Çeviri giriş alanına taşınır', 'The translation moves into the input')}
+              icon={<Ionicons name="swap-horizontal" size={22} color={uiColors.textPrimary} />}
+            />
+            <View style={styles.langPill}>
+              <Text style={styles.langPillLabel}>{tx('Hedef', 'To')}</Text>
+              <Text style={styles.langPillText}>{targetLabel}</Text>
+            </View>
+            <AppIconButton
+              onPress={openImagePickerOptions}
+              variant="surface"
+              accessibilityLabel={tx('Görselden metin çevir', 'Translate text from an image')}
+              icon={<Ionicons name="camera-outline" size={22} color={langColors.accent} />}
             />
           </View>
-
-          <View style={styles.directionInfoContainer}>
-            <Text style={styles.directionInfoText}>
-              {direction === 'en2tr' ? tx('İngilizce → Türkçe', 'English → Turkish') : tx('Türkçe → İngilizce', 'Turkish → English')}
-            </Text>
-            </View>
-            <Text style={styles.sourceInfoText}>
-              {tx('Kaynak', 'Source')}: {input.trim().length === 0 ? tx('Aramak için kelime girin', 'Type a word to search') :
-                      translationSource === 'api' ? tx('DeepL API (Çevrimiçi)', 'DeepL API (Online)') :
-                      translationSource === 'db' ? tx('Yerel Sözlük', 'Local Dictionary') :
-                      tx('Kaynak Belirleniyor...', 'Determining source...')}
-            </Text>
-          {isOcrLoading && (
-            <View style={styles.ocrLoadingContainer}>
-              <ActivityIndicator size="small" color="#007AFF" />
-              <Text style={styles.ocrLoadingText}>{tx('Resimden metin okunuyor...', 'Reading text from image...')}</Text>
-            </View>
-          )}
-
 
           <View style={styles.inputContainer}>
             <AppInput
               style={styles.input}
               placeholder={direction === 'en2tr' ? tx('İngilizce kelime yazın...', 'Type an English word...') : tx('Türkçe kelime yazın...', 'Type a Turkish word...')}
               value={input}
-              onChangeText={(text) => {
-                setInput(text);
-                if (isInputFromOcr) {
-                  setIsInputFromOcr(false); // Kullanıcı yazmaya başlarsa OCR bayrağını sıfırla
-                }
-              }}
+              onChangeText={handleInputChange}
               multiline={true} // Metnin birden fazla satırda gösterilmesini sağlar
+              returnKeyType="search"
+              submitBehavior="blurAndSubmit"
+              onSubmitEditing={requestExplicitSave}
+              onBlur={requestExplicitSave}
             />
             {input.length > 0 && (
               <AppIconButton
                 style={styles.clearInputButton}
-                onPress={() => { setInput(''); setIsInputFromOcr(false); }} // Input temizlendiğinde OCR bayrağını sıfırla
-                icon={<Ionicons name="close-circle-outline" size={24} color="#888" />}
+                onPress={() => { handleInputChange(''); }} // Input temizlendiğinde OCR bayrağını sıfırla
+                accessibilityLabel={tx('Metni temizle', 'Clear text')}
+                icon={<Ionicons name="close-circle" size={22} color={uiColors.textMuted} />}
               />
             )}
           </View>
+          <View style={styles.statusRow}>
+            <Text style={styles.sourceInfoText} numberOfLines={1}>
+              {trimmedInput.length === 0 ? tx('Yazdıkça çevrilir; dil otomatik algılanır.', 'Translates as you type; language is detected automatically.') :
+                      isSearching ? tx('Aranıyor…', 'Searching…') :
+                      translationSource === 'api' ? tx('Kaynak: DeepL (çevrimiçi)', 'Source: DeepL (online)') :
+                      translationSource === 'db' ? tx('Kaynak: yerel sözlük', 'Source: local dictionary') :
+                      tx('Kaynak belirleniyor…', 'Determining source…')}
+            </Text>
+            {isSearching ? <ActivityIndicator size="small" color={langColors.accent} /> : null}
+          </View>
+          {lookupHint && trimmedInput.length > 0 ? (
+            <Text style={styles.lookupHintText}>{lookupHint}</Text>
+          ) : null}
+          {isOcrLoading && (
+            <View style={styles.ocrLoadingContainer}>
+              <ActivityIndicator size="small" color={uiColors.primary} />
+              <Text style={styles.ocrLoadingText}>{tx('Resimden metin okunuyor...', 'Reading text from image...')}</Text>
+            </View>
+          )}
+
+          <View style={styles.quickRow}>
+            <TouchableOpacity
+              style={styles.quickChip}
+              onPress={() => { haptic('selection'); setView('learned'); }}
+              accessibilityRole="button"
+              accessibilityLabel={tx(`Öğrenilen kelimeler, ${learnedWords.length}`, `Learned words, ${learnedWords.length}`)}
+            >
+              <Ionicons name="star" size={16} color={langColors.star} />
+              <Text style={styles.quickChipText}>{tx('Öğrenilenler', 'Learned')}</Text>
+              <Text style={styles.quickChipCount}>{learnedWords.length}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.quickChip, learnedWords.length === 0 && styles.disabled]}
+              onPress={() => { haptic('selection'); setView('quiz'); }}
+              disabled={learnedWords.length === 0}
+              accessibilityRole="button"
+            >
+              <Ionicons name="albums-outline" size={16} color={langColors.accent} />
+              <Text style={styles.quickChipText}>{tx('Kartlar', 'Flashcards')}</Text>
+              {missedCount > 0 ? <Text style={styles.quickChipCount}>{missedCount}</Text> : null}
+            </TouchableOpacity>
+          </View>
+
           {recentSearches.length > 0 ? (
             <View style={styles.recentSearchesContainer}>
               <View style={styles.recentSearchesHeaderRow}>
                 <Text style={styles.recentSearchesHeader}>{tx('Son Aramalar', 'Recent Searches')}</Text>
-                <TouchableOpacity onPress={clearRecentSearches} style={styles.recentClearButton}>
+                <TouchableOpacity onPress={clearRecentSearches} style={styles.recentClearButton} accessibilityRole="button">
                   <Text style={styles.recentClearButtonText}>{tx('Temizle', 'Clear')}</Text>
                 </TouchableOpacity>
               </View>
@@ -762,10 +1210,14 @@ const CeviriScreen = () => {
                 data={recentSearches}
                 keyExtractor={(item) => item.id}
                 showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
                 renderItem={({ item }) => (
                   <TouchableOpacity style={styles.recentChip} onPress={() => applyRecentSearch(item)}>
                     <Text style={styles.recentChipDirection}>{item.direction === 'en2tr' ? 'EN→TR' : 'TR→EN'}</Text>
                     <Text style={styles.recentChipText} numberOfLines={1}>{item.query}</Text>
+                    {typeof item.result === 'string' && item.result ? (
+                      <Text style={styles.recentChipResult} numberOfLines={1}>{item.result}</Text>
+                    ) : null}
                   </TouchableOpacity>
                 )}
               />
@@ -783,6 +1235,7 @@ const CeviriScreen = () => {
                     <TouchableOpacity
                       style={styles.suggestionItem}
                       onPress={() => {
+                        pendingExplicitSaveRef.current = { text: suggestionText.trim(), direction };
                         setInput(suggestionText);
                         setSuggestions([]); // Öneriyi seçince listeyi gizle
                         Keyboard.dismiss(); // Klavyeyi kapat
@@ -800,66 +1253,57 @@ const CeviriScreen = () => {
           <FlatList
             data={results}
             keyExtractor={(item, index) => `${item.word}-${item.tr}-${index}`} // Daha benzersiz key
-            renderItem={({ item }) => (
-              <View style={styles.resultItem}>
-                <View style={styles.resultTextContainer}>
-                  <Text style={styles.word}>{direction === 'en2tr' ? item.word : item.tr}</Text>
-                  <Text style={styles.translation}>{direction === 'en2tr' ? item.tr : item.word}</Text>
+            renderItem={({ item }) => {
+              const learned = isWordLearned(direction === 'en2tr' ? item.word : item.tr, direction === 'en2tr' ? item.tr : item.word, direction);
+              return (
+                <View style={styles.resultItem}>
+                  <TouchableOpacity
+                    style={styles.resultTextContainer}
+                    activeOpacity={0.7}
+                    delayLongPress={350}
+                    onLongPress={() => copyResultToClipboard(item)}
+                    accessibilityHint={tx('Kopyalamak için basılı tut', 'Long-press to copy')}
+                  >
+                    <Text style={styles.word}>{direction === 'en2tr' ? item.word : item.tr}</Text>
+                    <Text style={styles.translation}>{direction === 'en2tr' ? item.tr : item.word}</Text>
+                  </TouchableOpacity>
+                  <AppIconButton
+                    onPress={() => speakWord(item.word, true)}
+                    accessibilityLabel={tx('İngilizcesini seslendir', 'Pronounce the English word')}
+                    icon={<Ionicons name="volume-high-outline" size={21} color={langColors.accent} />}
+                  />
+                  <AppIconButton
+                    onPress={() => copyResultToClipboard(item)}
+                    accessibilityLabel={tx('Kopyala', 'Copy')}
+                    icon={<Ionicons name="copy-outline" size={20} color={uiColors.textSecondary} />}
+                  />
+                  <AppIconButton
+                    onPress={() => toggleLearnedWord(item)}
+                    accessibilityLabel={learned ? tx('Yıldızı kaldır', 'Remove star') : tx('Yıldızla', 'Star')}
+                    icon={(
+                      <Ionicons
+                        name={learned ? "star" : "star-outline"}
+                        size={22}
+                        color={learned ? langColors.star : uiColors.textMuted}
+                      />
+                    )}
+                  />
                 </View>
-                <AppIconButton
-                  onPress={() => toggleLearnedWord(item)}
-                  style={styles.learnButton}
-                  icon={(
-                    <Ionicons
-                      name={isWordLearned(direction === 'en2tr' ? item.word : item.tr, direction === 'en2tr' ? item.tr : item.word, direction) ? "star" : "star-outline"}
-                      size={24}
-                      color={isWordLearned(direction === 'en2tr' ? item.word : item.tr, direction === 'en2tr' ? item.tr : item.word, direction) ? "#FFD700" : "#888"}
-                    />
-                  )}
-                />
-              </View>
-            )}
-            ListEmptyComponent={<Text style={styles.noResultsText}>{input ? tx('Sonuç bulunamadı.', 'No results found.') : tx('Aramak için kelime girin.', 'Type a word to search.')}</Text>}
+              );
+            }}
+            ListEmptyComponent={
+              isSearching ? (
+                <View style={styles.searchingRow}>
+                  <ActivityIndicator size="small" color={langColors.accent} />
+                  <Text style={styles.searchingText}>{tx('Aranıyor…', 'Searching…')}</Text>
+                </View>
+              ) : (
+                <Text style={styles.noResultsText}>{trimmedInput ? tx('Sonuç bulunamadı.', 'No results found.') : tx('Aramak için kelime girin.', 'Type a word to search.')}</Text>
+              )
+            }
             contentContainerStyle={styles.listContentContainer}
             keyboardShouldPersistTaps="handled"
           />
-
-          {/* Yıldızlanan Kelimeler Bölümü */}
-          {learnedWords.length > 0 && (
-            <View style={styles.learnedWordsSection}>
-              <TouchableOpacity
-                style={styles.learnedWordsHeaderTouchable}
-                onPress={() => setIsLearnedWordsExpanded(!isLearnedWordsExpanded)}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.learnedWordsHeaderText}>{tx('⭐ Yıldızlanan Kelimelerim', '⭐ Starred Words')} ({learnedWords.length})</Text>
-                <Ionicons
-                  name={isLearnedWordsExpanded ? "chevron-up-outline" : "chevron-down-outline"}
-                  size={24}
-                  color="#FFFFFF"
-                />
-              </TouchableOpacity>
-
-              {isLearnedWordsExpanded && (
-                <FlatList
-                  data={learnedWords}
-                  keyExtractor={(item) => item.id}
-                  renderItem={({ item: learnedItem }) => (
-                    <View style={styles.learnedWordItem}>
-                      <View style={styles.learnedWordTextContainer}>
-                        <Text style={styles.learnedOriginalWord}>
-                          {learnedItem.direction === 'en2tr' ? learnedItem.originalWord : learnedItem.translatedWord}
-                        </Text>
-                        <Text style={styles.learnedTranslatedWord}>
-                          {learnedItem.direction === 'en2tr' ? learnedItem.translatedWord : learnedItem.originalWord}
-                        </Text>
-                      </View>
-                      <AppIconButton onPress={() => removeLearnedWordById(learnedItem.id)} style={styles.learnButton} icon={<Ionicons name="star" size={22} color="#FFD700" />} />
-                    </View>
-                  )}/>
-              )}
-            </View>
-          )}
         </View>
       </KeyboardAvoidingView>
     </AppScreen>
@@ -869,43 +1313,61 @@ const CeviriScreen = () => {
 export default CeviriScreen;
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#000000',
-  },
   flexGrow: {
     flex: 1,
   },
   inner: {
     flex: 1,
-    padding: 16,
+    paddingHorizontal: 2,
   },
-  headerActionsContainer: { // Sağdaki ikonlar için
+  directionBar: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
     alignItems: 'center',
-    marginBottom: 8,
+    gap: 8,
+    marginBottom: 12,
   },
-  headerActionButton: {
-    marginLeft: 8, // İkonlar arası boşluk
+  langPill: {
+    flex: 1,
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: langColors.panelBorder,
+    backgroundColor: langColors.panel,
   },
-  directionInfoContainer: {
+  langPillLabel: {
+    color: langColors.textMuted,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  langPillText: {
+    color: langColors.chipActiveText,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  swapButton: {
+    borderRadius: 999,
+    backgroundColor: uiColors.primary,
+  },
+  statusRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 15,
-    paddingVertical: 8,
-    backgroundColor: '#1C1C1E',
-    borderRadius: 8,
-  },
-  directionInfoText: {
-    fontSize: 16,
-    color: '#FFFFFF',
-    fontWeight: '500',
+    gap: 8,
+    minHeight: 22,
+    marginBottom: 6,
+    paddingHorizontal: 4,
   },
   sourceInfoText: {
+    flexShrink: 1,
     fontSize: 12,
-    color: '#888',
-    textAlign: 'center',
-    marginBottom: 10,
+    color: uiColors.textMuted,
+  },
+  lookupHintText: {
+    fontSize: 12,
+    color: langColors.accent,
+    marginBottom: 8,
+    paddingHorizontal: 4,
   },
   ocrLoadingContainer: {
     flexDirection: 'row',
@@ -915,37 +1377,75 @@ const styles = StyleSheet.create({
   },
   ocrLoadingText: {
     marginLeft: 10,
-    color: '#007AFF',
+    color: langColors.accent,
     fontSize: 14,
   },
-  inputContainer: { // Yeni stil
+  inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#1C1C1E',
-    borderRadius: 10,
-    marginBottom: 15,
+    backgroundColor: uiColors.surface,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: uiColors.border,
+    marginBottom: 6,
   },
   input: {
     flex: 1, // Input alanının genişlemesi için
-    // height: 50, // Sabit yükseklik kaldırıldı
-    minHeight: 50, // Minimum yükseklik
+    minHeight: 52, // Minimum yükseklik
     maxHeight: 150, // Maksimum yükseklik (örn: 5-6 satır), sonra kaydırma çubuğu çıkar
-    // backgroundColor: '#1C1C1E', // Artık inputContainer'da
-    color: '#FFFFFF',
+    backgroundColor: 'transparent',
+    color: uiColors.textPrimary,
     paddingHorizontal: 16,
-    // borderRadius: 10, // Artık inputContainer'da
-    fontSize: 16,
+    paddingTop: 14,
+    fontSize: 17,
     textAlignVertical: 'top', // Multiline input için metni yukarıdan başlatır
   },
-  clearInputButton: { // Yeni stil
+  clearInputButton: {
     padding: 0,
+  },
+  quickRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  quickChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: langColors.chipBorder,
+    backgroundColor: langColors.chip,
+  },
+  quickChipText: {
+    color: langColors.chipText,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  quickChipCount: {
+    minWidth: 22,
+    textAlign: 'center',
+    color: langColors.chipActiveText,
+    fontSize: 11,
+    fontWeight: '800',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: langColors.chipActive,
+    overflow: 'hidden',
+  },
+  disabled: {
+    opacity: 0.5,
   },
   recentSearchesContainer: {
     marginBottom: 10,
   },
   recentSearchesHeader: {
-    color: '#AAAAAA',
-    fontSize: 14,
+    color: uiColors.textSecondary,
+    fontSize: 13,
+    fontWeight: '700',
   },
   recentSearchesHeaderRow: {
     flexDirection: 'row',
@@ -955,61 +1455,63 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   recentClearButton: {
-    paddingVertical: 2,
-    paddingHorizontal: 6,
-    borderRadius: 6,
+    minHeight: 32,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#3A3A3C',
+    borderColor: langColors.chipBorder,
     marginRight: 4,
   },
   recentClearButtonText: {
-    color: '#8FB9FF',
+    color: langColors.accent,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   recentChip: {
-    backgroundColor: '#1C1C1E',
+    backgroundColor: langColors.row,
     borderWidth: 1,
-    borderColor: '#33343A',
-    borderRadius: 18,
+    borderColor: langColors.rowBorder,
+    borderRadius: uiRadius.lg,
     paddingVertical: 8,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     marginRight: 8,
     minWidth: 120,
+    maxWidth: 200,
   },
   recentChipDirection: {
-    color: '#6EA8FF',
+    color: langColors.accent,
     fontSize: 10,
-    fontWeight: '700',
+    fontWeight: '800',
     marginBottom: 2,
   },
   recentChipText: {
-    color: '#E0E0E0',
-    fontSize: 13,
+    color: uiColors.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  recentChipResult: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    marginTop: 1,
   },
   suggestionsHeader: {
-    color: '#AAAAAA',
-    fontSize: 14,
+    color: uiColors.textSecondary,
+    fontSize: 13,
     marginBottom: 6,
     marginLeft: 4, // Input padding'i ile hizalamak için
   },
   suggestionsListContainer: {
-    backgroundColor: '#1C1C1E', // Input ile aynı arka plan
-    borderRadius: 8,
+    backgroundColor: uiColors.surface, // Input ile aynı arka plan
+    borderRadius: uiRadius.md,
     maxHeight: 180, // Öneri listesinin maksimum yüksekliği
     marginBottom: 10, // Ana sonuç listesiyle arasında boşluk
-    // Öneriler inputun hemen altında ve diğer içeriklerin üzerinde görünebilir
-    // Eğer inputun altına tam yapışık ve overlay gibi istenirse:
-    // position: 'absolute',
-    // top: 200, // Bu değeri inputun pozisyonuna göre ayarlamanız gerekir
-    // left: 16, right: 16, // inner padding ile aynı
-    // zIndex: 1,
   },
   suggestionItem: {
     paddingVertical: 12,
     paddingHorizontal: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#3A3A3C', // Ayırıcı için daha yumuşak bir renk
+    borderBottomColor: uiColors.border,
   },
   suggestionText: {
     color: '#C0C0C0', // Sonuçlardaki ana kelimeden biraz daha sönük bir renk
@@ -1019,88 +1521,56 @@ const styles = StyleSheet.create({
     paddingBottom: 20,
   },
   resultItem: {
-    backgroundColor: '#1C1C1E',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    marginBottom: 10,
-    borderRadius: 8,
+    backgroundColor: langColors.row,
+    borderWidth: 1,
+    borderColor: langColors.rowBorder,
+    paddingVertical: 6,
+    paddingLeft: 14,
+    marginBottom: 8,
+    borderRadius: uiRadius.lg,
     flexDirection: 'row', // İkonu metnin sağına almak için
-    justifyContent: 'space-between', // Metin ve ikon arasını açmak için
     alignItems: 'center', // Dikeyde ortalamak için
   },
   resultTextContainer: {
     flex: 1, // Metin alanının genişlemesini sağlar
+    paddingVertical: 6,
   },
   word: {
     fontSize: 16,
-    fontWeight: 'bold',
-    color: '#E0E0E0',
+    fontWeight: '700',
+    color: uiColors.textPrimary,
   },
   translation: {
     fontSize: 14,
-    color: '#b0b0b0',
-    marginTop: 4,
+    color: uiColors.textSecondary,
+    marginTop: 3,
   },
   noResultsText: {
     textAlign: 'center',
-    color: '#888',
-    fontSize: 16,
+    color: uiColors.textMuted,
+    fontSize: 15,
     marginTop: 20,
-    fontStyle: 'italic',
+  },
+  searchingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 20,
+  },
+  searchingText: {
+    color: uiColors.textSecondary,
+    fontSize: 15,
   },
   loadingContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#000000',
+    backgroundColor: uiColors.background,
   },
   loadingText: {
     marginTop: 10,
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 16,
   },
-  learnButton: {
-    paddingLeft: 15, // Metinle arasında boşluk
-    paddingVertical: 0,
-  },
-  learnedWordsSection: {
-    marginTop: 20,
-    // borderTopWidth: 1, // Kaldırıldı, header kendi başına ayırıcı olacak
-    // borderTopColor: '#3A3A3C',
-  },
-  learnedWordsHeaderTouchable: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: '#1C1C1E',
-    paddingVertical: 12,
-    paddingHorizontal: 15,
-    borderRadius: 8,
-    // marginBottom: isLearnedWordsExpanded ? 10 : 0, // Bu stil içinde dinamik olamaz, FlatList'e margin verilebilir
-  },
-  learnedWordsHeaderText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-    // marginBottom: 10, // Touchable'ın padding'i yeterli
-    // textAlign: 'center', // Artık flex ile hizalanıyor
-  },
-  learnedWordItem: {
-    backgroundColor: '#1C1C1E',
-    paddingVertical: 10,
-    paddingHorizontal: 15,
-    borderRadius: 8,
-    marginBottom: 8,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 8, // Header ile liste arasında boşluk (eğer header'a marginBottom verilmezse)
-  },
-  learnedWordTextContainer: {
-    flex: 1,
-  },
-  learnedOriginalWord: {
-    fontSize: 15, fontWeight: 'bold', color: '#E0E0E0'
-  },
-  learnedTranslatedWord: { fontSize: 13, color: '#b0b0b0', marginTop: 3 },
 });

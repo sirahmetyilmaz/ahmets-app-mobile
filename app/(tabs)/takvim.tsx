@@ -1,180 +1,202 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
-import { isRunningInExpoGo } from 'expo';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, Dimensions, Keyboard, LogBox, PanResponder, Platform, Text, View } from 'react-native';
-import { DateData, LocaleConfig } from 'react-native-calendars';
+import { Alert, BackHandler, Keyboard, LogBox, Platform, Share } from 'react-native';
 
-import { AppIconButton } from '@/components/ui/AppIconButton';
+import { useSnackbar } from '@/components/ui/Snackbar';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { firebaseEnabled } from '@/firebaseConfig';
-import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
-import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
+import { appendArchiveItems, createArchiveItem, loadArchiveItems, saveArchiveItems } from '@/utils/archive';
+import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId } from '@/utils/builtInSpecialDays';
 import {
   addDaysToDateKey,
-  buildMonthGridDateKeys,
   formatShortCalendarDate,
   getEventOccurrenceSpansInWindow,
   getLocalDateString,
+  getNextOccurrenceSpan,
   isCustomEventActiveOnDate,
   normalizeCustomEvent,
   parseDateKey,
-  parseTimeToMinutes
+  parseTimeToMinutes,
+  resolveFixedAnnualDateForYear,
 } from '@/utils/calendar/dateUtils';
-import type {
-  CalendarCollectionId,
-  CalendarVisualMode,
-  CustomEvent,
-  CustomMarking,
-  EventNotification,
-  EventReminder,
-  FixedAnnualEvent,
-  ImportantDayMarking,
-  ReminderUnit,
-} from '@/utils/calendar/types';
+import { withEndDateSpanMarker } from '@/utils/calendar/normalize';
+import { buildIcsCalendar, parseIcsCalendar, planIcsImport, type IcsImportPlan } from '@/utils/calendar/ics';
+import { setCalendarDigestHolidayTitles, syncCalendarEventReminderNotifications } from '@/utils/calendar/notificationSync';
+import type { CalendarCollectionId, CustomEvent, FixedAnnualEvent } from '@/utils/calendar/types';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId } from '@/utils/calendar/types';
+import { DEFAULT_CALENDAR_UI_PREFS, loadCalendarUiPrefs, saveCalendarUiPrefs, type CalendarLayerPrefs } from '@/utils/calendar/uiPrefs';
 import { transactManagedJsonValue } from '@/utils/cloudSync';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL } from '@/utils/workerApi';
-import { styles } from '../../components/screens/takvim/TakvimScreenStyles';
-import { TakvimScreenView } from '../../components/screens/takvim/TakvimScreenView';
+import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL, isWorkerAuthRequiredError } from '@/utils/workerApi';
 import { TakvimEventRow } from '../../components/screens/takvim/TakvimEventRow';
-import { useTakvimEventEditor } from '../../components/screens/takvim/useTakvimEventEditor';
+import { TakvimScreenView } from '../../components/screens/takvim/TakvimScreenView';
 import { useTakvimCalendarNavigation } from '../../components/screens/takvim/useTakvimCalendarNavigation';
+import { useTakvimEventEditor } from '../../components/screens/takvim/useTakvimEventEditor';
+import { takvimColors, type AgendaRow, type CalendarDayItem, type CalendarTimelineBlock } from '../../components/screens/takvim/takvimTheme';
 
 import {
   CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, SPECIAL_EVENTS_KEY, BUILT_IN_SPECIAL_OVERRIDES_KEY,
-  SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION, NEW_DEFAULT_SPECIAL_SOURCE_IDS, TURKISH_HOLIDAYS_CALENDAR_ID,
-  NotificationsModule, loadNotificationsModule, staticImportantDays, googleApiHolidayColor,
-  fixedAnnualEventColor, customEventColor, formatCalendarDateInput, parseCalendarDateInput,
-  formatHourMinuteInput, isValidHourMinute, parseEventTimeRange, getDefaultEndTime,
-  RecurrencePreset, RecurrenceUnit, RecurrenceEndMode, MonthlyRecurrenceMode,
-  NotificationCustomTimedUnit, NotificationCustomAllDayUnit, ManagedSpecialEvent, EditableManagedSpecialEvent,
-  formatCalendarMonthDayInput, parseCalendarMonthDayInput, getAnnualSpecialDateForYear, getAnnualBuiltInSpecialSourceId,
-  buildDefaultManagedSpecialEvents, upgradeManagedSpecialEventRules, mergeNewDefaultManagedSpecialEvents, RECURRENCE_PRESET_OPTIONS,
-  CUSTOM_RECURRENCE_WEEKDAY_OPTIONS, DEFAULT_TIMED_NOTIFICATION, DEFAULT_ALL_DAY_NOTIFICATION, UNTITLED_EVENT_LABEL,
-  getCalendarWeekdayLabel, getRRuleWeekdayCode, sortRecurrenceWeekdays, getMonthlyWeekOrderLabel,
-  getNthWeekdayOfMonth, buildRRuleString, isTimedNotification, isAllDayNotification,
-  buildTimedNotificationFromUnit, buildAllDayNotificationFromUnit, getTimedNotificationPresetValue, getAllDayNotificationPresetValue,
-  buildTimedNotificationPreset, buildAllDayNotificationPreset, convertNotificationToAllDay, convertNotificationToTimed,
-  RecurringSeriesActionMode, RecurringSeriesActionScope, uniqSortedIsoDates, buildDetachedOccurrenceEvent,
-  buildRecurrenceWithExdates, getFiniteRecurringOccurrenceDates, buildSeriesBeforeRecurrence, buildSeriesFollowingRecurrence
+  SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION, TURKISH_HOLIDAYS_CALENDAR_ID,
+  parseCalendarDateInput, ManagedSpecialEvent, EditableManagedSpecialEvent,
+  formatCalendarMonthDayInput, parseCalendarMonthDayInput, getAnnualSpecialDateForYear,
+  buildDefaultManagedSpecialEvents, upgradeManagedSpecialEventRules, mergeNewDefaultManagedSpecialEvents,
+  UNTITLED_EVENT_LABEL, RecurringSeriesActionMode, RecurringSeriesActionScope, uniqSortedIsoDates, buildDetachedOccurrenceEvent, getOccurrenceEndDate,
+  buildRecurrenceWithExdates, buildSeriesBeforeRecurrence, buildSeriesFollowingRecurrence
 } from '@/components/screens/takvim/TakvimScreenModel';
 import type { DisplayEvent } from '@/components/screens/takvim/TakvimScreenModel';
+
+type SeriesEditContext = {
+  scope: 'single' | 'following';
+  sourceEventId: string;
+  occurrenceDate: string;
+  draftId: string;
+  /** The unsaved occurrence / split copy the editor was opened with. */
+  baseEvent: CustomEvent;
+};
+
+/**
+ * iOS can't present a modal (picker, share sheet, another RN Modal) while one is still being
+ * dismissed: wait for the dismiss animation before the next one opens.
+ */
+const MODAL_HANDOFF_DELAY_MS = 350;
+const waitForModalHandoff = () => (
+  Platform.OS === 'ios' ? new Promise<void>((resolve) => setTimeout(resolve, MODAL_HANDOFF_DELAY_MS)) : Promise.resolve()
+);
+/** The .ics busy flag is released even if a native picker/share promise never settles. */
+const ICS_BUSY_TIMEOUT_MS = 2 * 60 * 1000;
+
+const HOLIDAY_RETRY_MS = 5 * 60 * 1000;
+
+const safeParseArray = <T,>(raw: string | null): T[] => {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+};
+
+const normalizeEventList = (events: CustomEvent[]) => events
+  .filter((item) => item && typeof item === 'object')
+  .map(normalizeCustomEvent)
+  .filter((item) => item.title);
+
+const getSafeCollectionId = (collectionId?: CalendarCollectionId): CalendarCollectionId => (
+  isCalendarCollectionId(collectionId) ? collectionId : 'personal'
+);
+
+const getCollectionColorValue = (collectionId?: CalendarCollectionId) => (
+  CALENDAR_COLLECTIONS.find((item) => item.id === getSafeCollectionId(collectionId))?.color || '#8B5CF6'
+);
+
+const formatMinutesLabel = (minutes: number) => {
+  const safe = Math.max(0, Math.min(24 * 60, minutes));
+  if (safe >= 24 * 60) return '24:00';
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+};
+
 export default function TakvimScreen() {
   const { language, tx } = useLanguage();
   const { user, isGuest, loading: authLoading } = useAuth();
+  const { showSnackbar } = useSnackbar();
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [customEvents, setCustomEvents] = useState<CustomEvent[]>([]);
-  const [fetchedHolidays, setFetchedHolidays] = useState<Record<string, ImportantDayMarking>>({});
-  const [isLoadingHolidays, setIsLoadingHolidays] = useState(false);
+  const [cloudReloadTick, setCloudReloadTick] = useState(0);
+  useCloudDataReload([CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, SPECIAL_EVENTS_KEY], () => setCloudReloadTick((value) => value + 1));
+  // Official holidays per date; several holidays can share a date.
+  const [fetchedHolidays, setFetchedHolidays] = useState<Record<string, string[]>>({});
   const [fixedAnnualEvents, setFixedAnnualEvents] = useState<FixedAnnualEvent[]>([]);
   const [managedSpecialEvents, setManagedSpecialEvents] = useState<ManagedSpecialEvent[]>([]);
   const [calendarMutationPending, setCalendarMutationPending] = useState(false);
   const [calendarMutationStatus, setCalendarMutationStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [layerPrefs, setLayerPrefs] = useState<CalendarLayerPrefs>(DEFAULT_CALENDAR_UI_PREFS);
+  const [agendaQuery, setAgendaQuery] = useState('');
+  const [seriesEditContext, setSeriesEditContext] = useState<SeriesEditContext | null>(null);
+  const [icsImportPreview, setIcsImportPreview] = useState<{ plan: IcsImportPlan; fileName: string } | null>(null);
+  const [icsBusy, setIcsBusy] = useState(false);
 
   const initialDataLoaded = useRef(false);
   const [isDataReadyForNotificationCheck, setIsDataReadyForNotificationCheck] = useState(false);
+  const mountedRef = useRef(true);
+  const userIdRef = useRef<string | undefined>(user?.uid);
+  userIdRef.current = user?.uid;
 
   const [activeCollectionFilter, setActiveCollectionFilter] = useState<CalendarCollectionId | 'all'>('all');
-  const [showDayTools, setShowDayTools] = useState(false);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const editor = useTakvimEventEditor({ selectedDate, setSelectedDate, language, tx });
   const {
-    manageFixedEventsModalVisible, addFixedEventModalVisible, datesArchiveModalVisible, specialManagerOpen,
-    expandedSpecialManager, modalVisible, editingCustomEventId, tempFixedEventTitle,
+    setManageFixedEventsModalVisible, setAddFixedEventModalVisible, setSpecialManagerOpen,
+    setModalVisible, editingCustomEventId, tempFixedEventTitle,
     tempFixedEventMonth, tempFixedEventDay, tempEventTitle, tempEventDescription,
-    tempEventDateInput, tempEventEndDateInput, tempEventAllDay, tempEventStartTime,
+    tempEventDateInput, tempEventAllDay, tempEventStartTime,
     tempEventEndTime, tempEventCollectionId, specialEditSourceId, specialEditSource,
-    specialEditTitle, specialEditDateInput, specialEditEndDateInput, eventRecurrencePreset,
-    eventNotifications, eventRecurrenceExdates, customRecurrenceOpen, customRecurrenceInterval,
-    customRecurrenceUnit, customRecurrenceWeekdays, customRecurrenceMonthMode, customRecurrenceEndMode,
-    customRecurrenceUntilInput, customRecurrenceCount, notificationCustomOpen, notificationCustomIndex,
-    notificationCustomTimedAmount, notificationCustomTimedUnit, notificationCustomAllDayAmount, notificationCustomAllDayUnit,
-    notificationCustomAllDayTime, seriesActionState, tempFixedEventType, isValidTime,
-    setManageFixedEventsModalVisible, setAddFixedEventModalVisible, setDatesArchiveModalVisible, setSpecialManagerOpen,
-    setExpandedSpecialManager, setModalVisible, setEditingCustomEventId, setTempFixedEventTitle,
-    setTempFixedEventMonth, setTempFixedEventDay, setTempEventTitle, setTempEventDescription,
-    setTempEventDateInput, setTempEventEndDateInput, setTempEventAllDay, setTempEventStartTime,
-    setTempEventEndTime, setTempEventCollectionId, setSpecialEditSourceId, setSpecialEditSource,
-    setSpecialEditTitle, setSpecialEditDateInput, setSpecialEditEndDateInput, setEventRecurrencePreset,
-    setEventNotifications, setEventRecurrenceExdates, setCustomRecurrenceOpen, setCustomRecurrenceInterval,
-    setCustomRecurrenceUnit, setCustomRecurrenceWeekdays, setCustomRecurrenceMonthMode, setCustomRecurrenceEndMode,
-    setCustomRecurrenceUntilInput, setCustomRecurrenceCount, setNotificationCustomOpen, setNotificationCustomIndex,
-    setNotificationCustomTimedAmount, setNotificationCustomTimedUnit, setNotificationCustomAllDayAmount, setNotificationCustomAllDayUnit,
-    setNotificationCustomAllDayTime, setSeriesActionState, setTempFixedEventType,
-    normalizeOptionalTime, parsedEventDate, parsedEventEndDate, parsedCustomRecurrenceUntil,
-    getNotificationSummaryLabel, getRecurrenceWeekdayLabel, buildCustomRecurrenceValue, currentEventRecurrence,
-    tempEventDateWeekday, tempEventEndDateWeekday, customMonthlyDayLabel, customMonthlyNthWeekdayLabel,
-    resetCustomRecurrenceState, resetNotificationCustomState, resetCustomEventModal, openCreateEventModal,
-    handleStartEditCustomEvent, reminderUnitLabel, formatReminderSummary, formatNotificationSummary,
-    toggleCustomRecurrenceWeekday, addNotificationRow, removeNotificationRow, openNotificationCustomModal,
-    applyNotificationPreset, applyNotificationCustomModal, getFixedEventTypeLabel, getFixedEventDisplayTitle,
-    getUpcomingSourceLabel, getCollectionLabel, getCollectionColor
-  } = useTakvimEventEditor({ selectedDate, setSelectedDate, language, tx });
+    specialEditTitle, specialEditDateInput, specialEditEndDateInput,
+    eventNotifications, notificationCustomOpen,
+    seriesActionState, tempFixedEventType,
+    setTempFixedEventTitle, setTempFixedEventMonth, setTempFixedEventDay,
+    setSpecialEditSourceId, setSpecialEditSource, setSpecialEditTitle, setSpecialEditDateInput, setSpecialEditEndDateInput,
+    setSeriesActionState, setTempFixedEventType,
+    normalizeOptionalTime, parsedEventEndDate, currentEventRecurrence,
+    resetCustomEventModal, handleStartEditCustomEvent,
+    formatReminderSummary, formatNotificationSummary,
+    getFixedEventTypeLabel, getFixedEventDisplayTitle,
+    getUpcomingSourceLabel, getCollectionLabel, getCollectionColor,
+  } = editor;
+  const navigationState = useTakvimCalendarNavigation({ selectedDate, setSelectedDate, language });
   const {
     currentCalendarViewDate, setCurrentCalendarViewDate, topCalendarMenuOpen, setTopCalendarMenuOpen,
-    isCalendarExpanded, setIsCalendarExpanded, calendarVisualMode, setCalendarVisualMode,
-    CALENDAR_COLLAPSED_HEIGHT, CALENDAR_WEEK_HEIGHT, CALENDAR_DAY_HEIGHT, CALENDAR_EXPANDED_HEIGHT,
-    calendarHeightAnim, calendarElasticAnim, calendarHeightValueRef, calendarPanStartHeightRef,
-    calendarGestureAxisRef, animateCalendarHeight, calendarListRef, syncCalendarViewDate,
-    jumpToToday, currentMonthLabel, calendarViewportWidth, setCalendarViewportWidth,
-    activeDateKey, weekDateKeys, moveSelectedDateBy, yearMiniMonths,
-    setCalendarExpandedSmooth, toggleCalendarExpanded, handleCalendarLayout, applyCalendarVisualMode,
-    getGestureAxis, calendarHandlePanResponder
-  } = useTakvimCalendarNavigation({ selectedDate, setSelectedDate, language });
+    calendarVisualMode, syncCalendarViewDate, jumpToToday, moveSelectedDateBy, applyCalendarVisualMode,
+  } = navigationState;
 
-
+  // Optional `date` route param (YYYY-MM-DD), e.g. from the Home screen's upcoming events.
+  const { date: dateParamRaw } = useLocalSearchParams<{ date?: string }>();
+  const dateParam = typeof dateParamRaw === 'string' && parseDateKey(dateParamRaw) ? dateParamRaw : null;
+  const navigation = useNavigation();
+  const pendingDateParamRef = useRef<{ date: string; at: number } | null>(null);
   useEffect(() => {
-    LocaleConfig.defaultLocale = language;
-  }, [language]);
-
-  useEffect(() => {
-    if (!calendarMutationStatus) return undefined;
-    const timer = setTimeout(() => setCalendarMutationStatus(null), 3200);
-    return () => clearTimeout(timer);
-  }, [calendarMutationStatus]);
-
-
-
+    if (!dateParam) return;
+    pendingDateParamRef.current = { date: dateParam, at: Date.now() };
+    setCurrentCalendarViewDate((prev) => (prev === dateParam ? prev : dateParam));
+    setSelectedDate((prev) => (prev === dateParam ? prev : dateParam));
+    // Consume the param so a later visit (e.g. via the tab bar) opens today again.
+    (navigation as unknown as { setParams: (params: Record<string, unknown>) => void }).setParams({ date: undefined });
+  }, [dateParam, navigation, setCurrentCalendarViewDate]);
 
   useFocusEffect(
     useCallback(() => {
-      const today = getLocalDateString();
-      setCurrentCalendarViewDate((prev) => (prev === today ? prev : today));
-      setSelectedDate((prev) => (prev === today ? prev : today));
-    }, [])
+      const pending = pendingDateParamRef.current;
+      pendingDateParamRef.current = null;
+      const target = pending && Date.now() - pending.at < 3000 ? pending.date : getLocalDateString();
+      setCurrentCalendarViewDate((prev) => (prev === target ? prev : target));
+      setSelectedDate((prev) => (prev === target ? prev : target));
+    }, [setCurrentCalendarViewDate])
   );
 
-  const CALENDAR_NOTIFICATION_CHANNEL_ID = 'calendar_reminders_channel';
-
-  const ensureCalendarNotificationsReady = useCallback(async () => {
-    const notifications = await loadNotificationsModule();
-    if (!notifications) return { notifications: null, granted: false };
-
-    const { status: existingStatus } = await notifications.getPermissionsAsync();
-    let finalStatus = existingStatus;
-    if (existingStatus !== 'granted') {
-      const permissionResponse = await notifications.requestPermissionsAsync();
-      finalStatus = permissionResponse.status;
-    }
-
-    if (finalStatus !== 'granted') {
-      console.log('Takvim bildirim izni verilmedi.');
-      return { notifications, granted: false };
-    }
-
-    if (Platform.OS === 'android') {
-      await notifications.setNotificationChannelAsync(CALENDAR_NOTIFICATION_CHANNEL_ID, {
-        name: tx('Takvim Hatırlatmaları', 'Calendar reminders'),
-        importance: notifications.AndroidImportance.MAX,
-        vibrationPattern: [0, 250, 250, 250],
-        sound: 'default',
+  // Android back: close the top menu first. (Modals close through their own onRequestClose.)
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== 'android') return undefined;
+      if (!topCalendarMenuOpen) return undefined;
+      const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+        setTopCalendarMenuOpen(false);
+        return true;
       });
-    }
-
-    return { notifications, granted: true };
-  }, [CALENDAR_NOTIFICATION_CHANNEL_ID, tx]);
+      return () => subscription.remove();
+    }, [setTopCalendarMenuOpen, topCalendarMenuOpen])
+  );
 
   useEffect(() => {
     const blockedMessage = 'VirtualizedList: You have a large list that is slow to update';
@@ -205,22 +227,33 @@ export default function TakvimScreen() {
     };
   }, []);
 
+  // Device-local layer preferences (not synced).
   useEffect(() => {
-    const setupNotificationChannel = async () => {
-      await ensureCalendarNotificationsReady();
+    let active = true;
+    void loadCalendarUiPrefs().then((prefs) => {
+      if (active) setLayerPrefs(prefs);
+    });
+    return () => {
+      active = false;
     };
-    setupNotificationChannel();
-  }, [ensureCalendarNotificationsReady]);
+  }, []);
+
+  const updateLayerPrefs = useCallback((updater: (prev: CalendarLayerPrefs) => CalendarLayerPrefs) => {
+    const next = updater(layerPrefs);
+    setLayerPrefs(next);
+    void saveCalendarUiPrefs(next);
+  }, [layerPrefs]);
+
   useEffect(() => {
     const loadAllDataFromStorage = async () => {
       try {
         const storedEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
         if (storedEventsString) {
           const storedEvents: CustomEvent[] = JSON.parse(storedEventsString);
-          setCustomEvents(storedEvents.map(normalizeCustomEvent).filter((item) => item.title));
+          setCustomEvents(normalizeEventList(Array.isArray(storedEvents) ? storedEvents : []));
         }
       } catch (e) {
-        console.error('Tek seferlik etkinlikler y?klenirken hata:', e);
+        console.error('Tek seferlik etkinlikler yüklenirken hata:', e);
       }
       try {
         const storedFixedEventsString = await getStorageItem(FIXED_ANNUAL_EVENTS_KEY);
@@ -265,11 +298,11 @@ export default function TakvimScreen() {
         setManagedSpecialEvents(buildDefaultManagedSpecialEvents());
       } finally {
         initialDataLoaded.current = true;
-        setIsDataReadyForNotificationCheck(true); 
+        setIsDataReadyForNotificationCheck(true);
       }
     };
     loadAllDataFromStorage();
-  }, []);
+  }, [cloudReloadTick]);
 
   useEffect(() => {
     if (!initialDataLoaded.current) return;
@@ -277,7 +310,7 @@ export default function TakvimScreen() {
       try {
         await setStorageJson(CUSTOM_EVENTS_KEY, customEvents);
       } catch (e) {
-        console.error('Etkinlikler kaydedilirken hata olu?tu:', e);
+        console.error('Etkinlikler kaydedilirken hata oluştu:', e);
       }
     };
     saveEvents();
@@ -309,13 +342,15 @@ export default function TakvimScreen() {
 
   const persistCustomEvents = useCallback(async (updater: (events: CustomEvent[]) => CustomEvent[]) => {
     if (user?.uid && firebaseEnabled) {
+      // The cloud copy is written in the canonical shape too (identical to the web normalizer), so
+      // neither app has to rewrite it afterwards.
       const nextEvents = await transactManagedJsonValue<CustomEvent[]>(
         user.uid,
         '@TakvimScreen:customEvents',
         customEvents,
-        updater,
+        (current) => normalizeEventList(updater(normalizeEventList(Array.isArray(current) ? current : []))),
       );
-      const normalizedNextEvents = nextEvents.map(normalizeCustomEvent).filter((item) => item.title);
+      const normalizedNextEvents = normalizeEventList(nextEvents);
       setCustomEvents(normalizedNextEvents);
       return normalizedNextEvents;
     }
@@ -323,9 +358,9 @@ export default function TakvimScreen() {
     let nextEvents: CustomEvent[] = [];
     setCustomEvents((prev) => {
       nextEvents = updater(prev);
-      return nextEvents.map(normalizeCustomEvent).filter((item) => item.title);
+      return normalizeEventList(nextEvents);
     });
-    return nextEvents.map(normalizeCustomEvent).filter((item) => item.title);
+    return normalizeEventList(nextEvents);
   }, [customEvents, user?.uid]);
 
   const persistFixedAnnualEvents = useCallback(async (updater: (events: FixedAnnualEvent[]) => FixedAnnualEvent[]) => {
@@ -368,10 +403,62 @@ export default function TakvimScreen() {
     return nextEvents;
   }, [managedSpecialEvents, user?.uid]);
 
+  // Latest persist functions for callbacks that can outlive a render (snackbar undo actions).
+  const persistCustomEventsRef = useRef(persistCustomEvents);
+  persistCustomEventsRef.current = persistCustomEvents;
+  const persistFixedAnnualEventsRef = useRef(persistFixedAnnualEvents);
+  persistFixedAnnualEventsRef.current = persistFixedAnnualEvents;
+
+  /**
+   * Undo can run after the screen unmounted (the snackbar lives at the root). Then React state is
+   * gone, so apply the change through the same persist path directly: the cloud transaction when
+   * signed in, and always the local storage copy.
+   */
+  const applyDetachedUpdate = useCallback(async <T,>(
+    key: typeof CUSTOM_EVENTS_KEY | typeof FIXED_ANNUAL_EVENTS_KEY,
+    updater: (items: T[]) => T[],
+  ) => {
+    const local = safeParseArray<T>(await getStorageItem(key));
+    const uid = userIdRef.current;
+    const next = uid && firebaseEnabled
+      ? await transactManagedJsonValue<T[]>(uid, key, local, updater)
+      : updater(local);
+    await setStorageJson(key, next);
+  }, []);
+
+  const updateCustomEventsAnywhere = useCallback(async (updater: (events: CustomEvent[]) => CustomEvent[]) => {
+    if (mountedRef.current) {
+      await persistCustomEventsRef.current(updater);
+      return;
+    }
+    await applyDetachedUpdate<CustomEvent>(CUSTOM_EVENTS_KEY, updater);
+  }, [applyDetachedUpdate]);
+
+  const updateFixedEventsAnywhere = useCallback(async (updater: (events: FixedAnnualEvent[]) => FixedAnnualEvent[]) => {
+    if (mountedRef.current) {
+      await persistFixedAnnualEventsRef.current(updater);
+      return;
+    }
+    await applyDetachedUpdate<FixedAnnualEvent>(FIXED_ANNUAL_EVENTS_KEY, updater);
+  }, [applyDetachedUpdate]);
+
+  const removeArchiveEntry = useCallback(async (archiveId?: string) => {
+    if (!archiveId) return;
+    try {
+      const items = await loadArchiveItems();
+      if (items.some((item) => item.id === archiveId)) {
+        await saveArchiveItems(items.filter((item) => item.id !== archiveId));
+      }
+    } catch (error) {
+      console.warn('Arşiv kaydı geri alınamadı:', error);
+    }
+  }, []);
+
   const runCalendarMutation = useCallback(async (
     action: () => Promise<void>,
     successMessage: string,
     errorMessage: string,
+    options?: { silentSuccess?: boolean },
   ) => {
     if (calendarMutationPending) return false;
     setCalendarMutationPending(true);
@@ -379,16 +466,56 @@ export default function TakvimScreen() {
     try {
       await action();
       setCalendarMutationStatus({ type: 'success', message: successMessage });
+      if (!options?.silentSuccess) showSnackbar({ message: successMessage, tone: 'success' });
       return true;
     } catch (error) {
       console.error(error);
       setCalendarMutationStatus({ type: 'error', message: errorMessage });
+      // An Alert stays visible above open modals (the snackbar would be hidden behind them).
       Alert.alert(tx('Hata', 'Error'), errorMessage);
       return false;
     } finally {
       setCalendarMutationPending(false);
     }
-  }, [calendarMutationPending, tx]);
+  }, [calendarMutationPending, showSnackbar, tx]);
+
+  useEffect(() => {
+    if (!calendarMutationStatus) return undefined;
+    const timer = setTimeout(() => setCalendarMutationStatus(null), 3200);
+    return () => clearTimeout(timer);
+  }, [calendarMutationStatus]);
+
+  /** Restores a snapshot of a custom event (replacing whatever is stored under its id). */
+  const restoreCustomEventSnapshot = useCallback(async (snapshot: CustomEvent, archiveId?: string, removeIds: string[] = []) => {
+    try {
+      await updateCustomEventsAnywhere((prev) => [
+        ...prev.filter((event) => event.id !== snapshot.id && !removeIds.includes(event.id)),
+        snapshot,
+      ]);
+      await removeArchiveEntry(archiveId);
+      showSnackbar({ message: tx('Etkinlik geri alındı.', 'Event restored.'), tone: 'success' });
+    } catch (error) {
+      console.error('Etkinlik geri alınamadı:', error);
+      showSnackbar({ message: tx('Geri alma başarısız oldu.', 'Undo failed.'), tone: 'error' });
+    }
+  }, [removeArchiveEntry, showSnackbar, tx, updateCustomEventsAnywhere]);
+
+  const archiveCustomEvent = useCallback(async (target: CustomEvent) => {
+    const archiveItem = createArchiveItem({
+      source: 'calendar',
+      reason: 'deleted',
+      title: target.title || 'Başlıksız',
+      description: target.description,
+      originalId: target.id,
+      date: target.date,
+      endDate: target.endDate,
+      time: target.time,
+      endTime: target.endTime,
+      payload: target,
+    });
+    await appendArchiveItems(archiveItem);
+    return archiveItem.id;
+  }, []);
 
   const startNewSpecialEvent = useCallback(() => {
     setSpecialEditSourceId(null);
@@ -397,7 +524,7 @@ export default function TakvimScreen() {
     setSpecialEditDateInput(selectedDate ? formatCalendarMonthDayInput(selectedDate) : '');
     setSpecialEditEndDateInput('');
     setSpecialManagerOpen(true);
-  }, [selectedDate]);
+  }, [selectedDate, setSpecialEditDateInput, setSpecialEditEndDateInput, setSpecialEditSource, setSpecialEditSourceId, setSpecialEditTitle, setSpecialManagerOpen]);
 
   const startEditSpecialEvent = useCallback((event: EditableManagedSpecialEvent) => {
     setSpecialEditSourceId(event.sourceId);
@@ -406,7 +533,7 @@ export default function TakvimScreen() {
     setSpecialEditDateInput(formatCalendarMonthDayInput(event.date));
     setSpecialEditEndDateInput(event.endDate ? formatCalendarMonthDayInput(event.endDate) : '');
     setSpecialManagerOpen(true);
-  }, []);
+  }, [setSpecialEditDateInput, setSpecialEditEndDateInput, setSpecialEditSource, setSpecialEditSourceId, setSpecialEditTitle, setSpecialManagerOpen]);
 
   const handleSaveSpecialEvent = useCallback(async () => {
     const parsedDate = parseCalendarMonthDayInput(specialEditDateInput);
@@ -442,8 +569,8 @@ export default function TakvimScreen() {
       setSpecialEditTitle('');
       setSpecialEditDateInput('');
       setSpecialEditEndDateInput('');
-    }, specialEditSourceId ? tx('Özel gün / hafta güncellendi.', 'Special day / week updated.') : tx('Yeni özel gün / hafta eklendi.', 'New special day / week added.'), tx('Özel gün / hafta kaydedilemedi.', 'Special day / week could not be saved.'));
-  }, [persistManagedSpecialEvents, runCalendarMutation, specialEditDateInput, specialEditEndDateInput, specialEditSource, specialEditSourceId, specialEditTitle, tx]);
+    }, specialEditSourceId ? tx('Özel gün / hafta güncellendi.', 'Special day / week updated.') : tx('Yeni özel gün / hafta eklendi.', 'New special day / week added.'), tx('Özel gün / hafta kaydedilemedi.', 'Special day / week could not be saved.'), { silentSuccess: true });
+  }, [persistManagedSpecialEvents, runCalendarMutation, setSpecialEditDateInput, setSpecialEditEndDateInput, setSpecialEditSourceId, setSpecialEditTitle, specialEditDateInput, specialEditEndDateInput, specialEditSource, specialEditSourceId, specialEditTitle, tx]);
 
   const handleDeleteSpecialEvent = useCallback(async (sourceId: string) => {
     await runCalendarMutation(async () => {
@@ -452,16 +579,27 @@ export default function TakvimScreen() {
         setSpecialEditSourceId(null);
         setSpecialEditTitle('');
       }
-    }, tx('Özel gün / hafta silindi.', 'Special day / week deleted.'), tx('Özel gün / hafta silinemedi.', 'Special day / week could not be deleted.'));
-  }, [persistManagedSpecialEvents, runCalendarMutation, specialEditSourceId, tx]);
+    }, tx('Özel gün / hafta silindi.', 'Special day / week deleted.'), tx('Özel gün / hafta silinemedi.', 'Special day / week could not be deleted.'), { silentSuccess: true });
+  }, [persistManagedSpecialEvents, runCalendarMutation, setSpecialEditSourceId, setSpecialEditTitle, specialEditSourceId, tx]);
 
   const closeSeriesActionDialog = useCallback(() => {
     setSeriesActionState(null);
-  }, []);
+  }, [setSeriesActionState]);
 
   const openRecurringSeriesAction = useCallback((mode: RecurringSeriesActionMode, eventId: string, occurrenceDate: string) => {
     setSeriesActionState({ mode, eventId, occurrenceDate });
-  }, []);
+  }, [setSeriesActionState]);
+
+  const closeEventEditor = useCallback(() => {
+    setModalVisible(false);
+    // "Only this" / "this and following" edits are applied on save; cancelling leaves the series untouched.
+    setSeriesEditContext(null);
+  }, [setModalVisible]);
+
+  const openEditorForEvent = useCallback((event: CustomEvent) => {
+    setSeriesEditContext(null);
+    handleStartEditCustomEvent(event);
+  }, [handleStartEditCustomEvent]);
 
   const applyRecurringSeriesScope = useCallback(async (scope: RecurringSeriesActionScope) => {
     if (!seriesActionState) return;
@@ -474,209 +612,194 @@ export default function TakvimScreen() {
     const { mode, occurrenceDate } = seriesActionState;
 
     if (mode === 'edit') {
-      if (scope === 'all') {
-        closeSeriesActionDialog();
-        handleStartEditCustomEvent(sourceEvent);
+      closeSeriesActionDialog();
+      // The series dialog is a Modal too: let it finish closing before the editor Modal opens (iOS).
+      await waitForModalHandoff();
+      if (scope === 'all' || (scope === 'following' && occurrenceDate <= sourceEvent.date)) {
+        openEditorForEvent(sourceEvent);
         return;
       }
 
       if (scope === 'single') {
+        // Nothing is written until the user saves the form.
         const detachedEvent = buildDetachedOccurrenceEvent(sourceEvent, occurrenceDate);
-        const nextExdates = uniqSortedIsoDates([...(sourceEvent.recurrence.exdates || []), occurrenceDate]);
-        await persistCustomEvents((prev) => [
-          detachedEvent,
-          ...prev.map((event) => (
-            event.id === sourceEvent.id
-              ? { ...event, recurrence: buildRecurrenceWithExdates(event.date, event.recurrence?.json || sourceEvent.recurrence!.json!, nextExdates) }
-              : event
-          )),
-        ]);
-        closeSeriesActionDialog();
         handleStartEditCustomEvent(detachedEvent);
+        setSeriesEditContext({ scope: 'single', sourceEventId: sourceEvent.id, occurrenceDate, draftId: detachedEvent.id, baseEvent: detachedEvent });
         return;
       }
 
-      if (occurrenceDate <= sourceEvent.date) {
-        closeSeriesActionDialog();
-        handleStartEditCustomEvent(sourceEvent);
-        return;
-      }
-
-      const leadingRecurrence = buildSeriesBeforeRecurrence(sourceEvent, occurrenceDate);
       const followingRecurrence = buildSeriesFollowingRecurrence(sourceEvent, occurrenceDate);
       if (!followingRecurrence) {
-        closeSeriesActionDialog();
-        handleStartEditCustomEvent(sourceEvent);
+        openEditorForEvent(sourceEvent);
         return;
       }
-
       const splitEvent: CustomEvent = {
         ...sourceEvent,
         id: `event-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         date: occurrenceDate,
+        endDate: getOccurrenceEndDate(sourceEvent, occurrenceDate),
         recurrence: followingRecurrence,
       };
-
-      await persistCustomEvents((prev) => {
-        const next = prev
-          .map((event) => (event.id === sourceEvent.id ? { ...event, recurrence: leadingRecurrence || undefined } : event))
-          .filter((event) => event.id !== sourceEvent.id || Boolean(leadingRecurrence));
-        return [splitEvent, ...next];
-      });
-      closeSeriesActionDialog();
       handleStartEditCustomEvent(splitEvent);
+      setSeriesEditContext({ scope: 'following', sourceEventId: sourceEvent.id, occurrenceDate, draftId: splitEvent.id, baseEvent: splitEvent });
       return;
     }
 
-    if (scope === 'all') {
-      await appendArchiveItems(createArchiveItem({
-        source: 'calendar',
-        reason: 'deleted',
-        title: sourceEvent.title || 'Başlıksız',
-        description: sourceEvent.description,
-        originalId: sourceEvent.id,
-        date: sourceEvent.date,
-        endDate: sourceEvent.endDate,
-        time: sourceEvent.time,
-        endTime: sourceEvent.endTime,
-        payload: sourceEvent,
-      }));
+    // Delete paths: archive the whole series snapshot so every variant can be undone.
+    const snapshot = sourceEvent;
+    let successMessage = '';
+
+    if (scope === 'all' || (scope === 'following' && occurrenceDate <= sourceEvent.date)) {
+      const archiveId = await archiveCustomEvent(sourceEvent);
       await persistCustomEvents((prev) => prev.filter((event) => event.id !== sourceEvent.id));
       closeSeriesActionDialog();
+      successMessage = tx('Tüm seri silindi.', 'Entire series deleted.');
+      showSnackbar({
+        message: successMessage,
+        tone: 'success',
+        action: { label: tx('Geri al', 'Undo'), onAction: () => { void restoreCustomEventSnapshot(snapshot, archiveId); } },
+      });
       return;
     }
 
     if (scope === 'single') {
-      const nextExdates = uniqSortedIsoDates([...(sourceEvent.recurrence.exdates || []), occurrenceDate]);
-      await persistCustomEvents((prev) => prev.map((event) => (
-        event.id === sourceEvent.id
-          ? { ...event, recurrence: buildRecurrenceWithExdates(event.date, event.recurrence?.json || sourceEvent.recurrence!.json!, nextExdates) }
-          : event
-      )));
+      const archiveId = await archiveCustomEvent({ ...sourceEvent, date: occurrenceDate, endDate: getOccurrenceEndDate(sourceEvent, occurrenceDate), recurrence: undefined });
+      await persistCustomEvents((prev) => prev.map((event) => {
+        if (event.id !== sourceEvent.id || !event.recurrence?.json) return event;
+        const nextExdates = uniqSortedIsoDates([...(event.recurrence.exdates || event.recurrence.exceptions || []), occurrenceDate]);
+        return { ...event, recurrence: buildRecurrenceWithExdates(event.date, event.recurrence.json, nextExdates) };
+      }));
       closeSeriesActionDialog();
+      showSnackbar({
+        message: tx('Bu tarih seriden kaldırıldı.', 'This occurrence was removed.'),
+        tone: 'success',
+        action: { label: tx('Geri al', 'Undo'), onAction: () => { void restoreCustomEventSnapshot(snapshot, archiveId); } },
+      });
       return;
     }
 
-    if (occurrenceDate <= sourceEvent.date) {
-      await persistCustomEvents((prev) => prev.filter((event) => event.id !== sourceEvent.id));
-      closeSeriesActionDialog();
-      return;
-    }
-
-    const leadingRecurrence = buildSeriesBeforeRecurrence(sourceEvent, occurrenceDate);
-    if (!leadingRecurrence) {
-      await persistCustomEvents((prev) => prev.filter((event) => event.id !== sourceEvent.id));
-      closeSeriesActionDialog();
-      return;
-    }
-
-    await persistCustomEvents((prev) => prev.map((event) => (
-      event.id === sourceEvent.id ? { ...event, recurrence: leadingRecurrence } : event
-    )));
+    const archiveId = await archiveCustomEvent(sourceEvent);
+    await persistCustomEvents((prev) => {
+      const current = prev.find((event) => event.id === sourceEvent.id);
+      if (!current) return prev;
+      const leadingRecurrence = buildSeriesBeforeRecurrence(current, occurrenceDate);
+      return leadingRecurrence
+        ? prev.map((event) => (event.id === sourceEvent.id ? { ...event, recurrence: leadingRecurrence } : event))
+        : prev.filter((event) => event.id !== sourceEvent.id);
+    });
     closeSeriesActionDialog();
-  }, [closeSeriesActionDialog, customEvents, handleStartEditCustomEvent, persistCustomEvents, seriesActionState]);
+    showSnackbar({
+      message: tx('Bu tarih ve sonrası kaldırıldı.', 'This and following occurrences were removed.'),
+      tone: 'success',
+      action: { label: tx('Geri al', 'Undo'), onAction: () => { void restoreCustomEventSnapshot(snapshot, archiveId); } },
+    });
+  }, [archiveCustomEvent, closeSeriesActionDialog, customEvents, handleStartEditCustomEvent, openEditorForEvent, persistCustomEvents, restoreCustomEventSnapshot, seriesActionState, showSnackbar, tx]);
 
   const handleRecurringSeriesScope = useCallback(async (scope: RecurringSeriesActionScope) => {
     if (!seriesActionState) return false;
-    const successMessage = seriesActionState.mode === 'edit'
-      ? (scope === 'single'
-        ? tx('Bu etkinlik düzenleme panelinde açıldı.', 'This event opened in edit mode.')
-        : scope === 'following'
-          ? tx('Seri bu tarihten itibaren bölündü.', 'Series was split from this date.')
-          : tx('Tüm seri düzenleme panelinde açıldı.', 'Entire series opened in edit mode.'))
-      : (scope === 'single'
-        ? tx('Bu tarih seriden kaldırıldı.', 'This occurrence was removed from the series.')
-        : scope === 'following'
-          ? tx('Bu tarih ve sonrası kaldırıldı.', 'This and following occurrences were removed.')
-          : tx('Tüm seri kaldırıldı.', 'Entire series was removed.'));
     return runCalendarMutation(
       () => applyRecurringSeriesScope(scope),
-      successMessage,
+      '',
       seriesActionState.mode === 'edit'
-        ? tx('Yinelenen etkinlik güncellenemedi.', 'Recurring event could not be updated.')
-        : tx('Yinelenen etkinlik silinemedi.', 'Recurring event could not be deleted.')
+        ? tx('Yinelenen etkinlik açılamadı.', 'Recurring event could not be opened.')
+        : tx('Yinelenen etkinlik silinemedi.', 'Recurring event could not be deleted.'),
+      { silentSuccess: true },
     );
   }, [applyRecurringSeriesScope, runCalendarMutation, seriesActionState, tx]);
 
+  // --- Official holidays (Google Calendar via the worker), fetched per viewed year ---
+  const holidayYearStateRef = useRef<Record<number, { status: 'loading' | 'done' | 'failed'; at: number }>>({});
+  const holidayFailureNotifiedRef = useRef(false);
+  const holidayUserKey = user?.uid || (isGuest ? 'guest' : 'anon');
+  const holidayUserKeyRef = useRef(holidayUserKey);
+
   useEffect(() => {
-    const fetchHolidaysForTimeRange = async () => {
-      if (authLoading) return;
-      if (GOOGLE_CALENDAR_API_URL && (!user || isGuest)) {
-        setIsLoadingHolidays(false);
-        return;
-      }
-      if (!GOOGLE_CALENDAR_API_URL) {
-        console.warn("Google Calendar Worker adresi tanımlı değil. Resmi tatiller çekilmeyecek.");
-        setIsLoadingHolidays(false);
-        return;
-      }
-      setIsLoadingHolidays(true);
+    if (holidayUserKeyRef.current === holidayUserKey) return;
+    holidayUserKeyRef.current = holidayUserKey;
+    holidayYearStateRef.current = {};
+  }, [holidayUserKey]);
 
-      const today = new Date();
-      const oneYearAgo = new Date();
-      const oneYearLater = new Date();
+  useEffect(() => {
+    if (authLoading || !GOOGLE_CALENDAR_API_URL) return;
+    const today = new Date();
+    const viewedYear = Number(currentCalendarViewDate.slice(0, 4)) || today.getFullYear();
+    const years = Array.from(new Set([
+      viewedYear,
+      today.getFullYear(),
+      ...(today.getMonth() >= 10 ? [today.getFullYear() + 1] : []),
+    ]));
+    const now = Date.now();
 
-      oneYearAgo.setFullYear(today.getFullYear() - 1);
-      oneYearLater.setFullYear(today.getFullYear() + 1);
-
-      const timeMin = oneYearAgo.toISOString();
-      const timeMax = oneYearLater.toISOString();
+    years.forEach((year) => {
+      const state = holidayYearStateRef.current[year];
+      if (state && (state.status !== 'failed' || now - state.at < HOLIDAY_RETRY_MS)) return;
+      holidayYearStateRef.current[year] = { status: 'loading', at: now };
+      const timeMin = new Date(year, 0, 1).toISOString();
+      const timeMax = new Date(year + 1, 0, 1).toISOString();
       const url = `${GOOGLE_CALENDAR_API_URL}?calendarId=${encodeURIComponent(TURKISH_HOLIDAYS_CALENDAR_ID)}&timeMin=${encodeURIComponent(timeMin)}&timeMax=${encodeURIComponent(timeMax)}`;
 
-      try {
-        const response = await fetchWithWorkerAuth(url);
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({ error: { message: 'Bilinmeyen API hatas?' } }));
-          console.error('Google Calendar API hatas?:', response.status, errorData);
-          throw new Error(`Google Calendar API iste?i ba?ar?s?z: ${response.status} ${errorData.error?.message || ''}`);
-        }
-        const data = await response.json();
-        const holidays: Record<string, ImportantDayMarking> = {};
-        if (data.items) {
-          data.items.forEach((event: any) => {
-            const eventDate = event.start.date; 
-            if (eventDate && event.summary) {
-              holidays[eventDate] = {
-                dots: [{ color: googleApiHolidayColor, selectedDotColor: 'white' }],
-                marked: true,
-                label: event.summary, // Bu label, ImportantDayMarking i?in, takvim alt? liste i?in.
-              };
+      void (async () => {
+        try {
+          const response = await fetchWithWorkerAuth(url);
+          if (!response.ok) throw new Error(`Google Calendar API isteği başarısız: ${response.status}`);
+          const data = await response.json();
+          const byDate: Record<string, string[]> = {};
+          (Array.isArray(data?.items) ? data.items : []).forEach((item: { summary?: string; start?: { date?: string }; end?: { date?: string } }) => {
+            const startDate = item?.start?.date;
+            const summary = String(item?.summary || '').trim();
+            if (!startDate || !summary || !parseDateKey(startDate)) return;
+            const endExclusive = item?.end?.date && parseDateKey(item.end.date) ? item.end.date : addDaysToDateKey(startDate, 1);
+            let guard = 0;
+            for (let cursor = startDate; cursor < endExclusive && guard < 14; cursor = addDaysToDateKey(cursor, 1)) {
+              guard += 1;
+              if (!byDate[cursor]) byDate[cursor] = [];
+              if (!byDate[cursor].includes(summary)) byDate[cursor].push(summary);
             }
           });
+          holidayYearStateRef.current[year] = { status: 'done', at: Date.now() };
+          if (!mountedRef.current) return;
+          setFetchedHolidays((prev) => {
+            const next: Record<string, string[]> = {};
+            Object.entries(prev).forEach(([dateKey, titles]) => {
+              if (!dateKey.startsWith(`${year}-`)) next[dateKey] = titles;
+            });
+            Object.entries(byDate).forEach(([dateKey, titles]) => {
+              next[dateKey] = titles;
+            });
+            return next;
+          });
+        } catch (error) {
+          if (isWorkerAuthRequiredError(error)) {
+            // Guests have no worker token: skip holidays quietly.
+            holidayYearStateRef.current[year] = { status: 'done', at: Date.now() };
+            return;
+          }
+          console.warn('Google Calendar tatilleri çekilemedi:', error);
+          holidayYearStateRef.current[year] = { status: 'failed', at: Date.now() };
+          if (!holidayFailureNotifiedRef.current && mountedRef.current) {
+            holidayFailureNotifiedRef.current = true;
+            showSnackbar({ message: tx('Resmi tatiller şu an yüklenemedi.', 'Official holidays could not be loaded right now.') });
+          }
         }
-        setFetchedHolidays(holidays);
-      } catch (error: any) {
-        console.error('Google Calendar tatilleri ?ekilirken hata:', error);
-        Alert.alert(tx('Tatil Yükleme Hatası', 'Holiday Loading Error'), tx('Resmi tatiller yüklenirken bir sorun oluştu. İnternet bağlantınızı kontrol edip tekrar deneyin.', 'An issue occurred while loading holidays. Check your internet connection and try again.'));
-      } finally {
-        setIsLoadingHolidays(false);
-      }
-    };
-    fetchHolidaysForTimeRange();
-  }, [authLoading, isGuest, tx, user]);
-
-  const customEventsByDate = useMemo(() => {
-    const grouped: Record<string, CustomEvent[]> = {};
-    customEvents.forEach((event) => {
-      if (!grouped[event.date]) grouped[event.date] = [];
-      grouped[event.date].push(event);
+      })();
     });
-    return grouped;
-  }, [customEvents]);
+  }, [authLoading, currentCalendarViewDate, holidayUserKey, showSnackbar, tx]);
 
-  const fixedAnnualEventsByMonthDay = useMemo(() => {
-    const grouped: Record<string, FixedAnnualEvent[]> = {};
-    fixedAnnualEvents.forEach((event) => {
-      const key = `${event.month.padStart(2, '0')}-${event.day.padStart(2, '0')}`;
-      if (!grouped[key]) grouped[key] = [];
-      grouped[key].push(event);
-    });
-    return grouped;
-  }, [fixedAnnualEvents]);
+  useEffect(() => {
+    setCalendarDigestHolidayTitles(fetchedHolidays);
+  }, [fetchedHolidays]);
+
+  // --- Derived calendar data ---
+  const isCustomEventVisible = useCallback((event: CustomEvent) => {
+    const collectionId = getSafeCollectionId(event.collectionId);
+    if (!layerPrefs.collections[collectionId]) return false;
+    return activeCollectionFilter === 'all' || activeCollectionFilter === collectionId;
+  }, [activeCollectionFilter, layerPrefs.collections]);
 
   const builtInSpecialEvents = useMemo<EditableManagedSpecialEvent[]>(() => {
     const currentYear = Number(currentCalendarViewDate.slice(0, 4)) || new Date().getFullYear();
-    const years = [currentYear - 1, currentYear, currentYear + 1];
+    const todayYear = new Date().getFullYear();
+    const years = Array.from(new Set([currentYear - 1, currentYear, currentYear + 1, todayYear, todayYear + 1]));
     return managedSpecialEvents
       .flatMap((event) => years.map((year) => {
         const builtInEvent = event.usesBuiltInRule ? resolveBuiltInSpecialDayForSourceId(event.sourceId, year) : null;
@@ -692,25 +815,23 @@ export default function TakvimScreen() {
       .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
   }, [currentCalendarViewDate, language, managedSpecialEvents]);
 
-  const expandManagedSpecialEventToDates = useCallback((event: EditableManagedSpecialEvent) => {
-    const rangeEnd = event.endDate && event.endDate >= event.date ? event.endDate : event.date;
-    const dates: string[] = [];
-    for (let cursor = event.date; cursor <= rangeEnd; cursor = addDaysToDateKey(cursor, 1)) {
-      dates.push(cursor);
-    }
-    return dates;
-  }, []);
+  const isSpecialEventVisible = useCallback((source: string) => (
+    source === 'Hafta' ? layerPrefs.specialWeeks : layerPrefs.specialDays
+  ), [layerPrefs.specialDays, layerPrefs.specialWeeks]);
 
   const builtInSpecialEventsByDate = useMemo(() => {
     const grouped: Record<string, { id: string; title: string; source: string }[]> = {};
     builtInSpecialEvents.forEach((event) => {
-      expandManagedSpecialEventToDates(event).forEach((date) => {
-        if (!grouped[date]) grouped[date] = [];
-        grouped[date].push({ id: event.id, title: event.title, source: event.source });
-      });
+      const rangeEnd = event.endDate && event.endDate >= event.date ? event.endDate : event.date;
+      let guard = 0;
+      for (let cursor = event.date; cursor <= rangeEnd && guard < 40; cursor = addDaysToDateKey(cursor, 1)) {
+        guard += 1;
+        if (!grouped[cursor]) grouped[cursor] = [];
+        grouped[cursor].push({ id: event.id, title: event.title, source: event.source });
+      }
     });
     return grouped;
-  }, [builtInSpecialEvents, expandManagedSpecialEventToDates]);
+  }, [builtInSpecialEvents]);
 
   const specialManagerEvents = useMemo(() => {
     const todayDateKey = getLocalDateString();
@@ -737,516 +858,120 @@ export default function TakvimScreen() {
     return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
   }, [language, managedSpecialEvents]);
 
-  const getCalendarPreviewLabel = useCallback((title: string) => title.trim(), []);
+  const sortDayItems = useCallback((items: CalendarDayItem[]) => items.slice().sort((a, b) => {
+    if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;
+    const timeCmp = (a.time || '').localeCompare(b.time || '');
+    if (timeCmp !== 0) return timeCmp;
+    return a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr');
+  }), [language]);
 
-  const buildDatePreviewForDate = useCallback((dateString: string) => {
-    const [, monthStr, dayStr] = dateString.split('-');
-    const eventTitles: string[] = [];
-    const badges: Array<{ text: string; color: string }> = [];
-
-    if (staticImportantDays[dateString]?.label) {
-      eventTitles.push(staticImportantDays[dateString].label);
-      badges.push({ text: staticImportantDays[dateString].label, color: '#EC4899' });
-    }
-    if (fetchedHolidays[dateString]?.label && !eventTitles.includes(fetchedHolidays[dateString].label)) {
-      eventTitles.push(fetchedHolidays[dateString].label);
-      badges.push({ text: fetchedHolidays[dateString].label, color: '#A855F7' });
-    }
-    customEvents.forEach((event) => {
-      if (!isCustomEventActiveOnDate(event, dateString)) return;
-      const label = event.allDay
-        ? `${tx('Tüm gün', 'All day')} • ${event.title}`
-        : event.time
-          ? `${event.time}${event.endTime ? `-${event.endTime}` : ''} • ${event.title}`
-          : event.title;
-      if (!eventTitles.includes(label)) eventTitles.push(label);
-      badges.push({ text: label, color: getCollectionColor(event.collectionId) });
-    });
-    (fixedAnnualEventsByMonthDay[`${monthStr}-${dayStr}`] || []).forEach((event) => {
-      if (!eventTitles.includes(event.title)) eventTitles.push(event.title);
-      badges.push({ text: event.title, color: fixedAnnualEventColor });
-    });
-    (builtInSpecialEventsByDate[dateString] || []).forEach((event) => {
-      if (!eventTitles.includes(event.title)) eventTitles.push(event.title);
-      badges.push({ text: event.title, color: event.source === 'Hafta' ? '#2DD4BF' : '#EC4899' });
-    });
-
-    const seen = new Set<string>();
-    return {
-      eventTitles: Array.from(new Set(eventTitles)),
-      badges: badges.filter((item) => {
-        const key = `${item.text}-${item.color}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }),
-    };
-  }, [builtInSpecialEventsByDate, customEvents, fetchedHolidays, fixedAnnualEventsByMonthDay, getCollectionColor, tx]);
-
-  const visibleCalendarPreviewMap = useMemo(() => {
-    const baseDate = parseDateKey(currentCalendarViewDate) || new Date();
-    const startDate = new Date(baseDate.getFullYear(), baseDate.getMonth() - 1, 1);
-    const endDate = new Date(baseDate.getFullYear(), baseDate.getMonth() + 2, 0);
-    const previewMap: Record<string, { eventTitles: string[]; badges: Array<{ text: string; color: string }> }> = {};
-
-    const startDateKey = getLocalDateString(startDate);
-    const endDateKey = getLocalDateString(endDate);
-
-    const appendPreviewItem = (dateKey: string, text: string, color: string) => {
-      if (!previewMap[dateKey] || !text.trim()) return;
-      if (!previewMap[dateKey].eventTitles.includes(text)) {
-        previewMap[dateKey].eventTitles.push(text);
-      }
-      const existingBadge = previewMap[dateKey].badges.find((item) => item.text === text && item.color === color);
-      if (!existingBadge) {
-        previewMap[dateKey].badges.push({ text, color });
-      }
+  /** Visible items per date for the grid window (layers + collection filter applied). */
+  const dayIndex = useMemo(() => {
+    const base = parseDateKey(currentCalendarViewDate) || new Date();
+    const windowStart = calendarVisualMode === 'year'
+      ? `${base.getFullYear()}-01-01`
+      : getLocalDateString(new Date(base.getFullYear(), base.getMonth() - 1, 1));
+    const windowEnd = calendarVisualMode === 'year'
+      ? `${base.getFullYear()}-12-31`
+      : getLocalDateString(new Date(base.getFullYear(), base.getMonth() + 2, 0));
+    const index: Record<string, CalendarDayItem[]> = {};
+    const add = (dateKey: string, item: CalendarDayItem) => {
+      if (dateKey < windowStart || dateKey > windowEnd) return;
+      if (!index[dateKey]) index[dateKey] = [];
+      if (!index[dateKey].some((existing) => existing.key === item.key)) index[dateKey].push(item);
     };
 
-    for (let dateKey = startDateKey; dateKey <= endDateKey; dateKey = addDaysToDateKey(dateKey, 1)) {
-      previewMap[dateKey] = { eventTitles: [], badges: [] };
+    if (layerPrefs.holidays) {
+      Object.entries(fetchedHolidays).forEach(([dateKey, titles]) => {
+        titles.forEach((title, titleIndex) => add(dateKey, {
+          key: `holiday-${dateKey}-${titleIndex}`, kind: 'holiday', title, color: takvimColors.holiday, allDay: true,
+        }));
+      });
     }
 
-    Object.entries(staticImportantDays).forEach(([dateKey, entry]) => {
-      if (!previewMap[dateKey] || !entry?.label) return;
-      appendPreviewItem(dateKey, entry.label, '#EC4899');
-    });
-
-    Object.entries(fetchedHolidays).forEach(([dateKey, entry]) => {
-      if (!previewMap[dateKey] || !entry?.label) return;
-      appendPreviewItem(dateKey, entry.label, '#A855F7');
-    });
-
     customEvents.forEach((event) => {
-      const spans = getEventOccurrenceSpansInWindow(event, startDateKey, endDateKey, 800);
-      const label = getCalendarPreviewLabel(event.title);
-      spans.forEach((span) => {
-        for (let dateKey = span.start; dateKey <= span.end; dateKey = addDaysToDateKey(dateKey, 1)) {
-          appendPreviewItem(dateKey, label, getCollectionColor(event.collectionId));
+      if (!isCustomEventVisible(event)) return;
+      const color = getCollectionColorValue(event.collectionId);
+      getEventOccurrenceSpansInWindow(event, windowStart, windowEnd, 800).forEach((span) => {
+        let guard = 0;
+        for (let dateKey = span.start; dateKey <= span.end && guard < 400; dateKey = addDaysToDateKey(dateKey, 1)) {
+          guard += 1;
+          add(dateKey, {
+            key: `custom-${event.id}-${span.start}`,
+            kind: 'custom',
+            title: event.title,
+            color,
+            allDay: Boolean(event.allDay) || !event.time,
+            time: event.allDay ? undefined : event.time,
+            endTime: event.allDay ? undefined : event.endTime,
+            collectionId: getSafeCollectionId(event.collectionId),
+            eventId: event.id,
+            occurrenceStart: span.start,
+          });
         }
       });
     });
 
-    Object.entries(fixedAnnualEventsByMonthDay).forEach(([monthDayKey, items]) => {
-      Object.keys(previewMap).forEach((dateKey) => {
-        const [, monthStr, dayStr] = dateKey.split('-');
-        if (`${monthStr}-${dayStr}` !== monthDayKey) return;
-        items.forEach((event) => {
-          appendPreviewItem(dateKey, event.title, fixedAnnualEventColor);
+    if (layerPrefs.fixedDates) {
+      const startYear = Number(windowStart.slice(0, 4));
+      const endYear = Number(windowEnd.slice(0, 4));
+      for (let year = startYear; year <= endYear; year += 1) {
+        fixedAnnualEvents.forEach((event) => {
+          const dateKey = resolveFixedAnnualDateForYear(event.month, event.day, year);
+          if (!dateKey) return;
+          add(dateKey, {
+            key: `fixed-${event.id}-${year}`, kind: 'fixed', title: getFixedEventDisplayTitle(event.title, event.type), color: takvimColors.fixed, allDay: true,
+          });
         });
-      });
-    });
+      }
+    }
 
     Object.entries(builtInSpecialEventsByDate).forEach(([dateKey, items]) => {
-      if (!previewMap[dateKey]) return;
-      items.forEach((event) => {
-        appendPreviewItem(dateKey, event.title, event.source === 'Hafta' ? '#2DD4BF' : '#EC4899');
-      });
-    });
-
-    Object.keys(previewMap).forEach((dateKey) => {
-      previewMap[dateKey] = {
-        eventTitles: previewMap[dateKey].eventTitles.slice(0, 2),
-        badges: previewMap[dateKey].badges.slice(0, 2),
-      };
-    });
-
-    return previewMap;
-  }, [
-    builtInSpecialEventsByDate,
-    currentCalendarViewDate,
-    customEvents,
-    fetchedHolidays,
-    fixedAnnualEventsByMonthDay,
-    getCalendarPreviewLabel,
-    getCollectionColor,
-    staticImportantDays,
-  ]);
-
-  const getVisiblePreviewEventsForDate = useCallback((dateString: string): string[] => (
-    visibleCalendarPreviewMap[dateString]?.eventTitles || buildDatePreviewForDate(dateString).eventTitles
-  ), [buildDatePreviewForDate, visibleCalendarPreviewMap]);
-
-  const getVisiblePreviewBadgesForDate = useCallback((dateString: string): Array<{ text: string; color: string }> => (
-    visibleCalendarPreviewMap[dateString]?.badges || buildDatePreviewForDate(dateString).badges
-  ), [buildDatePreviewForDate, visibleCalendarPreviewMap]);
-
-  const getEventsForDate = useCallback((dateString: string): string[] => {
-    const [, monthStr, dayStr] = dateString.split('-');
-    const eventTitles: string[] = [];
-
-    // Statik önemli günler
-    if (staticImportantDays[dateString]?.label) {
-      eventTitles.push(staticImportantDays[dateString].label);
-    }
-    // API'den çekilen tatiller
-    if (fetchedHolidays[dateString]?.label && !eventTitles.includes(fetchedHolidays[dateString].label)) {
-      eventTitles.push(fetchedHolidays[dateString].label);
-    }
-    // Kullanıcının tek seferlik etkinlikleri
-    customEvents.forEach((event) => {
-      if (!isCustomEventActiveOnDate(event, dateString)) return;
-      const label = event.allDay
-        ? `${tx('Tüm gün', 'All day')} • ${event.title}`
-        : event.time
-          ? `${event.time}${event.endTime ? `-${event.endTime}` : ''} • ${event.title}`
-          : event.title;
-      if (!eventTitles.includes(label)) eventTitles.push(label);
-    });
-    (fixedAnnualEventsByMonthDay[`${monthStr}-${dayStr}`] || []).forEach((fa) => {
-      if (!eventTitles.includes(fa.title)) eventTitles.push(fa.title);
-    });
-    (builtInSpecialEventsByDate[dateString] || []).forEach((event) => {
-      if (!eventTitles.includes(event.title)) eventTitles.push(event.title);
-    });
-
-    return Array.from(new Set(eventTitles)); // Benzersiz ba?l?klar? d?nd?r
-  }, [builtInSpecialEventsByDate, customEvents, fetchedHolidays, fixedAnnualEventsByMonthDay, tx]);
-
-  const getEventBadgesForDate = useCallback((dateString: string): Array<{ text: string; color: string }> => {
-    const [, monthStr, dayStr] = dateString.split('-');
-    const badges: Array<{ text: string; color: string }> = [];
-
-    if (staticImportantDays[dateString]?.label) {
-      badges.push({ text: staticImportantDays[dateString].label, color: '#EC4899' });
-    }
-
-    if (fetchedHolidays[dateString]?.label) {
-      badges.push({ text: fetchedHolidays[dateString].label, color: '#A855F7' });
-    }
-
-    customEvents.forEach((event) => {
-      if (!isCustomEventActiveOnDate(event, dateString)) return;
-      const label = event.allDay
-        ? `${tx('Tüm gün', 'All day')} • ${event.title}`
-        : event.time
-          ? `${event.time}${event.endTime ? `-${event.endTime}` : ''} • ${event.title}`
-          : event.title;
-      badges.push({ text: label, color: getCollectionColor(event.collectionId) });
-    });
-
-    (fixedAnnualEventsByMonthDay[`${monthStr}-${dayStr}`] || []).forEach((event) => {
-      badges.push({ text: event.title, color: fixedAnnualEventColor });
-    });
-
-    (builtInSpecialEventsByDate[dateString] || []).forEach((event) => {
-      badges.push({ text: event.title, color: event.source === 'Hafta' ? '#2DD4BF' : '#EC4899' });
-    });
-
-    const seen = new Set<string>();
-    return badges.filter((item) => {
-      const key = `${item.text}-${item.color}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [builtInSpecialEventsByDate, customEvents, fetchedHolidays, fixedAnnualEventsByMonthDay, getCollectionColor, tx]);
-
-  const scheduleDailyCalendarReminders = useCallback(async () => {
-    const notificationSetup = await ensureCalendarNotificationsReady();
-    const notifications = notificationSetup.notifications;
-    if (!notifications || !notificationSetup.granted) return;
-    const now = new Date();
-    const todayDateObj = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const tomorrowDateObj = new Date(todayDateObj);
-    tomorrowDateObj.setDate(todayDateObj.getDate() + 1);
-
-    const todayString = `${todayDateObj.getFullYear()}-${String(todayDateObj.getMonth() + 1).padStart(2, '0')}-${String(todayDateObj.getDate()).padStart(2, '0')}`;
-    const tomorrowString = `${tomorrowDateObj.getFullYear()}-${String(tomorrowDateObj.getMonth() + 1).padStart(2, '0')}-${String(tomorrowDateObj.getDate()).padStart(2, '0')}`;
-
-    const eventsToday = getEventsForDate(todayString);
-    const eventsTomorrow = getEventsForDate(tomorrowString);
-
-    const scheduleSingleNotification = async (
-      baseDate: Date,
-      eventTitles: string[],
-      hour: number,
-      minute: number,
-      second: number,
-      dateLabelForIdentifier: string // 'today' or 'tomorrow'
-    ) => {
-      const timeSuffix = `${String(hour).padStart(2, '0')}${String(minute).padStart(2, '0')}`;
-      const identifier = `calendar-${dateLabelForIdentifier}-${timeSuffix}`;
-
-      try {
-        await notifications.cancelScheduledNotificationAsync(identifier);
-      } catch (cancelError) {
-        console.log(`İptal edilecek bildirim bulunamadı (${identifier}) veya hata oluştu:`, cancelError);
-      }
-
-      if (eventTitles.length === 0) {
-        return;
-      }
-
-      const targetDateTime = new Date(baseDate);
-      targetDateTime.setHours(hour, minute, second, 0);
-
-      if (targetDateTime.getTime() <= Date.now()) {
-        return;
-      }
-
-      const title = dateLabelForIdentifier === 'today' ? tx('🔔 Bugünün Etkinlikleri', "🔔 Today's Events") : tx('🔔 Yarının Etkinlikleri', "🔔 Tomorrow's Events");
-      const joined = eventTitles.join(', ');
-      const body = joined.substring(0, 150) + (joined.length > 150 ? "..." : "");
-      try {
-        await notifications.scheduleNotificationAsync({
-          content: {
-            title,
-            body,
-            sound: 'default',
-            ...(Platform.OS === 'android' && { channelId: CALENDAR_NOTIFICATION_CHANNEL_ID }),
-          },
-          identifier,
-          trigger: {
-            type: 'date',
-            date: targetDateTime
-          } as any,
+      items.forEach((item) => {
+        if (!isSpecialEventVisible(item.source)) return;
+        const isWeek = item.source === 'Hafta';
+        add(dateKey, {
+          key: `special-${item.id}`, kind: isWeek ? 'specialWeek' : 'specialDay', title: item.title, color: isWeek ? takvimColors.specialWeek : takvimColors.specialDay, allDay: true,
         });
-      } catch (e) {
-        console.error(`Bildirim planlama hatası (${identifier}):`, e);
-      }
-    };
-
-    const getEventStartDateTime = (event: CustomEvent, occurrenceStart: string) => {
-      const [year, month, day] = occurrenceStart.split('-').map(Number);
-      const start = new Date(year, (month || 1) - 1, day || 1, 9, 0, 0, 0);
-      if (event.time && /^([01]\d|2[0-3]):([0-5]\d)$/.test(event.time)) {
-        const [hour, minute] = event.time.split(':').map(Number);
-        start.setHours(hour, minute, 0, 0);
-      }
-      return start;
-    };
-
-    const getAllDayNotificationBaseDate = (occurrenceStart: string, atTime: string) => {
-      const [year, month, day] = occurrenceStart.split('-').map(Number);
-      const base = new Date(year, (month || 1) - 1, day || 1, 9, 0, 0, 0);
-      if (/^([01]\d|2[0-3]):([0-5]\d)$/.test(atTime)) {
-        const [hour, minute] = atTime.split(':').map(Number);
-        base.setHours(hour, minute, 0, 0);
-      }
-      return base;
-    };
-
-    try {
-      const scheduled = await notifications.getAllScheduledNotificationsAsync();
-      const staleIds = scheduled
-        .map((item: any) => String(item?.identifier || ''))
-        .filter((identifier) => identifier.startsWith('calendar-event-reminder-'));
-      for (const staleId of staleIds) {
-        try {
-          await notifications.cancelScheduledNotificationAsync(staleId);
-        } catch {
-          // ignore stale cancel errors
-        }
-      }
-    } catch (cleanupError) {
-      console.log('Eski etkinlik hatırlatmaları temizlenemedi:', cleanupError);
-    }
-
-    const reminderWindowStart = addDaysToDateKey(todayString, -3);
-    const reminderWindowEnd = addDaysToDateKey(todayString, 60);
-    const nowMs = Date.now();
-
-    for (const event of customEvents) {
-      const eventNotificationsList = (event.notifications || []).filter((item) => {
-        if ('offsetMinutes' in item) return Number.isFinite(item.offsetMinutes);
-        return Number.isFinite(item.daysBefore) && typeof item.atTime === 'string';
-      });
-      if (!eventNotificationsList.length) continue;
-
-      const spans = getEventOccurrenceSpansInWindow(event, reminderWindowStart, reminderWindowEnd, 800);
-      for (let spanIndex = 0; spanIndex < spans.length; spanIndex += 1) {
-        const span = spans[spanIndex];
-        const eventStart = getEventStartDateTime(event, span.start);
-
-        for (let notificationIndex = 0; notificationIndex < eventNotificationsList.length; notificationIndex += 1) {
-          const notification = eventNotificationsList[notificationIndex];
-          const triggerDate = isTimedNotification(notification)
-            ? new Date(eventStart.getTime() + notification.offsetMinutes * 60 * 1000)
-            : (() => {
-              const allDayBase = getAllDayNotificationBaseDate(span.start, notification.atTime);
-              return new Date(allDayBase.getTime() - (notification.daysBefore * 24 * 60 * 60 * 1000));
-            })();
-          if (triggerDate.getTime() <= nowMs) continue;
-
-          const identifier = `calendar-event-reminder-${event.id}-${span.start}-${notificationIndex}`;
-          const bodyTime = event.allDay
-            ? tx('Tüm gün', 'All day')
-            : event.time
-              ? `${tx('Saat', 'Time')}: ${event.time}`
-              : tx('Saat belirtilmedi', 'Time not set');
-          const bodyDate = formatShortCalendarDate(span.start, language);
-          const body = `${event.title} • ${bodyDate} • ${bodyTime}`;
-
-          try {
-            await notifications.scheduleNotificationAsync({
-              content: {
-                title: tx('⏰ Etkinlik Hatırlatması', '⏰ Event reminder'),
-                body,
-                sound: 'default',
-                ...(Platform.OS === 'android' && { channelId: CALENDAR_NOTIFICATION_CHANNEL_ID }),
-              },
-              identifier,
-              trigger: {
-                type: 'date',
-                date: triggerDate,
-              } as any,
-            });
-          } catch (eventReminderError) {
-            console.error(`Etkinlik hatırlatması planlama hatası (${identifier}):`, eventReminderError);
-          }
-        }
-      }
-    }
-
-    // Bugün için planla
-    await scheduleSingleNotification(todayDateObj, eventsToday, 0, 0, 5, 'today'); // Gece yarısı
-    await scheduleSingleNotification(todayDateObj, eventsToday, 12, 0, 5, 'today'); // Öğlen
-
-    // Yarın için planla
-    await scheduleSingleNotification(tomorrowDateObj, eventsTomorrow, 0, 0, 5, 'tomorrow'); // Gece yarısı
-    await scheduleSingleNotification(tomorrowDateObj, eventsTomorrow, 12, 0, 5, 'tomorrow'); // Öğlen
-
-  }, [CALENDAR_NOTIFICATION_CHANNEL_ID, customEvents, ensureCalendarNotificationsReady, getEventsForDate, language, tx]);
-
-  useEffect(() => {
-    if (isDataReadyForNotificationCheck) {
-      scheduleDailyCalendarReminders();
-    }
-  }, [isDataReadyForNotificationCheck, scheduleDailyCalendarReminders]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (isDataReadyForNotificationCheck) {
-        void scheduleDailyCalendarReminders();
-      }
-      return undefined;
-    }, [isDataReadyForNotificationCheck, scheduleDailyCalendarReminders])
-  );
-
-  useEffect(() => {
-    if (!isDataReadyForNotificationCheck) return undefined;
-
-    const now = new Date();
-    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
-    const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
-    const timeout = setTimeout(() => {
-      void scheduleDailyCalendarReminders();
-    }, delay);
-
-    return () => clearTimeout(timeout);
-  }, [customEvents, isDataReadyForNotificationCheck, scheduleDailyCalendarReminders]);
-
-  const markedDates = useMemo(() => {
-    if (calendarVisualMode !== 'year') {
-      if (!selectedDate) return {};
-      return {
-        [selectedDate]: {
-          selected: true,
-          selectedColor: '#007AFF',
-          selectedTextColor: '#FFFFFF',
-        },
-      };
-    }
-    const newMarkedDates: Record<string, CustomMarking> = {};
-    // selectedDate'e göre değil, her zaman mevcut yıla göre sabit yıllık etkinlikleri hesapla
-    // Ancak takvimde gezinirken farklı yıllar gösterilebileceği için,
-    // takvimin o an gösterdiği ayın yılını almak daha doğru olabilir.
-    // Şimdilik basitlik adına mevcut yılı kullanalım veya selectedDate'in yılını.
-    const currentYearToDisplay = parseInt(currentCalendarViewDate.substring(0, 4), 10);
-
-    // 1. Statik önemli günleri ekle
-    Object.keys(staticImportantDays).forEach(date => {
-      const item = staticImportantDays[date];
-      if (!newMarkedDates[date]) newMarkedDates[date] = { dots: [] };
-      newMarkedDates[date].dots = [...(newMarkedDates[date].dots || []), ...item.dots.map(d => ({...d, key: `static-${date}-${d.color}`}))];
-      newMarkedDates[date].marked = item.marked;
-    });
-
-    // 2. API'den çekilen tatilleri ekle
-    Object.keys(fetchedHolidays).forEach(date => {
-      const holiday = fetchedHolidays[date];
-      if (!newMarkedDates[date]) newMarkedDates[date] = { dots: [] };
-      if (!newMarkedDates[date].dots?.some(d => d.color === googleApiHolidayColor)) {
-         newMarkedDates[date].dots = [...(newMarkedDates[date].dots || []), ...holiday.dots.map(d => ({...d, key: `holiday-${date}-${d.color}`}))];
-      }
-      newMarkedDates[date].marked = holiday.marked;
-    });
-
-    // 3. Kullanıcı etkinliklerini ekle
-    customEvents.forEach(event => {
-      const color = customEventColor;
-      const yearStart = `${currentYearToDisplay}-01-01`;
-      const yearEnd = `${currentYearToDisplay}-12-31`;
-      const spans = getEventOccurrenceSpansInWindow(event, yearStart, yearEnd, 1200);
-
-      spans.forEach((span) => {
-        for (let dateKey = span.start; dateKey <= span.end; dateKey = addDaysToDateKey(dateKey, 1)) {
-          if (dateKey < yearStart || dateKey > yearEnd) continue;
-          if (!newMarkedDates[dateKey]) newMarkedDates[dateKey] = { dots: [] };
-          if (!newMarkedDates[dateKey].dots?.some(d => d.key === `custom-${event.id}-${dateKey}`)) {
-            newMarkedDates[dateKey].dots?.push({ key: `custom-${event.id}-${dateKey}`, color, selectedDotColor: 'white' });
-          }
-          newMarkedDates[dateKey].marked = true;
-        }
       });
     });
 
-    // 4. Sabit yıllık etkinlikler (gösterilen yıla göre)
-    fixedAnnualEvents.forEach(faEvent => {
-      const monthStr = faEvent.month.padStart(2, '0');
-      const dayStr = faEvent.day.padStart(2, '0');
-      const dateKey = `${currentYearToDisplay}-${monthStr}-${dayStr}`;
-        try {
-        // Tarihin geçerli olup olmadığını kontrol et (örn: 29 Şubat)
-        const d = new Date(currentYearToDisplay, parseInt(faEvent.month) - 1, parseInt(faEvent.day));
-        if (d.getFullYear() === currentYearToDisplay && (d.getMonth() + 1) === parseInt(faEvent.month) && d.getDate() === parseInt(faEvent.day)) {
-          if (!newMarkedDates[dateKey]) newMarkedDates[dateKey] = { dots: [] };
-          if (!newMarkedDates[dateKey].dots?.some(d => d.color === fixedAnnualEventColor && d.key === `fixed-${faEvent.id}`)) {
-            newMarkedDates[dateKey].dots?.push({ key: `fixed-${faEvent.id}-${currentYearToDisplay}`, color: fixedAnnualEventColor, selectedDotColor: 'white' });
-          }
-          newMarkedDates[dateKey].marked = true;
-        }
-      } catch (e) { console.error('Sabit yıllık etkinlik için geçersiz tarih (işaretleme):', dateKey, e); }
+    Object.keys(index).forEach((dateKey) => {
+      index[dateKey] = sortDayItems(index[dateKey]);
     });
+    return index;
+  }, [builtInSpecialEventsByDate, calendarVisualMode, currentCalendarViewDate, customEvents, fetchedHolidays, fixedAnnualEvents, getFixedEventDisplayTitle, isCustomEventVisible, isSpecialEventVisible, layerPrefs.fixedDates, layerPrefs.holidays, sortDayItems]);
 
-    // 5. Uygulama içine gömülü özel günler
-    builtInSpecialEvents.forEach((event) => {
-      const dateKey = event.date;
-      if (!newMarkedDates[dateKey]) newMarkedDates[dateKey] = { dots: [] };
-      const color = event.source === 'Hafta' ? '#2DD4BF' : '#EC4899';
-      if (!newMarkedDates[dateKey].dots?.some((dot) => dot.key === `builtin-${event.id}`)) {
-        newMarkedDates[dateKey].dots?.push({ key: `builtin-${event.id}`, color, selectedDotColor: '#ffffff' });
-      }
-      newMarkedDates[dateKey].marked = true;
-    });
-
-    // 6. Seçili tarihi işaretle
-    if (selectedDate) {
-      newMarkedDates[selectedDate] = {
-        ...(newMarkedDates[selectedDate] || { dots: [] }),
-        selected: true,
-        selectedColor: '#007AFF',
-        selectedTextColor: '#FFFFFF',
-      };
-    }
-    // console.log("Calculated Marked Dates:", JSON.stringify(newMarkedDates)); // DEBUG: Sonuca bakmak için
-    return newMarkedDates;
-  }, [builtInSpecialEvents, calendarVisualMode, customEvents, selectedDate, fetchedHolidays, fixedAnnualEvents, currentCalendarViewDate]);
-
-  const onDayPress = useCallback((day: DateData) => {
-    setSelectedDate((prev) => (prev === day.dateString ? prev : day.dateString));
-    syncCalendarViewDate(day.dateString);
+  const onDayPress = useCallback((dateKey: string) => {
+    if (!parseDateKey(dateKey)) return;
+    setSelectedDate((prev) => (prev === dateKey ? prev : dateKey));
+    syncCalendarViewDate(dateKey);
   }, [syncCalendarViewDate]);
 
-
-
-  const handleDeleteEvent = useCallback((idToDelete: string) => {
-    Alert.alert('Etkinliği Sil','Bu etkinliği silmek istediğinizden emin misiniz?',
-      [{ text: 'İptal', style: 'cancel' },{ text: 'Sil', onPress: () => setCustomEvents(prev => prev.filter(event => event.id !== idToDelete)), style: 'destructive' }],
-      { cancelable: true }
-    );
-  }, []);
+  const shiftPeriod = useCallback((offset: number) => {
+    if (calendarVisualMode === 'week') {
+      const next = addDaysToDateKey(selectedDate || currentCalendarViewDate, offset * 7);
+      setSelectedDate(next);
+      syncCalendarViewDate(next);
+      return;
+    }
+    if (calendarVisualMode === 'day') {
+      moveSelectedDateBy(offset);
+      return;
+    }
+    if (calendarVisualMode === 'year') {
+      const year = (Number(currentCalendarViewDate.slice(0, 4)) || new Date().getFullYear()) + offset;
+      syncCalendarViewDate(`${year}-01-01`);
+      return;
+    }
+    const baseDate = parseDateKey(currentCalendarViewDate) || new Date();
+    const anchorDate = parseDateKey(selectedDate || currentCalendarViewDate) || baseDate;
+    const nextMonth = new Date(baseDate.getFullYear(), baseDate.getMonth() + offset, 1);
+    const lastDay = new Date(nextMonth.getFullYear(), nextMonth.getMonth() + 1, 0).getDate();
+    const nextSelectedDate = new Date(nextMonth.getFullYear(), nextMonth.getMonth(), Math.min(anchorDate.getDate(), lastDay));
+    syncCalendarViewDate(getLocalDateString(nextMonth));
+    setSelectedDate(getLocalDateString(nextSelectedDate));
+  }, [calendarVisualMode, currentCalendarViewDate, moveSelectedDateBy, selectedDate, syncCalendarViewDate]);
 
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
 
@@ -1256,76 +981,10 @@ export default function TakvimScreen() {
     setTempFixedEventMonth(event.month);
     setTempFixedEventDay(event.day);
     setTempFixedEventType(event.type || 'other');
-    
+
     setManageFixedEventsModalVisible(false);
     setAddFixedEventModalVisible(true);
-  }, []);
-
-  const handleAddFixedAnnualEvent = async () => {
-    Keyboard.dismiss();
-    const month = parseInt(tempFixedEventMonth, 10);
-    const day = parseInt(tempFixedEventDay, 10);
-
-    if (tempFixedEventTitle.trim() === '') { Alert.alert(tx('Hata', 'Error'), tx('L?tfen etkinlik i?in bir ba?l?k girin.', 'Please enter a title for the event.')); return; }
-    if (isNaN(month) || month < 1 || month > 12) { Alert.alert(tx('Hata', 'Error'), tx('L?tfen ge?erli bir ay girin (1-12).', 'Please enter a valid month (1-12).')); return; }
-    if (isNaN(day) || day < 1 || day > 31) { Alert.alert(tx('Hata', 'Error'), tx('Lütfen geçerli bir gün girin (1-31).', 'Please enter a valid day (1-31).')); return; }
-    
-    try {
-        const daysInMonth = new Date(new Date().getFullYear(), month, 0).getDate(); 
-        if (day > daysInMonth) { Alert.alert(tx('Hata', 'Error'), tx(`Girilen ay için geçersiz gün. Bu ay en fazla ${daysInMonth} gün olabilir.`, `Invalid day for entered month. Maximum is ${daysInMonth} days.`)); return; }
-    } catch {
-        Alert.alert(tx('Hata', 'Error'), tx('Ay veya gün için geçersiz bir değer girdiniz.', 'You entered an invalid month/day value.')); return;
-    }
-    if (tempFixedEventType === 'myBirthday') {
-      const existingMyBirthday = fixedAnnualEvents.some((event) => event.type === 'myBirthday' && event.id !== editingEventId);
-      if (existingMyBirthday) {
-        Alert.alert(tx('Uyarı', 'Warning'), tx('Kendi doğum gününüz zaten ekli. Önce mevcut kaydı düzenleyin veya silin.', 'Your own birthday already exists. Edit or delete the current one first.'));
-        return;
-      }
-    }
-
-    let updatedEvents;
-    if (editingEventId) {
-        // D?zenleme modu
-        updatedEvents = fixedAnnualEvents.map(event => 
-            event.id === editingEventId 
-            ? { 
-                ...event, 
-                month: tempFixedEventMonth.padStart(2, '0'), 
-                day: tempFixedEventDay.padStart(2, '0'), 
-                title: tempFixedEventTitle,
-                type: tempFixedEventType
-              } 
-            : event
-        );
-    } else {
-        // Yeni ekleme modu
-        const newEvent: FixedAnnualEvent = {
-            id: Date.now().toString(),
-            month: tempFixedEventMonth.padStart(2, '0'),
-            day: tempFixedEventDay.padStart(2, '0'),
-            title: tempFixedEventTitle.trim(),
-            type: tempFixedEventType, // Tipi kaydet
-        };
-        updatedEvents = [...fixedAnnualEvents, newEvent];
-    }
-
-    setFixedAnnualEvents(updatedEvents);
-    await setStorageJson(FIXED_ANNUAL_EVENTS_KEY, updatedEvents); // De?i?iklikleri kaydet
-
-    setAddFixedEventModalVisible(false);
-    setEditingEventId(null); // Modu s?f?rla
-    setTempFixedEventTitle('');
-    setTempFixedEventMonth('');
-    setTempFixedEventDay('');
-  };
-
-  const handleDeleteFixedAnnualEvent = useCallback((idToDelete: string) => {
-     Alert.alert('Sabit Etkinliği Sil', 'Bu sabit yıllık etkinliği silmek istediğinizden emin misiniz?',
-      [{ text: 'İptal', style: 'cancel' },{ text: 'Sil', onPress: () => setFixedAnnualEvents(prev => prev.filter(event => event.id !== idToDelete)), style: 'destructive' }],
-      { cancelable: true }
-    );
-  }, []);
+  }, [setAddFixedEventModalVisible, setManageFixedEventsModalVisible, setTempFixedEventDay, setTempFixedEventMonth, setTempFixedEventTitle, setTempFixedEventType]);
 
   const handleSaveCustomEvent = useCallback(async () => {
     Keyboard.dismiss();
@@ -1335,34 +994,25 @@ export default function TakvimScreen() {
       return;
     }
 
-    if (!selectedDate && !targetDate) {
-      Alert.alert(tx('Hata', 'Error'), tx('Önce takvimden bir gün seçin.', 'Please select a day first.'));
-      return;
-    }
-
     const title = tempEventTitle.trim();
     const normalizedTitle = title || UNTITLED_EVENT_LABEL;
-    const normalizedEndDate = tempEventAllDay
-      ? (parsedEventEndDate && parsedEventEndDate >= targetDate ? parsedEventEndDate : targetDate)
-      : undefined;
 
     if (tempEventAllDay && parsedEventEndDate && parsedEventEndDate < targetDate) {
       Alert.alert(tx('Hata', 'Error'), tx('Bitiş tarihi başlangıç tarihinden önce olamaz.', 'End date cannot be earlier than start date.'));
       return;
     }
+    const normalizedEndDate = tempEventAllDay && parsedEventEndDate && parsedEventEndDate > targetDate ? parsedEventEndDate : undefined;
 
-    const normalizedStartTime = tempEventAllDay ? undefined : normalizeOptionalTime(tempEventStartTime);
+    const normalizedStartTime = tempEventAllDay ? undefined : normalizeOptionalTime(tempEventStartTime || '09:00');
     const normalizedEndTime = tempEventAllDay ? undefined : normalizeOptionalTime(tempEventEndTime);
-    if (!tempEventAllDay && (!normalizedStartTime || !normalizedEndTime)) {
-      Alert.alert(tx('Hata', 'Error'), tx('Başlangıç ve bitiş saatlerini girin.', 'Please enter both start and end times.'));
-      return;
-    }
-
     if (!tempEventAllDay && (normalizedStartTime === null || normalizedEndTime === null)) {
       Alert.alert(tx('Hata', 'Error'), tx('Saat formatı geçersiz. Örnek: 09:30', 'Invalid time format. Example: 09:30'));
       return;
     }
-
+    if (!tempEventAllDay && !normalizedStartTime) {
+      Alert.alert(tx('Hata', 'Error'), tx('Başlangıç saatini seçin.', 'Please choose a start time.'));
+      return;
+    }
     if (!tempEventAllDay && normalizedStartTime && normalizedEndTime && normalizedStartTime > normalizedEndTime) {
       Alert.alert(tx('Hata', 'Error'), tx('Bitiş saati başlangıç saatinden önce olamaz.', 'End time cannot be earlier than start time.'));
       return;
@@ -1373,75 +1023,132 @@ export default function TakvimScreen() {
       return;
     }
 
-    const nextEvent: CustomEvent = {
+    const formEvent: CustomEvent = {
       id: editingCustomEventId || Date.now().toString(),
       date: targetDate,
-      endDate: tempEventAllDay && normalizedEndDate && normalizedEndDate > targetDate ? normalizedEndDate : undefined,
+      endDate: normalizedEndDate,
       title: normalizedTitle,
       description: tempEventDescription.trim() || undefined,
       allDay: tempEventAllDay,
       time: tempEventAllDay ? undefined : normalizedStartTime || undefined,
       endTime: tempEventAllDay ? undefined : normalizedEndTime || undefined,
       collectionId: tempEventCollectionId,
-      notifications: eventNotifications.length ? eventNotifications : undefined,
+      // A present array (even empty) is authoritative; the legacy copy is cleared so deleted
+      // reminders can't come back.
+      notifications: eventNotifications,
+      reminders: undefined,
       recurrence: currentEventRecurrence,
     };
 
+    const seriesContext = seriesEditContext && seriesEditContext.draftId === editingCustomEventId ? seriesEditContext : null;
+    // "Only this" / "this and following" drafts keep every field the form doesn't show (isImportant,
+    // unknown fields of newer builds, ...) from the occurrence they were opened from. On a recurring
+    // event an endDate written by this editor is the per-occurrence span (marked for older data).
+    const nextEvent = withEndDateSpanMarker<CustomEvent>(seriesContext ? { ...seriesContext.baseEvent, ...formEvent } : formEvent);
+
     const success = await runCalendarMutation(
       async () => {
-        await persistCustomEvents((prev) => (
-          editingCustomEventId
-            ? prev.map((event) => (event.id === editingCustomEventId ? { ...event, ...nextEvent } : event))
-            : [...prev, nextEvent]
-        ));
+        await persistCustomEvents((prev) => {
+          if (seriesContext?.scope === 'single') {
+            // Detach this occurrence: exclude its date from the series and add the edited copy.
+            return [
+              ...prev.map((event) => {
+                if (event.id !== seriesContext.sourceEventId || !event.recurrence?.json) return event;
+                const nextExdates = uniqSortedIsoDates([...(event.recurrence.exdates || event.recurrence.exceptions || []), seriesContext.occurrenceDate]);
+                return { ...event, recurrence: buildRecurrenceWithExdates(event.date, event.recurrence.json, nextExdates) };
+              }),
+              nextEvent,
+            ];
+          }
+          if (seriesContext?.scope === 'following') {
+            // End the original series the day before and add the edited remainder as a new series.
+            const source = prev.find((event) => event.id === seriesContext.sourceEventId);
+            const leadingRecurrence = source ? buildSeriesBeforeRecurrence(source, seriesContext.occurrenceDate) : null;
+            const rest = source
+              ? (leadingRecurrence
+                ? prev.map((event) => (event.id === source.id ? { ...event, recurrence: leadingRecurrence } : event))
+                : prev.filter((event) => event.id !== source.id))
+              : prev;
+            return [...rest, nextEvent];
+          }
+          if (editingCustomEventId && prev.some((event) => event.id === editingCustomEventId)) {
+            return prev.map((event) => (event.id === editingCustomEventId ? { ...event, ...nextEvent } : event));
+          }
+          return [...prev, nextEvent];
+        });
       },
       editingCustomEventId ? tx('Etkinlik güncellendi.', 'Event updated.') : tx('Etkinlik eklendi.', 'Event added.'),
       editingCustomEventId ? tx('Etkinlik güncellenemedi.', 'Event could not be updated.') : tx('Etkinlik eklenemedi.', 'Event could not be added.'),
     );
 
     if (success) {
+      setSeriesEditContext(null);
       setSelectedDate(targetDate);
       syncCalendarViewDate(targetDate);
       resetCustomEventModal(targetDate);
     }
-  }, [currentEventRecurrence, editingCustomEventId, eventNotifications, notificationCustomOpen, parsedEventEndDate, persistCustomEvents, resetCustomEventModal, runCalendarMutation, selectedDate, syncCalendarViewDate, tempEventAllDay, tempEventCollectionId, tempEventDateInput, tempEventDescription, tempEventEndDateInput, tempEventEndTime, tempEventStartTime, tempEventTitle, tx]);
+  }, [currentEventRecurrence, editingCustomEventId, eventNotifications, normalizeOptionalTime, notificationCustomOpen, parsedEventEndDate, persistCustomEvents, resetCustomEventModal, runCalendarMutation, seriesEditContext, syncCalendarViewDate, tempEventAllDay, tempEventCollectionId, tempEventDateInput, tempEventDescription, tempEventEndTime, tempEventStartTime, tempEventTitle, tx]);
 
-  const handleDeleteEventManaged = useCallback((idToDelete: string) => {
-    Alert.alert('Etkinliği Sil', 'Bu etkinliği silmek istediğinizden emin misiniz?',
-      [{
-        text: 'İptal',
-        style: 'cancel',
-      }, {
-        text: 'Sil',
-        onPress: async () => {
-          const target = customEvents.find((event) => event.id === idToDelete);
-          await runCalendarMutation(
-            async () => {
-              if (target) {
-                await appendArchiveItems(createArchiveItem({
-                  source: 'calendar',
-                  reason: 'deleted',
-                  title: target.title || 'Başlıksız',
-                  description: target.description,
-                  originalId: target.id,
-                  date: target.date,
-                  endDate: target.endDate,
-                  time: target.time,
-                  endTime: target.endTime,
-                  payload: target,
-                }));
-              }
-              await persistCustomEvents((prev) => prev.filter((event) => event.id !== idToDelete));
-            },
-            tx('Etkinlik silindi.', 'Event deleted.'),
-            tx('Etkinlik silinemedi.', 'Event could not be deleted.'),
-          );
+  /** Deletes a one-off event. From the main screen it is undoable; inside modals it asks first. */
+  const handleDeleteEventManaged = useCallback((idToDelete: string, options?: { confirm?: boolean }) => {
+    const target = customEvents.find((event) => event.id === idToDelete);
+    if (!target) return;
+    const performDelete = async () => {
+      let archiveId: string | undefined;
+      const success = await runCalendarMutation(
+        async () => {
+          archiveId = await archiveCustomEvent(target);
+          await persistCustomEvents((prev) => prev.filter((event) => event.id !== idToDelete));
         },
-        style: 'destructive',
-      }],
+        tx('Etkinlik silindi.', 'Event deleted.'),
+        tx('Etkinlik silinemedi.', 'Event could not be deleted.'),
+        { silentSuccess: true },
+      );
+      if (!success) return;
+      showSnackbar({
+        message: tx('Etkinlik silindi.', 'Event deleted.'),
+        tone: 'success',
+        action: { label: tx('Geri al', 'Undo'), onAction: () => { void restoreCustomEventSnapshot(target, archiveId); } },
+      });
+    };
+    if (!options?.confirm) {
+      void performDelete();
+      return;
+    }
+    Alert.alert(tx('Etkinliği Sil', 'Delete Event'), tx('Bu etkinliği silmek istediğinizden emin misiniz?', 'Are you sure you want to delete this event?'),
+      [
+        { text: tx('İptal', 'Cancel'), style: 'cancel' },
+        { text: tx('Sil', 'Delete'), style: 'destructive', onPress: () => { void performDelete(); } },
+      ],
       { cancelable: true }
     );
-  }, [persistCustomEvents, runCalendarMutation, tx]);
+  }, [archiveCustomEvent, customEvents, persistCustomEvents, restoreCustomEventSnapshot, runCalendarMutation, showSnackbar, tx]);
+
+  /** Delete from the open editor: closes it first so the undo snackbar is visible. */
+  const handleDeleteFromEditor = useCallback(() => {
+    const eventId = editingCustomEventId;
+    if (!eventId) return;
+    const seriesContext = seriesEditContext && seriesEditContext.draftId === eventId ? seriesEditContext : null;
+    closeEventEditor();
+    // The series dialog is another Modal: open it only after the editor finished closing (iOS).
+    const openSeriesDialogAfterHandoff = (sourceEventId: string, occurrenceDate: string) => {
+      void waitForModalHandoff().then(() => {
+        if (mountedRef.current) openRecurringSeriesAction('delete', sourceEventId, occurrenceDate);
+      });
+    };
+    if (seriesContext) {
+      // A not-yet-saved occurrence draft: deleting it means removing that occurrence from the series.
+      openSeriesDialogAfterHandoff(seriesContext.sourceEventId, seriesContext.occurrenceDate);
+      return;
+    }
+    const target = customEvents.find((event) => event.id === eventId);
+    if (!target) return;
+    if (target.recurrence?.json) {
+      openSeriesDialogAfterHandoff(target.id, selectedDate && isCustomEventActiveOnDate(target, selectedDate) ? selectedDate : target.date);
+      return;
+    }
+    handleDeleteEventManaged(eventId);
+  }, [closeEventEditor, customEvents, editingCustomEventId, handleDeleteEventManaged, openRecurringSeriesAction, selectedDate, seriesEditContext]);
 
   const handleAddFixedAnnualEventManaged = useCallback(async () => {
     Keyboard.dismiss();
@@ -1461,14 +1168,10 @@ export default function TakvimScreen() {
       return;
     }
 
-    try {
-      const daysInMonth = new Date(new Date().getFullYear(), month, 0).getDate();
-      if (day > daysInMonth) {
-        Alert.alert(tx('Hata', 'Error'), tx(`Girilen ay i?in ge?ersiz g?n. Bu ay en fazla ${daysInMonth} g?n olabilir.`, `Invalid day for entered month. Maximum is ${daysInMonth} days.`));
-        return;
-      }
-    } catch {
-      Alert.alert(tx('Hata', 'Error'), tx('Ay veya gün için geçersiz bir değer girdiniz.', 'You entered an invalid month/day value.'));
+    // Validate against a leap year so 29 February can always be saved (shown on 28 Feb in other years).
+    const daysInMonth = new Date(2024, month, 0).getDate();
+    if (day > daysInMonth) {
+      Alert.alert(tx('Hata', 'Error'), tx(`Girilen ay için geçersiz gün. Bu ay en fazla ${daysInMonth} gün olabilir.`, `Invalid day for entered month. Maximum is ${daysInMonth} days.`));
       return;
     }
 
@@ -1480,32 +1183,22 @@ export default function TakvimScreen() {
       }
     }
 
-    const updatedEvents = editingEventId
-      ? fixedAnnualEvents.map((event) => (
-        event.id === editingEventId
-          ? {
-            ...event,
-            month: tempFixedEventMonth.padStart(2, '0'),
-            day: tempFixedEventDay.padStart(2, '0'),
-            title: tempFixedEventTitle.trim(),
-            type: tempFixedEventType,
-          }
-          : event
-      ))
-      : [
-        ...fixedAnnualEvents,
-        {
-          id: Date.now().toString(),
-          month: tempFixedEventMonth.padStart(2, '0'),
-          day: tempFixedEventDay.padStart(2, '0'),
-          title: tempFixedEventTitle.trim(),
-          type: tempFixedEventType,
-        } as FixedAnnualEvent,
-      ];
+    const nextFields = {
+      month: String(month).padStart(2, '0'),
+      day: String(day).padStart(2, '0'),
+      title: tempFixedEventTitle.trim(),
+      type: tempFixedEventType,
+    };
+    const newId = Date.now().toString();
 
     const success = await runCalendarMutation(
       async () => {
-        await persistFixedAnnualEvents(() => updatedEvents);
+        // Map over the current (cloud) value instead of a list captured before the transaction.
+        await persistFixedAnnualEvents((prev) => (
+          editingEventId && prev.some((event) => event.id === editingEventId)
+            ? prev.map((event) => (event.id === editingEventId ? { ...event, ...nextFields } : event))
+            : [...prev, { id: editingEventId || newId, ...nextFields } as FixedAnnualEvent]
+        ));
       },
       editingEventId ? tx('Sabit tarih güncellendi.', 'Fixed date updated.') : tx('Sabit tarih eklendi.', 'Fixed date added.'),
       editingEventId ? tx('Sabit tarih güncellenemedi.', 'Fixed date could not be updated.') : tx('Sabit tarih eklenemedi.', 'Fixed date could not be added.'),
@@ -1517,90 +1210,104 @@ export default function TakvimScreen() {
     setTempFixedEventTitle('');
     setTempFixedEventMonth('');
     setTempFixedEventDay('');
-  }, [editingEventId, fixedAnnualEvents, persistFixedAnnualEvents, runCalendarMutation, tempFixedEventDay, tempFixedEventMonth, tempFixedEventTitle, tempFixedEventType, tx]);
+  }, [editingEventId, fixedAnnualEvents, persistFixedAnnualEvents, runCalendarMutation, setAddFixedEventModalVisible, setTempFixedEventDay, setTempFixedEventMonth, setTempFixedEventTitle, tempFixedEventDay, tempFixedEventMonth, tempFixedEventTitle, tempFixedEventType, tx]);
 
-  const handleDeleteFixedAnnualEventManaged = useCallback((idToDelete: string) => {
-    Alert.alert('Sabit Etkinliği Sil', 'Bu sabit yıllık etkinliği silmek istediğinizden emin misiniz?',
-      [{
-        text: 'İptal',
-        style: 'cancel',
-      }, {
-        text: 'Sil',
-        onPress: async () => {
-          const target = fixedAnnualEvents.find((event) => event.id === idToDelete);
-          await runCalendarMutation(
-            async () => {
-              if (target) {
-                await appendArchiveItems(createArchiveItem({
-                  source: 'calendar',
-                  reason: 'deleted',
-                  title: target.title || 'Başlıksız',
-                  originalId: target.id,
-                  date: `****-${target.month}-${target.day}`,
-                  payload: target,
-                }));
-              }
-              await persistFixedAnnualEvents((prev) => prev.filter((event) => event.id !== idToDelete));
-            },
-            tx('Sabit tarih silindi.', 'Fixed date deleted.'),
-            tx('Sabit tarih silinemedi.', 'Fixed date could not be deleted.'),
-          );
+  const handleDeleteFixedAnnualEventManaged = useCallback((idToDelete: string, options?: { confirm?: boolean }) => {
+    const target = fixedAnnualEvents.find((event) => event.id === idToDelete);
+    if (!target) return;
+    const performDelete = async () => {
+      let archiveId: string | undefined;
+      const success = await runCalendarMutation(
+        async () => {
+          const archiveItem = createArchiveItem({
+            source: 'calendar',
+            reason: 'deleted',
+            title: target.title || 'Başlıksız',
+            originalId: target.id,
+            date: `****-${target.month}-${target.day}`,
+            payload: target,
+          });
+          await appendArchiveItems(archiveItem);
+          archiveId = archiveItem.id;
+          await persistFixedAnnualEvents((prev) => prev.filter((event) => event.id !== idToDelete));
         },
-        style: 'destructive',
-      }],
+        tx('Sabit tarih silindi.', 'Fixed date deleted.'),
+        tx('Sabit tarih silinemedi.', 'Fixed date could not be deleted.'),
+        { silentSuccess: true },
+      );
+      if (!success) return;
+      showSnackbar({
+        message: tx('Sabit tarih silindi.', 'Fixed date deleted.'),
+        tone: 'success',
+        action: {
+          label: tx('Geri al', 'Undo'),
+          onAction: () => {
+            void (async () => {
+              try {
+                await updateFixedEventsAnywhere((prev) => [...prev.filter((event) => event.id !== target.id), target]);
+                await removeArchiveEntry(archiveId);
+              } catch (error) {
+                console.error('Sabit tarih geri alınamadı:', error);
+                showSnackbar({ message: tx('Geri alma başarısız oldu.', 'Undo failed.'), tone: 'error' });
+              }
+            })();
+          },
+        },
+      });
+    };
+    if (!options?.confirm) {
+      void performDelete();
+      return;
+    }
+    Alert.alert(tx('Sabit Etkinliği Sil', 'Delete Fixed Event'), tx('Bu sabit yıllık etkinliği silmek istediğinizden emin misiniz?', 'Are you sure you want to delete this fixed annual event?'),
+      [
+        { text: tx('İptal', 'Cancel'), style: 'cancel' },
+        { text: tx('Sil', 'Delete'), style: 'destructive', onPress: () => { void performDelete(); } },
+      ],
       { cancelable: true }
     );
-  }, [persistFixedAnnualEvents, runCalendarMutation, tx]);
+  }, [fixedAnnualEvents, persistFixedAnnualEvents, removeArchiveEntry, runCalendarMutation, showSnackbar, tx, updateFixedEventsAnywhere]);
 
   const allEventsForSelectedDate = useMemo((): DisplayEvent[] => {
     if (!selectedDate) return [];
-    
-    let events: DisplayEvent[] = [];
-    // selectedDate YYYY-MM-DD formatında.
-    // Yıl, ay, gün bilgilerini buradan alıyoruz.
-    // Sabit yıllık etkinlikler için bu yıl, ay, gün kullanılacak.
-    const [, month, day] = selectedDate.split('-');
+    const events: DisplayEvent[] = [];
+    const year = Number(selectedDate.slice(0, 4));
 
-    // Static important days (from staticImportantDays object)
-    if (staticImportantDays[selectedDate]?.label) {
-      events.push({
-        id: 'static-' + selectedDate,
-        date: selectedDate,
-        title: staticImportantDays[selectedDate].label,
-        type: 'official',
-        allDay: true,
-        isImportant: true
+    if (layerPrefs.holidays) {
+      (fetchedHolidays[selectedDate] || []).forEach((title, index) => {
+        events.push({
+          id: `fetched-${selectedDate}-${index}`,
+          date: selectedDate,
+          title,
+          type: 'official',
+          allDay: true,
+          isImportant: true,
+        });
       });
     }
-    // Fetched holidays (from Google Calendar API)
-    if (fetchedHolidays[selectedDate]?.label && !events.some(e => e.title === fetchedHolidays[selectedDate].label)) {
-      events.push({
-        id: 'fetched-' + selectedDate,
-        date: selectedDate,
-        title: fetchedHolidays[selectedDate].label,
-        type: 'official',
-        allDay: true,
-        isImportant: true
+    customEvents
+      .filter((event) => isCustomEventVisible(event) && isCustomEventActiveOnDate(event, selectedDate))
+      .forEach((event) => {
+        events.push({ ...event, type: 'custom' });
       });
+    if (layerPrefs.fixedDates) {
+      fixedAnnualEvents
+        .filter((fa) => resolveFixedAnnualDateForYear(fa.month, fa.day, year) === selectedDate)
+        .forEach((fa) => {
+          events.push({
+            id: fa.id,
+            title: fa.title,
+            date: selectedDate,
+            type: 'fixedAnnual',
+            allDay: true,
+            originalMonth: fa.month,
+            originalDay: fa.day,
+            annualType: fa.type || 'other',
+          });
+        });
     }
-    // Custom one-time events
-    customEvents.filter(event => isCustomEventActiveOnDate(event, selectedDate)).forEach(event => {
-      events.push({ ...event, type: 'custom' });
-    });
-    // User-defined fixed annual events
-    fixedAnnualEvents.filter(fa => fa.month === month && fa.day === day).forEach(fa => {
-      events.push({
-        id: fa.id,
-        title: fa.title,
-        date: selectedDate, // Add current date context
-        type: 'fixedAnnual',
-        allDay: true,
-        originalMonth: fa.month,
-        originalDay: fa.day,
-        annualType: fa.type || 'other',
-      });
-    });
     (builtInSpecialEventsByDate[selectedDate] || []).forEach((event) => {
+      if (!isSpecialEventVisible(event.source)) return;
       events.push({
         id: event.id,
         date: selectedDate,
@@ -1611,12 +1318,8 @@ export default function TakvimScreen() {
         isImportant: true,
       });
     });
-    
-    const filteredEvents = activeCollectionFilter === 'all'
-      ? events
-      : events.filter((event) => event.type !== 'custom' || (isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal') === activeCollectionFilter);
 
-    return filteredEvents
+    return events
       .slice()
       .sort((a, b) => {
         const aAllDayRank = a.allDay ? 0 : 1;
@@ -1626,49 +1329,78 @@ export default function TakvimScreen() {
         if (timeCmp !== 0) return timeCmp;
         return a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr');
       });
-  }, [activeCollectionFilter, selectedDate, builtInSpecialEventsByDate, fetchedHolidays, customEvents, fixedAnnualEvents, language]);
-
-  const selectedDayAllDayCount = useMemo(
-    () => allEventsForSelectedDate.filter((event) => Boolean(event.allDay)).length,
-    [allEventsForSelectedDate]
-  );
-  const selectedDayTimedCount = useMemo(
-    () => allEventsForSelectedDate.filter((event) => !event.allDay).length,
-    [allEventsForSelectedDate]
-  );
+  }, [builtInSpecialEventsByDate, customEvents, fetchedHolidays, fixedAnnualEvents, isCustomEventVisible, isSpecialEventVisible, language, layerPrefs.fixedDates, layerPrefs.holidays, selectedDate]);
 
   const selectedDayAllDayEvents = useMemo(
-    () => allEventsForSelectedDate.filter((event) => Boolean(event.allDay)),
+    () => allEventsForSelectedDate.filter((event) => Boolean(event.allDay) || (event.type === 'custom' && !event.time)),
     [allEventsForSelectedDate]
   );
 
-  const selectedDayTimelineEvents = useMemo(() => {
-    return allEventsForSelectedDate
-      .filter((event) => !event.allDay)
-      .map((event) => {
-        const startMinutes = parseTimeToMinutes(event.time) ?? 9 * 60;
-        const endMinutes = parseTimeToMinutes(event.endTime) ?? Math.min(startMinutes + 60, 24 * 60 - 1);
+  /** Timed events of the selected day as positioned blocks (one block per event, overlaps side by side). */
+  const selectedDayTimelineBlocks = useMemo((): CalendarTimelineBlock[] => {
+    if (!selectedDate) return [];
+    const blocks = allEventsForSelectedDate
+      .filter((event) => event.type === 'custom' && !event.allDay && Boolean(event.time))
+      .map((displayEvent) => {
+        const source = customEvents.find((event) => event.id === displayEvent.id) || (displayEvent as unknown as CustomEvent);
+        const span = getEventOccurrenceSpansInWindow(source, selectedDate, selectedDate, 1)[0];
+        let startMinutes = parseTimeToMinutes(source.time) ?? 9 * 60;
+        let endMinutes = parseTimeToMinutes(source.endTime) ?? startMinutes + 60;
+        if (span && span.start < selectedDate) startMinutes = 0;
+        if (span && span.end > selectedDate) endMinutes = 24 * 60;
+        if (endMinutes <= startMinutes) endMinutes = Math.min(24 * 60, startMinutes + 30);
         return {
-          id: `${event.type}-${event.id}-${event.time || 'na'}`,
-          title: event.type === 'fixedAnnual' ? getFixedEventDisplayTitle(event.title, event.annualType) : event.title,
+          key: `timeline-${source.id}-${span?.start || selectedDate}`,
+          title: source.title,
+          color: getCollectionColorValue(source.collectionId),
           startMinutes,
-          endMinutes: Math.max(startMinutes + 15, endMinutes),
-          sourceType: event.type,
-          collectionId: event.collectionId,
+          endMinutes,
+          column: 0,
+          columnCount: 1,
+          timeLabel: `${formatMinutesLabel(startMinutes)} – ${formatMinutesLabel(endMinutes)}`,
+          event: source,
         };
       })
-      .sort((a, b) => a.startMinutes - b.startMinutes || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
-  }, [allEventsForSelectedDate, getFixedEventDisplayTitle, language]);
+      .sort((a, b) => a.startMinutes - b.startMinutes || b.endMinutes - a.endMinutes);
 
-  const dayTimelineHourSlots = useMemo(() => Array.from({ length: 24 }).map((_, hour) => hour), []);
+    // Greedy column assignment inside each cluster of overlapping blocks.
+    let cluster: CalendarTimelineBlock[] = [];
+    let clusterEnd = -1;
+    const columnsEnd: number[] = [];
+    const flush = () => {
+      const count = Math.max(1, ...cluster.map((block) => block.column + 1));
+      cluster.forEach((block) => {
+        block.columnCount = count;
+      });
+      cluster = [];
+      columnsEnd.length = 0;
+    };
+    blocks.forEach((block) => {
+      if (cluster.length && block.startMinutes >= clusterEnd) flush();
+      let column = columnsEnd.findIndex((end) => end <= block.startMinutes);
+      if (column === -1) {
+        column = columnsEnd.length;
+        columnsEnd.push(block.endMinutes);
+      } else {
+        columnsEnd[column] = block.endMinutes;
+      }
+      block.column = column;
+      cluster.push(block);
+      clusterEnd = Math.max(clusterEnd, block.endMinutes);
+    });
+    if (cluster.length) flush();
+    return blocks;
+  }, [allEventsForSelectedDate, customEvents, selectedDate]);
 
   const allDatesList = useMemo(() => {
+    const currentYear = new Date().getFullYear();
     return [
       ...customEvents.map((event) => ({
         id: event.id,
         kind: 'custom' as const,
         date: event.date,
         title: event.title,
+        rawTitle: event.title,
         description: event.description,
         time: event.time || '',
         allDay: Boolean(event.allDay),
@@ -1677,19 +1409,30 @@ export default function TakvimScreen() {
         reminders: event.reminders,
         notifications: event.notifications,
         recurrence: event.recurrence,
-        collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal',
+        collectionId: getSafeCollectionId(event.collectionId),
+        event,
       })),
       ...fixedAnnualEvents.map((event) => ({
         id: event.id,
         kind: 'fixed' as const,
-        date: `${new Date().getFullYear()}-${event.month.padStart(2, '0')}-${event.day.padStart(2, '0')}`,
+        date: resolveFixedAnnualDateForYear(event.month, event.day, currentYear) || `${currentYear}-${String(event.month).padStart(2, '0')}-${String(event.day).padStart(2, '0')}`,
         title: getFixedEventDisplayTitle(event.title, event.type),
+        // The stored title: editing must never save the display label ("Benim Doğum Günüm").
+        rawTitle: event.title,
         fixedMonth: event.month,
         fixedDay: event.day,
         fixedType: event.type || 'other',
       })),
     ].sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr'));
-  }, [customEvents, fixedAnnualEvents, formatReminderSummary, getFixedEventDisplayTitle, language]);
+  }, [customEvents, fixedAnnualEvents, getFixedEventDisplayTitle, language]);
+
+  const handleEditEventFromList = useCallback((event: CustomEvent, occurrenceDate?: string) => {
+    if (event.recurrence?.json && occurrenceDate) {
+      openRecurringSeriesAction('edit', event.id, occurrenceDate);
+      return;
+    }
+    openEditorForEvent(event);
+  }, [openEditorForEvent, openRecurringSeriesAction]);
 
   const renderEventItem = useCallback(({ item }: { item: DisplayEvent }) => (
     <TakvimEventRow
@@ -1705,266 +1448,403 @@ export default function TakvimScreen() {
       formatNotificationSummary={formatNotificationSummary}
       formatReminderSummary={formatReminderSummary}
       openRecurringSeriesAction={openRecurringSeriesAction}
-      handleStartEditCustomEvent={handleStartEditCustomEvent}
+      handleStartEditCustomEvent={openEditorForEvent}
       handleDeleteEventManaged={handleDeleteEventManaged}
       handleEditFixedAnnualEvent={handleEditFixedAnnualEvent}
       handleDeleteFixedAnnualEventManaged={handleDeleteFixedAnnualEventManaged}
     />
-  ), [formatNotificationSummary, formatReminderSummary, getCollectionColor, getCollectionLabel, getFixedEventDisplayTitle, getFixedEventTypeLabel, getUpcomingSourceLabel, handleDeleteEventManaged, handleDeleteFixedAnnualEventManaged, handleEditFixedAnnualEvent, handleStartEditCustomEvent, language, openRecurringSeriesAction, selectedDate, tx]);
+  ), [formatNotificationSummary, formatReminderSummary, getCollectionColor, getCollectionLabel, getFixedEventDisplayTitle, getFixedEventTypeLabel, getUpcomingSourceLabel, handleDeleteEventManaged, handleDeleteFixedAnnualEventManaged, handleEditFixedAnnualEvent, language, openEditorForEvent, openRecurringSeriesAction, selectedDate, tx]);
 
-  const handleMonthChange = useCallback((month: DateData) => {
-    setCurrentCalendarViewDate((prev) => (prev.slice(0, 7) === month.dateString.slice(0, 7) ? prev : month.dateString));
-  }, []);
+  // --- Agenda ("Yaklaşanlar") with search ---
+  const agendaRows = useMemo((): AgendaRow[] => {
+    if (calendarVisualMode !== 'agenda') return [];
+    const todayKey = getLocalDateString();
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const query = agendaQuery.trim().toLocaleLowerCase(language === 'en' ? 'en-US' : 'tr-TR');
+    const matches = (...values: Array<string | undefined>) => !query || values.some((value) => (value || '').toLocaleLowerCase(language === 'en' ? 'en-US' : 'tr-TR').includes(query));
+    const windowEnd = addDaysToDateKey(todayKey, 60);
+    type AgendaItem = Extract<AgendaRow, { type: 'item' }>;
+    const items: AgendaItem[] = [];
+    const pastItems: AgendaItem[] = [];
 
-  const upcomingEvents = useMemo(() => {
-    const todayStr = getLocalDateString();
-    const endDateKey = addDaysToDateKey(todayStr, 45);
-    const list: { id: string; date: string; endDate?: string; title: string; description?: string; time?: string; allDay?: boolean; source: 'custom' | 'fixed' | 'official'; reminders?: EventReminder[]; notifications?: EventNotification[]; collectionId?: CalendarCollectionId }[] = [];
+    const getCustomTimeLabel = (event: CustomEvent) => (
+      event.allDay || !event.time
+        ? tx('Tüm gün', 'All day')
+        : `${event.time}${event.endTime ? ` – ${event.endTime}` : ''}`
+    );
 
     customEvents.forEach((event) => {
-      const spans = getEventOccurrenceSpansInWindow(event, todayStr, endDateKey, 500);
-      spans.forEach((span, index) => {
-        list.push({
-          id: `custom-${event.id}-${span.start}-${index}`,
-          date: span.start,
-          endDate: span.end !== span.start ? span.end : undefined,
+      if (!isCustomEventVisible(event) || !matches(event.title, event.description)) return;
+      const color = getCollectionColorValue(event.collectionId);
+      const eventEnd = event.endDate && event.endDate > event.date ? event.endDate : event.date;
+      const spans = !query
+        ? getEventOccurrenceSpansInWindow(event, todayKey, windowEnd, 120)
+        : !event.recurrence?.json
+          ? (eventEnd >= todayKey ? [{ start: event.date, end: eventEnd }] : [])
+          : [getNextOccurrenceSpan(event, todayKey)].filter((span): span is { start: string; end: string } => Boolean(span));
+      if (!spans.length && query) {
+        pastItems.push({
+          type: 'item', key: `past-${event.id}`, kind: 'custom', title: event.title, description: event.description,
+          date: event.date, endDate: event.endDate, timeLabel: getCustomTimeLabel(event), color, ongoing: false, event,
+        });
+        return;
+      }
+      spans.forEach((span) => {
+        items.push({
+          type: 'item',
+          key: `custom-${event.id}-${span.start}`,
+          kind: 'custom',
           title: event.title,
           description: event.description,
-          time: event.time,
-          allDay: Boolean(event.allDay),
-          source: 'custom',
-          reminders: event.reminders,
-          notifications: event.notifications,
-          collectionId: isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal',
+          date: span.start,
+          endDate: span.end !== span.start ? span.end : undefined,
+          timeLabel: getCustomTimeLabel(event),
+          color,
+          ongoing: span.start < todayKey,
+          event: { ...event },
         });
       });
     });
 
-    const currentYear = Number(todayStr.slice(0, 4));
-    [currentYear, currentYear + 1].forEach((year) => {
+    if (layerPrefs.fixedDates) {
+      const year = Number(todayKey.slice(0, 4));
       fixedAnnualEvents.forEach((event) => {
-        const date = `${year}-${event.month.padStart(2, '0')}-${event.day.padStart(2, '0')}`;
-        const d = new Date(year, Number(event.month) - 1, Number(event.day));
-        if (d.getFullYear() !== year || d.getMonth() + 1 !== Number(event.month) || d.getDate() !== Number(event.day)) return;
-        if (date >= todayStr && date <= endDateKey) {
-          list.push({ id: `fixed-${event.id}-${year}`, date, title: getFixedEventDisplayTitle(event.title, event.type), allDay: true, source: 'fixed' });
-        }
+        const title = getFixedEventDisplayTitle(event.title, event.type);
+        if (!matches(title, event.title)) return;
+        const thisYear = resolveFixedAnnualDateForYear(event.month, event.day, year);
+        const nextDate = thisYear && thisYear >= todayKey ? thisYear : resolveFixedAnnualDateForYear(event.month, event.day, year + 1);
+        if (!nextDate || (!query && nextDate > windowEnd)) return;
+        items.push({
+          type: 'item', key: `fixed-${event.id}-${nextDate}`, kind: 'fixed', title, date: nextDate,
+          timeLabel: getFixedEventTypeLabel(event.type), color: takvimColors.fixed, ongoing: false, fixed: event,
+        });
       });
+    }
+
+    if (layerPrefs.holidays) {
+      Object.entries(fetchedHolidays).forEach(([dateKey, titles]) => {
+        if (dateKey < todayKey || (!query && dateKey > windowEnd)) return;
+        titles.forEach((title, index) => {
+          if (!matches(title)) return;
+          items.push({
+            type: 'item', key: `holiday-${dateKey}-${index}`, kind: 'holiday', title, date: dateKey,
+            timeLabel: tx('Resmi tatil', 'Public holiday'), color: takvimColors.holiday, ongoing: false,
+          });
+        });
+      });
+    }
+
+    collapseBuiltInSpecialDaysForList(builtInSpecialEvents.map((event) => ({ id: event.id, date: event.date, title: event.title, source: event.source })))
+      .forEach((event) => {
+        if (!isSpecialEventVisible(event.source) || !matches(event.title)) return;
+        const end = event.endDate || event.date;
+        if (end < todayKey || (!query && event.date > windowEnd)) return;
+        const isWeek = event.source === 'Hafta';
+        items.push({
+          type: 'item', key: `special-${event.id}`, kind: isWeek ? 'specialWeek' : 'specialDay', title: event.title,
+          date: event.date, endDate: event.endDate, timeLabel: isWeek ? tx('Özel hafta', 'Special week') : tx('Özel gün', 'Special day'),
+          color: isWeek ? takvimColors.specialWeek : takvimColors.specialDay, ongoing: event.date < todayKey,
+        });
+      });
+
+    const sortItems = (list: AgendaItem[]) => list.sort((a, b) => {
+      const aDate = a.ongoing ? todayKey : a.date;
+      const bDate = b.ongoing ? todayKey : b.date;
+      const dateCmp = aDate.localeCompare(bDate);
+      if (dateCmp !== 0) return dateCmp;
+      const aAllDay = a.timeLabel.includes(':') ? 1 : 0;
+      const bAllDay = b.timeLabel.includes(':') ? 1 : 0;
+      if (aAllDay !== bAllDay) return aAllDay - bAllDay;
+      const timeCmp = a.timeLabel.localeCompare(b.timeLabel);
+      if (timeCmp !== 0) return timeCmp;
+      return a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr');
     });
 
-    Object.entries(fetchedHolidays).forEach(([date, item]) => {
-      if (date >= todayStr && date <= endDateKey) {
-        list.push({ id: `official-${date}`, date, title: item.label, allDay: true, source: 'official' });
+    const locale = language === 'en' ? 'en-US' : 'tr-TR';
+    const getHeaderLabel = (item: AgendaItem) => {
+      if (item.ongoing) return tx('Devam ediyor', 'Ongoing');
+      if (item.date === todayKey) return tx('Bugün', 'Today');
+      if (item.date === tomorrowKey) return tx('Yarın', 'Tomorrow');
+      const parsed = parseDateKey(item.date);
+      if (!parsed) return item.date;
+      const sameYear = parsed.getFullYear() === new Date().getFullYear();
+      return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', weekday: 'long', ...(sameYear ? {} : { year: 'numeric' }) }).format(parsed);
+    };
+
+    const rows: AgendaRow[] = [];
+    let lastHeader = '';
+    sortItems(items).slice(0, 250).forEach((item) => {
+      const header = getHeaderLabel(item);
+      if (header !== lastHeader) {
+        rows.push({ type: 'header', key: `header-${header}-${item.date}`, label: header });
+        lastHeader = header;
       }
+      rows.push(item);
     });
+    if (pastItems.length) {
+      rows.push({ type: 'header', key: 'header-past', label: tx('Geçmiş', 'Past') });
+      pastItems
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 30)
+        .forEach((item) => rows.push({ ...item, timeLabel: `${formatShortCalendarDate(item.date, language)} • ${item.timeLabel}` }));
+    }
+    return rows;
+  }, [agendaQuery, builtInSpecialEvents, calendarVisualMode, customEvents, fetchedHolidays, fixedAnnualEvents, getFixedEventDisplayTitle, getFixedEventTypeLabel, isCustomEventVisible, isSpecialEventVisible, language, layerPrefs.fixedDates, layerPrefs.holidays, tx]);
 
-    collapseBuiltInSpecialDaysForList(builtInSpecialEvents).forEach((event) => {
-      if (event.date <= endDateKey && (event.endDate || event.date) >= todayStr) {
-        list.push({ id: `builtin-${event.id}`, date: event.date, endDate: event.endDate, title: event.title, allDay: true, source: 'official' });
+  // --- Notifications (reminders + morning/midday digest), one shared scheduler ---
+  const scheduleCalendarNotifications = useCallback(() => (
+    syncCalendarEventReminderNotifications({
+      language,
+      customEvents,
+      fixedAnnualEvents,
+      managedSpecialEvents,
+      layers: layerPrefs,
+    })
+  ), [customEvents, fixedAnnualEvents, language, layerPrefs, managedSpecialEvents]);
+
+  useEffect(() => {
+    if (!isDataReadyForNotificationCheck) return undefined;
+    const timer = setTimeout(() => {
+      void scheduleCalendarNotifications();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [isDataReadyForNotificationCheck, scheduleCalendarNotifications]);
+
+  // Holidays arrive after the first plan: re-plan so today's / tomorrow's digest includes them
+  // (the scheduler skips the run when the resulting plan did not change).
+  const scheduleCalendarNotificationsRef = useRef(scheduleCalendarNotifications);
+  scheduleCalendarNotificationsRef.current = scheduleCalendarNotifications;
+  useEffect(() => {
+    if (!isDataReadyForNotificationCheck || !Object.keys(fetchedHolidays).length) return undefined;
+    const timer = setTimeout(() => {
+      void scheduleCalendarNotificationsRef.current();
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [fetchedHolidays, isDataReadyForNotificationCheck]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (isDataReadyForNotificationCheck) {
+        void scheduleCalendarNotifications();
       }
+      return undefined;
+    }, [isDataReadyForNotificationCheck, scheduleCalendarNotifications])
+  );
+
+  useEffect(() => {
+    if (!isDataReadyForNotificationCheck) return undefined;
+    // Re-plan shortly after midnight so the new day's digest and reminders exist.
+    const now = new Date();
+    const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5, 0);
+    const delay = Math.max(1000, nextMidnight.getTime() - now.getTime());
+    const timeout = setTimeout(() => {
+      void scheduleCalendarNotifications();
+    }, delay);
+    return () => clearTimeout(timeout);
+  }, [isDataReadyForNotificationCheck, scheduleCalendarNotifications]);
+
+  // --- .ics export / import ---
+  const icsBusyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const beginIcsBusy = useCallback(() => {
+    setIcsBusy(true);
+    if (icsBusyTimerRef.current) clearTimeout(icsBusyTimerRef.current);
+    icsBusyTimerRef.current = setTimeout(() => {
+      icsBusyTimerRef.current = null;
+      if (mountedRef.current) setIcsBusy(false);
+    }, ICS_BUSY_TIMEOUT_MS);
+  }, []);
+  const endIcsBusy = useCallback(() => {
+    if (icsBusyTimerRef.current) {
+      clearTimeout(icsBusyTimerRef.current);
+      icsBusyTimerRef.current = null;
+    }
+    if (mountedRef.current) setIcsBusy(false);
+  }, []);
+  useEffect(() => () => {
+    if (icsBusyTimerRef.current) clearTimeout(icsBusyTimerRef.current);
+  }, []);
+
+  const handleExportIcs = useCallback(async () => {
+    if (icsBusy) return;
+    setTopCalendarMenuOpen(false);
+    const text = buildIcsCalendar(customEvents, fixedAnnualEvents);
+    const baseName = `takvim-${getLocalDateString()}`;
+    beginIcsBusy();
+    try {
+      // The menu sheet is a Modal: the share sheet / folder picker can't open while it is closing (iOS).
+      await waitForModalHandoff();
+      if (Platform.OS === 'android') {
+        try {
+          const permission = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+          if (!permission.granted) return;
+          const fileUri = await FileSystem.StorageAccessFramework.createFileAsync(permission.directoryUri, baseName, 'text/calendar');
+          await FileSystem.writeAsStringAsync(fileUri, text, { encoding: FileSystem.EncodingType.UTF8 });
+          showSnackbar({ message: tx(`${baseName}.ics kaydedildi.`, `${baseName}.ics saved.`), tone: 'success' });
+          return;
+        } catch (error) {
+          console.warn('Dosyaya kaydedilemedi, paylaşım deneniyor:', error);
+        }
+      } else if (FileSystem.cacheDirectory) {
+        const fileUri = `${FileSystem.cacheDirectory}${baseName}.ics`;
+        await FileSystem.writeAsStringAsync(fileUri, text, { encoding: FileSystem.EncodingType.UTF8 });
+        await Share.share({ url: fileUri, title: `${baseName}.ics` });
+        return;
+      }
+      await Share.share({ title: `${baseName}.ics`, message: text });
+    } catch (error) {
+      console.error('Takvim dışa aktarılamadı:', error);
+      showSnackbar({ message: tx('Takvim dışa aktarılamadı.', 'Calendar could not be exported.'), tone: 'error' });
+    } finally {
+      endIcsBusy();
+    }
+  }, [beginIcsBusy, customEvents, endIcsBusy, fixedAnnualEvents, icsBusy, setTopCalendarMenuOpen, showSnackbar, tx]);
+
+  const handlePickIcsFile = useCallback(async () => {
+    if (icsBusy) return;
+    setTopCalendarMenuOpen(false);
+    beginIcsBusy();
+    try {
+      // The menu sheet is a Modal: the document picker can't be presented while it is closing (iOS).
+      await waitForModalHandoff();
+      const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const text = await FileSystem.readAsStringAsync(asset.uri);
+      if (!/BEGIN:VCALENDAR/i.test(text)) {
+        Alert.alert(tx('Geçersiz dosya', 'Invalid file'), tx('Seçilen dosya bir .ics takvim dosyası değil.', 'The selected file is not an .ics calendar file.'));
+        return;
+      }
+      const plan = planIcsImport(parseIcsCalendar(text), customEvents, fixedAnnualEvents);
+      // The preview is a Modal: present it after the native picker finished dismissing (iOS).
+      await waitForModalHandoff();
+      if (!mountedRef.current) return;
+      setIcsImportPreview({ plan, fileName: asset.name || 'takvim.ics' });
+    } catch (error) {
+      console.error('Takvim dosyası okunamadı:', error);
+      Alert.alert(tx('Hata', 'Error'), tx('Dosya okunamadı.', 'The file could not be read.'));
+    } finally {
+      endIcsBusy();
+    }
+  }, [beginIcsBusy, customEvents, endIcsBusy, fixedAnnualEvents, icsBusy, setTopCalendarMenuOpen, tx]);
+
+  const handleConfirmIcsImport = useCallback(async () => {
+    const preview = icsImportPreview;
+    if (!preview) return;
+    const { plan } = preview;
+    const importedEventIds = plan.newEvents.map((event) => event.id);
+    const importedFixedIds = plan.newFixedEvents.map((event) => event.id);
+    const success = await runCalendarMutation(
+      async () => {
+        if (plan.newEvents.length) {
+          await persistCustomEvents((prev) => {
+            const existingIds = new Set(prev.map((event) => event.id));
+            return [...prev, ...plan.newEvents.filter((event) => !existingIds.has(event.id))];
+          });
+        }
+        if (plan.newFixedEvents.length) {
+          await persistFixedAnnualEvents((prev) => {
+            const existingIds = new Set(prev.map((event) => event.id));
+            return [...prev, ...plan.newFixedEvents.filter((event) => !existingIds.has(event.id))];
+          });
+        }
+      },
+      '',
+      tx('İçe aktarma başarısız oldu.', 'Import failed.'),
+      { silentSuccess: true },
+    );
+    setIcsImportPreview(null);
+    if (!success) return;
+    const total = plan.newEvents.length + plan.newFixedEvents.length;
+    showSnackbar({
+      message: tx(`${total} kayıt içe aktarıldı.`, `${total} item(s) imported.`),
+      tone: 'success',
+      action: total ? {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => {
+          void (async () => {
+            try {
+              if (importedEventIds.length) await updateCustomEventsAnywhere((prev) => prev.filter((event) => !importedEventIds.includes(event.id)));
+              if (importedFixedIds.length) await updateFixedEventsAnywhere((prev) => prev.filter((event) => !importedFixedIds.includes(event.id)));
+            } catch (error) {
+              console.error('İçe aktarma geri alınamadı:', error);
+              showSnackbar({ message: tx('Geri alma başarısız oldu.', 'Undo failed.'), tone: 'error' });
+            }
+          })();
+        },
+      } : undefined,
     });
+  }, [icsImportPreview, persistCustomEvents, persistFixedAnnualEvents, runCalendarMutation, showSnackbar, tx, updateCustomEventsAnywhere, updateFixedEventsAnywhere]);
 
-    const filteredList = activeCollectionFilter === 'all'
-      ? list
-      : list.filter((event) => event.source !== 'custom' || (isCalendarCollectionId(event.collectionId) ? event.collectionId : 'personal') === activeCollectionFilter);
+  const openFixedEventComposer = useCallback((type: 'birthday' | 'myBirthday' | 'other') => {
+    setTopCalendarMenuOpen(false);
+    setManageFixedEventsModalVisible(false);
+    setEditingEventId(null);
+    setTempFixedEventType(type);
+    setTempFixedEventTitle(type === 'myBirthday' ? tx('Benim Doğum Günüm', 'My Birthday') : '');
+    if (selectedDate) {
+      setTempFixedEventDay(selectedDate.slice(8, 10));
+      setTempFixedEventMonth(selectedDate.slice(5, 7));
+    } else {
+      setTempFixedEventDay('');
+      setTempFixedEventMonth('');
+    }
+    setAddFixedEventModalVisible(true);
+  }, [selectedDate, setAddFixedEventModalVisible, setManageFixedEventsModalVisible, setTempFixedEventDay, setTempFixedEventMonth, setTempFixedEventTitle, setTempFixedEventType, setTopCalendarMenuOpen, tx]);
 
-    return filteredList
-      .sort((a, b) => {
-        const dateCmp = a.date.localeCompare(b.date);
-        if (dateCmp !== 0) return dateCmp;
-        const aAllDayRank = a.allDay ? 0 : 1;
-        const bAllDayRank = b.allDay ? 0 : 1;
-        if (aAllDayRank !== bAllDayRank) return aAllDayRank - bAllDayRank;
-        const timeCmp = (a.time || '').localeCompare(b.time || '');
-        if (timeCmp !== 0) return timeCmp;
-        return a.title.localeCompare(b.title, language === 'en' ? 'en' : 'tr');
-      })
-      .slice(0, 45);
-  }, [activeCollectionFilter, builtInSpecialEvents, customEvents, fetchedHolidays, fixedAnnualEvents, getFixedEventDisplayTitle, language]);
-
-  const calendarTheme = useMemo(() => ({
-    backgroundColor: '#000000',
-    calendarBackground: '#000000',
-    textSectionTitleColor: '#b6c1cd',
-    selectedDayBackgroundColor: '#007AFF',
-    selectedDayTextColor: '#ffffff',
-    todayTextColor: '#59A5FF',
-    dayTextColor: '#DCE7F5',
-    textDisabledColor: '#7B8A9D',
-    selectedDotColor: '#ffffff',
-    arrowColor: '#007AFF',
-    disabledArrowColor: '#444',
-    monthTextColor: '#FFFFFF',
-    indicatorColor: '#007AFF',
-    textDayFontWeight: '300' as const,
-    textMonthFontWeight: 'bold' as const,
-    textDayHeaderFontWeight: '300' as const,
-    textDayFontSize: 16,
-    textMonthFontSize: 18,
-    textDayHeaderFontSize: 14,
-  }), []);
   return (
     <TakvimScreenView
-      {...{
-        activeCollectionFilter,
-        activeDateKey,
-        addFixedEventModalVisible,
-        addNotificationRow,
-        allDatesList,
-        allEventsForSelectedDate,
-        applyCalendarVisualMode,
-        applyNotificationCustomModal,
-        applyNotificationPreset,
-        calendarElasticAnim,
-        calendarHandlePanResponder,
-        calendarHeightAnim,
-        calendarListRef,
-        calendarMonthModeHeight: CALENDAR_COLLAPSED_HEIGHT,
-        calendarMutationPending,
-        calendarMutationStatus,
-        calendarTheme,
-        calendarViewportWidth,
-        calendarVisualMode,
-        calendarWeekModeHeight: CALENDAR_WEEK_HEIGHT,
-        closeSeriesActionDialog,
-        currentCalendarViewDate,
-        currentEventRecurrence,
-        currentMonthLabel,
-        customMonthlyDayLabel,
-        customMonthlyNthWeekdayLabel,
-        customRecurrenceCount,
-        customRecurrenceEndMode,
-        customRecurrenceInterval,
-        customRecurrenceMonthMode,
-        customRecurrenceOpen,
-        customRecurrenceUntilInput,
-        customRecurrenceUnit,
-        customRecurrenceWeekdays,
-        datesArchiveModalVisible,
-        dayTimelineHourSlots,
-        editingCustomEventId,
-        eventNotifications,
-        eventRecurrencePreset,
-        fixedAnnualEvents,
-        formatReminderSummary,
-        getCollectionLabel,
-        getEventBadgesForDate: getVisiblePreviewBadgesForDate,
-        getEventsForDate: getVisiblePreviewEventsForDate,
-        getFixedEventTypeLabel,
-        getNotificationSummaryLabel,
-        handleAddFixedAnnualEvent: handleAddFixedAnnualEventManaged,
-        handleCalendarLayout,
-        handleDeleteEvent: handleDeleteEventManaged,
-        handleDeleteFixedAnnualEvent: handleDeleteFixedAnnualEventManaged,
-        handleDeleteSpecialEvent,
-        handleEditFixedAnnualEvent,
-        handleMonthChange,
-        handleRecurringSeriesScope,
-        handleSaveCustomEvent,
-        handleSaveSpecialEvent,
-        handleStartEditCustomEvent,
-        isCalendarExpanded,
-        isLoadingHolidays,
-        jumpToToday,
-        language,
-        manageFixedEventsModalVisible,
-        markedDates,
-        modalVisible,
-        moveSelectedDateBy,
-        notificationCustomAllDayAmount,
-        notificationCustomAllDayTime,
-        notificationCustomAllDayUnit,
-        notificationCustomOpen,
-        notificationCustomTimedAmount,
-        notificationCustomTimedUnit,
-        onDayPress,
-        openCreateEventModal,
-        openNotificationCustomModal,
-        renderEventItem,
-        removeNotificationRow,
-        resetNotificationCustomState,
-        seriesActionState,
-        selectedDate,
-        selectedDayAllDayCount,
-        selectedDayAllDayEvents,
-        selectedDayTimedCount,
-        selectedDayTimelineEvents,
-        setActiveCollectionFilter,
-        setAddFixedEventModalVisible,
-        setCurrentCalendarViewDate: syncCalendarViewDate,
-        setCustomRecurrenceCount,
-        setCustomRecurrenceEndMode,
-        setCustomRecurrenceInterval,
-        setCustomRecurrenceMonthMode,
-        setCustomRecurrenceOpen,
-        setCustomRecurrenceUntilInput,
-        setCustomRecurrenceUnit,
-        setDatesArchiveModalVisible,
-        setEditingEventId,
-        setEventRecurrencePreset,
-        setExpandedSpecialManager,
-        setManageFixedEventsModalVisible,
-        setModalVisible,
-        setNotificationCustomAllDayAmount,
-        setNotificationCustomAllDayTime,
-        setNotificationCustomAllDayUnit,
-        setNotificationCustomOpen,
-        setNotificationCustomTimedAmount,
-        setNotificationCustomTimedUnit,
-        setSelectedDate,
-        setShowDayTools,
-        setTempEventAllDay,
-        setTempEventCollectionId,
-        setTempEventDateInput,
-        setTempEventEndDateInput,
-        setTempEventDescription,
-        setTempEventEndTime,
-        setTempEventStartTime,
-        setTempEventTitle,
-        setTempFixedEventDay,
-        setTempFixedEventMonth,
-        setTempFixedEventTitle,
-        setTempFixedEventType,
-        setTopCalendarMenuOpen,
-        setSpecialEditDateInput,
-        setSpecialEditEndDateInput,
-        setSpecialEditSource,
-        setSpecialEditTitle,
-        setSpecialManagerOpen,
-        showDayTools,
-        specialEditDateInput,
-        specialEditEndDateInput,
-        specialEditSource,
-        specialEditSourceId,
-        specialEditTitle,
-        specialManagerEvents,
-        specialManagerOpen,
-        expandedSpecialManager,
-        startEditSpecialEvent,
-        startNewSpecialEvent,
-        tempEventAllDay,
-        tempEventCollectionId,
-        tempEventDateInput,
-        tempEventDateWeekday,
-        tempEventDescription,
-        tempEventEndDateInput,
-        tempEventEndDateWeekday,
-        tempEventEndTime,
-        tempEventStartTime,
-        tempEventTitle,
-        tempFixedEventDay,
-        tempFixedEventMonth,
-        tempFixedEventTitle,
-        tempFixedEventType,
-        toggleCalendarExpanded,
-        toggleCustomRecurrenceWeekday,
-        topCalendarMenuOpen,
-        tx,
-        weekDateKeys,
-        yearMiniMonths,
-      }}
+      {...editor}
+      {...navigationState}
+      activeCollectionFilter={activeCollectionFilter}
+      agendaQuery={agendaQuery}
+      agendaRows={agendaRows}
+      allDatesList={allDatesList}
+      allEventsForSelectedDate={allEventsForSelectedDate}
+      applyCalendarVisualMode={applyCalendarVisualMode}
+      calendarMutationPending={calendarMutationPending}
+      calendarMutationStatus={calendarMutationStatus}
+      closeEventEditor={closeEventEditor}
+      closeSeriesActionDialog={closeSeriesActionDialog}
+      dayIndex={dayIndex}
+      editingFixedEventId={editingEventId}
+      fixedAnnualEvents={fixedAnnualEvents}
+      handleAddFixedAnnualEvent={handleAddFixedAnnualEventManaged}
+      handleConfirmIcsImport={handleConfirmIcsImport}
+      handleDeleteEvent={handleDeleteEventManaged}
+      handleDeleteFixedAnnualEvent={handleDeleteFixedAnnualEventManaged}
+      handleDeleteFromEditor={handleDeleteFromEditor}
+      handleDeleteSpecialEvent={handleDeleteSpecialEvent}
+      handleEditEventFromList={handleEditEventFromList}
+      handleEditFixedAnnualEvent={handleEditFixedAnnualEvent}
+      handleExportIcs={handleExportIcs}
+      handlePickIcsFile={handlePickIcsFile}
+      handleRecurringSeriesScope={handleRecurringSeriesScope}
+      handleSaveCustomEvent={handleSaveCustomEvent}
+      handleSaveSpecialEvent={handleSaveSpecialEvent}
+      icsBusy={icsBusy}
+      icsImportPreview={icsImportPreview}
+      isSeriesOccurrenceDraft={Boolean(seriesEditContext && seriesEditContext.draftId === editingCustomEventId)}
+      jumpToToday={jumpToToday}
+      language={language}
+      layerPrefs={layerPrefs}
+      onDayPress={onDayPress}
+      openEditorForEvent={openEditorForEvent}
+      openFixedEventComposer={openFixedEventComposer}
+      renderEventItem={renderEventItem}
+      selectedDate={selectedDate}
+      selectedDayAllDayEvents={selectedDayAllDayEvents}
+      selectedDayTimelineBlocks={selectedDayTimelineBlocks}
+      setActiveCollectionFilter={setActiveCollectionFilter}
+      setAgendaQuery={setAgendaQuery}
+      setEditingEventId={setEditingEventId}
+      setIcsImportPreview={setIcsImportPreview}
+      setSelectedDate={setSelectedDate}
+      shiftPeriod={shiftPeriod}
+      specialManagerEvents={specialManagerEvents}
+      startEditSpecialEvent={startEditSpecialEvent}
+      startNewSpecialEvent={startNewSpecialEvent}
+      tx={tx}
+      updateLayerPrefs={updateLayerPrefs}
     />
   );
 }
-
-

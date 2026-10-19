@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import { getStorageJson, setStorageJson } from '@/utils/storage';
 
 export const ARCHIVE_ITEMS_KEY = '@Archive:items';
@@ -139,15 +141,113 @@ export const getArchiveSourceLabel = (source: ArchiveSource) => {
   return 'Sinema';
 };
 
+/** Where each archive source lives in the app (used by "Kaynağa git"). */
+export const ARCHIVE_SOURCE_ROUTES = {
+  goal: '/(tabs)',
+  checklist: '/(tabs)',
+  countdown: '/(tabs)',
+  calendar: '/(tabs)/takvim',
+  note: '/(tabs)/notdefteri',
+  book: '/tools/kitaplik',
+  cinema: '/tools/sinema',
+} as const satisfies Record<ArchiveSource, string>;
+
+/** Device-local (not synced) auto-cleanup setting for stored archive entries: 0 = off. */
+const ARCHIVE_AUTO_CLEANUP_LOCAL_KEY = '@ArsivLocal:autoCleanupDays';
+export const ARCHIVE_AUTO_CLEANUP_OPTIONS = [0, 90, 180] as const;
+export type ArchiveAutoCleanupDays = (typeof ARCHIVE_AUTO_CLEANUP_OPTIONS)[number];
+
+export const readArchiveAutoCleanupDays = async (): Promise<ArchiveAutoCleanupDays> => {
+  try {
+    const value = Number((await AsyncStorage.getItem(ARCHIVE_AUTO_CLEANUP_LOCAL_KEY)) || 0);
+    return value === 90 || value === 180 ? value : 0;
+  } catch {
+    return 0;
+  }
+};
+
+/** Device-local (not synced) time of the last automatic cleanup run; it runs at most once a day. */
+const ARCHIVE_AUTO_CLEANUP_LAST_RUN_LOCAL_KEY = '@ArsivLocal:autoCleanupLastRunAt';
+const ARCHIVE_AUTO_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+export const shouldRunArchiveAutoCleanup = async (now = Date.now()): Promise<boolean> => {
+  try {
+    const last = Number((await AsyncStorage.getItem(ARCHIVE_AUTO_CLEANUP_LAST_RUN_LOCAL_KEY)) || 0);
+    return !Number.isFinite(last) || last <= 0 || last > now || now - last >= ARCHIVE_AUTO_CLEANUP_INTERVAL_MS;
+  } catch {
+    return false;
+  }
+};
+
+export const markArchiveAutoCleanupRun = async (now = Date.now()) => {
+  try {
+    await AsyncStorage.setItem(ARCHIVE_AUTO_CLEANUP_LAST_RUN_LOCAL_KEY, String(now));
+  } catch {
+    // Optional bookkeeping.
+  }
+};
+
+export const writeArchiveAutoCleanupDays = async (days: ArchiveAutoCleanupDays) => {
+  try {
+    if (days) await AsyncStorage.setItem(ARCHIVE_AUTO_CLEANUP_LOCAL_KEY, String(days));
+    else await AsyncStorage.removeItem(ARCHIVE_AUTO_CLEANUP_LOCAL_KEY);
+  } catch {
+    // Optional preference.
+  }
+};
+
+const readStoredArchiveList = async () => {
+  const current = await loadArchiveItems();
+  return Array.isArray(current) ? current : [];
+};
+
+/** Removes stored entries by id (re-reads storage first, so newer entries are never lost). Returns what was removed. */
+export const removeStoredArchiveItems = async (ids: ReadonlySet<string>): Promise<ArchiveItem[]> => {
+  if (!ids.size) return [];
+  const current = await readStoredArchiveList();
+  const removed = current.filter((item) => ids.has(item.id));
+  if (!removed.length) return [];
+  await saveArchiveItems(current.filter((item) => !ids.has(item.id)));
+  return removed;
+};
+
+/** Removes stored entries older than `days`; returns the removed entries (for undo). */
+export const pruneStoredArchiveItems = async (days: number): Promise<ArchiveItem[]> => {
+  if (!days) return [];
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  const current = await readStoredArchiveList();
+  const ids = new Set(current.filter((item) => typeof item.archivedAt === 'number' && item.archivedAt < cutoff).map((item) => item.id));
+  return removeStoredArchiveItems(ids);
+};
+
+/** Puts previously removed entries back (re-reads storage first). */
+export const reinsertStoredArchiveItems = async (items: ArchiveItem[]) => {
+  if (!items.length) return;
+  const current = await readStoredArchiveList();
+  const currentIds = new Set(current.map((item) => item.id));
+  await saveArchiveItems([...current, ...items.filter((item) => !currentIds.has(item.id))]);
+};
+
+/** yyyy-MM-dd in the device's local time zone (toISOString would give the UTC date). */
+const toLocalDateKey = (date: Date) =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+const NOTE_TRASH_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+const asArray = <T,>(value: unknown): T[] =>
+  Array.isArray(value) ? (value.filter((entry) => entry && typeof entry === 'object') as T[]) : [];
+
 export const buildDynamicArchiveItems = async () => {
   const now = Date.now();
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const countdowns = await getStorageJson<CountdownItem[]>(COUNTDOWNS_ARRAY_KEY, []);
-  const checklist = await getStorageJson<WeeklyChecklistItem[]>(WEEKLY_CHECKLIST_KEY, []);
-  const notesTrash = await getStorageJson<DeletedNoteItem[]>(NOTES_TRASH_KEY, []);
-  const books = await getStorageJson<BookItem[]>(KITAPLIK_BOOKS_KEY, []);
-  const cinemaItems = await getStorageJson<CinemaItem[]>(SINEMA_LIST_KEY, []);
-  const customEvents = await getStorageJson<CustomEvent[]>(CUSTOM_EVENTS_KEY, []);
+  const todayKey = toLocalDateKey(new Date());
+  const countdowns = asArray<CountdownItem>(await getStorageJson<unknown>(COUNTDOWNS_ARRAY_KEY, []));
+  const checklist = asArray<WeeklyChecklistItem>(await getStorageJson<unknown>(WEEKLY_CHECKLIST_KEY, []));
+  // Only notes still inside the 30-day trash window (older ones are purged by Not Defteri).
+  const notesTrash = asArray<DeletedNoteItem>(await getStorageJson<unknown>(NOTES_TRASH_KEY, []))
+    .filter((item) => item.note && typeof item.note === 'object' && typeof item.deletedAt === 'number' && item.deletedAt + NOTE_TRASH_RETENTION_MS > now);
+  const books = asArray<BookItem>(await getStorageJson<unknown>(KITAPLIK_BOOKS_KEY, []));
+  const cinemaItems = asArray<CinemaItem>(await getStorageJson<unknown>(SINEMA_LIST_KEY, []));
+  const customEvents = asArray<CustomEvent>(await getStorageJson<unknown>(CUSTOM_EVENTS_KEY, []));
 
   const completedChecklistItems: ArchiveItem[] = checklist
     .filter((item) => item.done)
@@ -168,7 +268,7 @@ export const buildDynamicArchiveItems = async () => {
       source: 'countdown',
       reason: 'expired',
       title: item.title,
-      date: new Date(item.targetDate).toISOString().slice(0, 10),
+      date: toLocalDateKey(new Date(item.targetDate)),
       archivedAt: new Date(item.targetDate).getTime(),
       originalId: item.id,
       payload: item,
@@ -179,7 +279,7 @@ export const buildDynamicArchiveItems = async () => {
     source: 'note',
     reason: 'trash',
     title: item.note.title || 'Başlıksız Not',
-    description: item.note.content,
+    description: typeof item.note.content === 'string' ? item.note.content : undefined,
     archivedAt: item.deletedAt,
     originalId: item.note.id,
     payload: item,

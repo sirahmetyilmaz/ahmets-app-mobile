@@ -1,19 +1,20 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { DarkTheme, ThemeProvider, type Theme } from '@react-navigation/native';
 import { isRunningInExpoGo } from 'expo';
-import { useFonts } from 'expo-font';
-import { SplashScreen, Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router'; // SplashScreen'i expo-router'dan import ediyoruz.
+import { SplashScreen, Stack, useRootNavigationState, useRouter, useSegments, type Href } from 'expo-router'; // SplashScreen'i expo-router'dan import ediyoruz.
 import { StatusBar } from 'expo-status-bar';
 import 'react-native-reanimated';
 
 import * as Updates from 'expo-updates';
-import { useEffect } from 'react';
+import type { NotificationRequest, NotificationResponse } from 'expo-notifications';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, LogBox } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { MenuProvider } from 'react-native-popup-menu'; // MenuProvider import edildi
 
+import { SnackbarProvider } from '@/components/ui/Snackbar';
+import { uiColors } from '@/constants/uiTheme';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { LanguageProvider } from '@/context/LanguageContext';
-import { useColorScheme } from '@/hooks/useColorScheme';
 import { getStorageItem, removeStorageItem, setStorageItem } from '@/utils/storage';
 
 // --- YENİ ---
@@ -26,12 +27,83 @@ LogBox.ignoreLogs([
 ]);
 
 const UPDATE_APPLIED_KEY = '@MyApp:updateApplied';
+// Safety net: the splash is hidden at the latest after this delay, even if something hangs.
+const SPLASH_MAX_VISIBLE_MS = 4000;
+
+// The app always paints a black UI, so navigation chrome is always dark too
+// (independent of the system light/dark setting).
+const AppDarkTheme: Theme = {
+  ...DarkTheme,
+  colors: {
+    ...DarkTheme.colors,
+    background: '#000000',
+    card: '#1C1C1E',
+    primary: uiColors.primary,
+    text: '#FFFFFF',
+    border: uiColors.border,
+  },
+};
+
+const hideSplash = () => {
+  SplashScreen.hideAsync().catch(() => {
+    // Already hidden or not registered; nothing to do.
+  });
+};
+
+/** Rendered inside LanguageProvider, so it mounts once the stored language is loaded. */
+function SplashHider() {
+  useEffect(() => {
+    hideSplash();
+  }, []);
+  return null;
+}
+
+// --- Bildirim dokunuşları (notification taps) ---
+const handledNotificationResponseKeys = new Set<string>();
+
+const getNotificationResponseKey = (response: NotificationResponse) =>
+  `${response.notification.request.identifier}|${response.notification.date}|${response.actionIdentifier}`;
+
+const ROUTE_HINT_KEYS = ['route', 'screen', 'path', 'url'] as const;
+
+/** Maps a tapped notification to an in-app route. Unknown notifications return null (do nothing). */
+const resolveNotificationRoute = (request: NotificationRequest): string | null => {
+  const data = (request.content?.data ?? {}) as Record<string, unknown>;
+
+  for (const key of ROUTE_HINT_KEYS) {
+    const hint = data[key];
+    // Only internal absolute paths (never external URLs or protocol-relative paths).
+    if (typeof hint === 'string' && hint.startsWith('/') && !hint.startsWith('//')) {
+      return hint;
+    }
+  }
+
+  // Screen names attached by the schedulers (takvim.tsx, notificationSync.ts, index.tsx, ceviri.tsx).
+  const screenName = typeof data.screen === 'string' ? data.screen.toLowerCase() : '';
+  if (screenName === 'takvim') return '/(tabs)/takvim';
+  if (screenName === 'ceviri') return '/(tabs)/ceviri';
+  if (screenName === 'home') return '/(tabs)';
+
+  const type = typeof data.type === 'string' ? data.type.toLowerCase() : '';
+  if (type === 'calendar' || type === 'event' || 'eventId' in data) return '/(tabs)/takvim';
+  if (type === 'word' || type === 'learned-word' || 'wordId' in data) return '/(tabs)/ceviri';
+  if (type === 'countdown' || 'countdownId' in data) return '/(tabs)';
+
+  const identifier = String(request.identifier || '');
+  // Calendar reminders (takvim.tsx / utils/calendar/notificationSync.ts) carry no data,
+  // but their identifiers start with "calendar-".
+  if (identifier.startsWith('calendar-')) return '/(tabs)/takvim';
+  if (identifier.startsWith('learned_word_')) return '/(tabs)/ceviri';
+
+  return null;
+};
 
 function RootNavigator() {
   const { user, isGuest, loading } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const rootNavigationState = useRootNavigationState();
+  const [pendingNotificationRoute, setPendingNotificationRoute] = useState<string | null>(null);
 
   useEffect(() => {
     if (loading || !rootNavigationState?.key) return;
@@ -46,78 +118,131 @@ function RootNavigator() {
     }
   }, [loading, segments, user, isGuest, router, rootNavigationState?.key]);
 
+  // Listen for notification taps (warm) and the tap that launched the app (cold start).
+  useEffect(() => {
+    if (isRunningInExpoGo()) return;
+
+    let active = true;
+    let subscription: { remove: () => void } | null = null;
+
+    const setupNotificationResponses = async () => {
+      try {
+        const notifications = await import('expo-notifications');
+        if (!active) return;
+
+        const handleResponse = (response: NotificationResponse | null) => {
+          if (!response || !active) return;
+          if (response.actionIdentifier !== notifications.DEFAULT_ACTION_IDENTIFIER) return;
+          const key = getNotificationResponseKey(response);
+          if (handledNotificationResponseKeys.has(key)) return;
+          handledNotificationResponseKeys.add(key);
+          const route = resolveNotificationRoute(response.notification.request);
+          if (route) setPendingNotificationRoute(route);
+          // Don't re-handle the same tap after a JS reload (e.g. OTA restart).
+          notifications.clearLastNotificationResponseAsync().catch(() => {});
+        };
+
+        subscription = notifications.addNotificationResponseReceivedListener(handleResponse);
+        const lastResponse = await notifications.getLastNotificationResponseAsync();
+        handleResponse(lastResponse);
+      } catch (error) {
+        console.warn('Bildirim yanıt dinleyicisi kurulamadı:', error);
+      }
+    };
+
+    void setupNotificationResponses();
+
+    return () => {
+      active = false;
+      subscription?.remove();
+    };
+  }, []);
+
+  // Navigate only once auth has resolved, the navigator is ready and the user is inside the app.
+  useEffect(() => {
+    if (!pendingNotificationRoute) return;
+    if (loading || !rootNavigationState?.key) return;
+    const hasSession = Boolean(user) || isGuest;
+    if (!hasSession || segments[0] === 'auth') return;
+    const route = pendingNotificationRoute;
+    setPendingNotificationRoute(null);
+    try {
+      router.navigate(route as Href);
+    } catch (error) {
+      console.warn('Bildirim rotasına gidilemedi:', route, error);
+    }
+  }, [pendingNotificationRoute, loading, rootNavigationState?.key, user, isGuest, segments, router]);
+
   if (loading) {
     return null;
   }
 
   return (
-    <Stack>
+    <Stack screenOptions={{ contentStyle: { backgroundColor: '#000000' } }}>
       <Stack.Screen name="auth" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="tools" options={{ headerShown: false }} />
       <Stack.Screen name="+not-found" />
     </Stack>
   );
 }
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
-  const [loaded, error] = useFonts({
-    SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
-    // Diğer fontlarınızı ve ikon fontlarınızı buraya ekleyebilirsiniz (bir önceki yanıttaki gibi).
-  });
+  const updateCheckStartedRef = useRef(false);
 
-  // Font yüklemesi veya güncelleme kontrolü gibi işlemler için useEffect
+  // Splash safety net + update checks (run once after mount).
   useEffect(() => {
-    // Font yüklenirken bir hata olursa, hatayı fırlat (geliştirme sırasında görmek için)
-    if (error) throw error;
+    const splashTimer = setTimeout(hideSplash, SPLASH_MAX_VISIBLE_MS);
 
-    // Fontlar başarıyla yüklendiyse...
-    if (loaded) {
-      const getLocalizedText = async (trText: string, enText: string) => {
-        const storedLanguage = await getStorageItem('@Settings:language');
-        return storedLanguage === 'en' ? enText : trText;
-      };
-      // 1. Splash Screen'i gizle. Artık uygulamayı gösterebiliriz.
-      SplashScreen.hideAsync();
+    if (updateCheckStartedRef.current) {
+      return () => clearTimeout(splashTimer);
+    }
+    updateCheckStartedRef.current = true;
 
-      // 2. Güncelleme mesajını kontrol et.
-      const checkUpdateMessage = async () => {
+    const getLocalizedText = async (trText: string, enText: string) => {
+      const storedLanguage = await getStorageItem('@Settings:language');
+      return storedLanguage === 'en' ? enText : trText;
+    };
+
+    // 1. Güncelleme mesajını kontrol et.
+    const checkUpdateMessage = async () => {
+      try {
+        const updateApplied = await getStorageItem(UPDATE_APPLIED_KEY);
+        if (updateApplied === 'true') {
+          Alert.alert(await getLocalizedText('Başarılı!', 'Success!'), await getLocalizedText('Uygulama en son sürüme güncellendi.', 'The app has been updated to the latest version.'));
+          await removeStorageItem(UPDATE_APPLIED_KEY);
+        }
+      } catch (e) {
+        console.error('AsyncStorage okunurken hata:', e);
+      }
+    };
+    checkUpdateMessage();
+
+    // 2. Yeni bir güncelleme olup olmadığını kontrol et.
+    // Bu kod bloğu, sadece app.json'da 'updates' doğru yapılandırıldıysa çalışır.
+    if (!__DEV__) {
+      const onFetchUpdate = async () => {
         try {
-          const updateApplied = await getStorageItem(UPDATE_APPLIED_KEY);
-          if (updateApplied === 'true') {
-            Alert.alert(await getLocalizedText('Başarılı!', 'Success!'), await getLocalizedText('Uygulama en son sürüme güncellendi.', 'The app has been updated to the latest version.'));
-            await removeStorageItem(UPDATE_APPLIED_KEY);
+          const update = await Updates.checkForUpdateAsync();
+          if (update.isAvailable) {
+            await Updates.fetchUpdateAsync();
+            await setStorageItem(UPDATE_APPLIED_KEY, 'true');
+            Alert.alert(
+              await getLocalizedText('Güncelleme Mevcut', 'Update Available'),
+              await getLocalizedText('Uygulamanın yeni versiyonu indirildi. Aktif olması için yeniden başlatılacak.', 'A new app version has been downloaded. It will restart to apply updates.'),
+              [{ text: await getLocalizedText('Şimdi Yeniden Başlat', 'Restart Now'), onPress: () => Updates.reloadAsync() }]
+            );
           }
-        } catch (e) {
-          console.error('AsyncStorage okunurken hata:', e);
+        } catch (error) {
+          // Bu hata, app.json yapılandırılmadığında logcat'te gördüğünüz hatadır.
+          console.error(`Güncelleme kontrol hatası: ${String(error)}`);
         }
       };
-      checkUpdateMessage();
-
-      // 3. Yeni bir güncelleme olup olmadığını kontrol et.
-      // Bu kod bloğu, sadece app.json'da 'updates' doğru yapılandırıldıysa çalışır.
-      if (!__DEV__) {
-        const onFetchUpdate = async () => {
-          try {
-            const update = await Updates.checkForUpdateAsync();
-            if (update.isAvailable) {
-              await Updates.fetchUpdateAsync();
-              await setStorageItem(UPDATE_APPLIED_KEY, 'true');
-              Alert.alert(
-                await getLocalizedText('Güncelleme Mevcut', 'Update Available'),
-                await getLocalizedText('Uygulamanın yeni versiyonu indirildi. Aktif olması için yeniden başlatılacak.', 'A new app version has been downloaded. It will restart to apply updates.'),
-                [{ text: await getLocalizedText('Şimdi Yeniden Başlat', 'Restart Now'), onPress: () => Updates.reloadAsync() }]
-              );
-            }
-          } catch (error) {
-            // Bu hata, app.json yapılandırılmadığında logcat'te gördüğünüz hatadır.
-            console.error(`Güncelleme kontrol hatası: ${String(error)}`);
-          }
-        };
-        onFetchUpdate();
-      }
+      onFetchUpdate();
     }
-  }, [loaded, error]); // useEffect'in bağımlılıklarına 'loaded' ve 'error' ekliyoruz.
+
+    return () => clearTimeout(splashTimer);
+  }, []);
 
   useEffect(() => {
     if (isRunningInExpoGo()) return;
@@ -143,21 +268,17 @@ export default function RootLayout() {
     };
   }, []);
 
-  // Fontlar veya diğer başlangıç verileri yüklenene kadar hiçbir şey render etme.
-  // preventAutoHideAsync() sayesinde Splash Screen görünmeye devam edecek.
-  if (!loaded) {
-    return null;
-  }
-
-  // Her şey yüklendi, uygulamayı render et.
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#000000' }}>
       <LanguageProvider>
+        <SplashHider />
         <AuthProvider>
           <MenuProvider>
-            <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-              <RootNavigator />
-              <StatusBar style="auto" />
+            <ThemeProvider value={AppDarkTheme}>
+              <SnackbarProvider>
+                <RootNavigator />
+              </SnackbarProvider>
+              <StatusBar style="light" />
             </ThemeProvider>
           </MenuProvider>
         </AuthProvider>

@@ -1,144 +1,174 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Alert,
-    FlatList,
-    ListRenderItem,
-    Modal,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  Alert,
+  FlatList,
+  ListRenderItem,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 
+import { NoteActionsMenu, type NoteMenuItem } from '@/components/screens/notes/NoteActionsMenu';
+import { getTaskStats, toPlainPreview } from '@/components/screens/notes/noteMarkdown';
+import {
+  NOTE_SORT_OPTIONS,
+  buildNotesExport,
+  buildSingleNoteText,
+  formatNoteDate,
+  formatRelativeTime,
+  getNoteActivityAt,
+  getNoteColorHex,
+  getNoteDisplayTitle,
+  getNotesExportFileName,
+  loadNewNoteDraft,
+  loadNoteSortMode,
+  saveNoteSortMode,
+  sortNotes,
+  type NewNoteDraft,
+  type NoteSortMode,
+} from '@/components/screens/notes/noteUtils';
+import { saveTextFile, shareText } from '@/components/screens/notes/saveTextFile';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { useSnackbar } from '@/components/ui/Snackbar';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
+import { haptic } from '@/utils/haptics';
 import {
-    type DeletedNoteItem,
-    NOTES_TRASH_RETENTION_MS,
-    type NoteItem,
-    loadNotes,
-    loadTrash,
-    normalizeNote,
-    purgeExpiredTrash,
-    saveNotes,
-    saveTrash,
+  type DeletedNoteItem,
+  NOTES_ARRAY_KEY,
+  NOTES_TRASH_KEY,
+  NOTES_TRASH_RETENTION_MS,
+  type NoteItem,
+  loadNotes,
+  loadTrash,
+  normalizeNote,
+  purgeExpiredTrash,
+  restoreNoteFromTrash,
+  saveNotes,
+  saveTrash,
+  subscribeNotesChanged,
 } from '@/utils/notesStorage';
-import { getStorageItem, removeStorageItem } from '@/utils/storage';
 
-const formatDateTime = (timestamp?: number) => {
-  if (!timestamp) return 'Oluşturulma tarihi bilinmiyor';
-  return new Date(timestamp).toLocaleString('tr-TR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-};
+const PIN_COLOR = '#FFD66B';
 
 interface NoteRowProps {
   item: NoteItem;
+  language: string;
   onOpen: (id: string) => void;
   onTogglePin: (id: string) => void;
-  onDelete: (id: string) => void;
+  onLongPress: (item: NoteItem) => void;
 }
 
-const NoteRow = React.memo(function NoteRow({ item, onOpen, onTogglePin, onDelete }: NoteRowProps) {
+const NoteRow = React.memo(function NoteRow({ item, language, onOpen, onTogglePin, onLongPress }: NoteRowProps) {
   const { tx } = useLanguage();
+  const preview = useMemo(() => toPlainPreview(item.content), [item.content]);
+  const stats = useMemo(() => getTaskStats(item.content), [item.content]);
+  const colorHex = getNoteColorHex(item.color);
+  const activityAt = getNoteActivityAt(item);
   return (
-    <TouchableOpacity style={styles.noteItemContainer} onPress={() => onOpen(item.id)} activeOpacity={0.9}>
-      <View style={styles.noteTouchableContent}>
-        <View style={styles.noteTopMetaRow}>
-          <Text style={styles.noteDateText}>{formatDateTime(item.createdAt)}</Text>
-          {item.isPinned ? (
-            <View style={styles.pinBadge}>
-              <Ionicons name="bookmark" size={12} color="#66B1FF" />
-              <Text style={styles.pinBadgeText}>{tx('Sabit', 'Pinned')}</Text>
+    <TouchableOpacity
+      style={[styles.noteCard, item.isPinned ? styles.noteCardPinned : null]}
+      onPress={() => onOpen(item.id)}
+      onLongPress={() => onLongPress(item)}
+      delayLongPress={350}
+      activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={getNoteDisplayTitle(item, language)}
+      accessibilityHint={tx('Açmak için dokun, işlemler için basılı tut', 'Tap to open, long press for actions')}
+    >
+      {colorHex ? <View style={[styles.colorStripe, { backgroundColor: colorHex }]} /> : null}
+      <View style={styles.noteCardBody}>
+        <View style={styles.noteCardHead}>
+          {item.title ? (
+            <Text style={styles.noteTitle} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{item.title}</Text>
+          ) : (
+            <View style={styles.flex} />
+          )}
+          <TouchableOpacity
+            onPress={() => onTogglePin(item.id)}
+            hitSlop={10}
+            style={styles.pinButton}
+            accessibilityRole="button"
+            accessibilityState={{ selected: Boolean(item.isPinned) }}
+            accessibilityLabel={item.isPinned ? tx('Sabitlemeyi kaldır', 'Unpin note') : tx('Notu sabitle', 'Pin note')}
+          >
+            <Ionicons name={item.isPinned ? 'bookmark' : 'bookmark-outline'} size={19} color={item.isPinned ? PIN_COLOR : '#6E6E76'} />
+          </TouchableOpacity>
+        </View>
+        {preview ? (
+          <Text style={styles.notePreview} numberOfLines={item.title ? 3 : 4} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            {preview}
+          </Text>
+        ) : null}
+        <View style={styles.noteFoot}>
+          <Text style={styles.noteDate} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            {item.updatedAt ? `${tx('Düzenlendi', 'Edited')} ` : ''}{formatRelativeTime(activityAt, language)}
+          </Text>
+          {stats.total ? (
+            <View style={[styles.taskChip, stats.done === stats.total ? styles.taskChipDone : null]}>
+              <Ionicons name="checkbox-outline" size={12} color={stats.done === stats.total ? '#8FE3A8' : '#B7C2D6'} />
+              <Text style={[styles.taskChipText, stats.done === stats.total ? styles.taskChipTextDone : null]}>{stats.done}/{stats.total}</Text>
             </View>
           ) : null}
         </View>
-        <View style={styles.noteContentWrapper}>
-          <View style={styles.noteTextContainer}>
-            {item.title ? (
-              <Text style={styles.noteTitleOnList} numberOfLines={1} ellipsizeMode="tail">
-                {item.title}
-              </Text>
-            ) : null}
-            <Text style={styles.noteContent} numberOfLines={item.title ? 2 : 3} ellipsizeMode="tail">
-              {item.content}
-            </Text>
-          </View>
-        </View>
-      </View>
-      <View style={styles.noteActions}>
-        <Ionicons name="chevron-forward" size={18} color="#5A5A5F" style={styles.noteChevronIcon} />
-        <AppIconButton
-          onPress={() => onTogglePin(item.id)}
-          style={styles.actionButton}
-          icon={(
-            <Ionicons
-              name={item.isPinned ? "bookmark" : "bookmark-outline"}
-              size={22}
-              color={item.isPinned ? "#007AFF" : "#A0A0A0"}
-            />
-          )}
-        />
-        <AppIconButton
-          onPress={() => onDelete(item.id)}
-          style={styles.actionButton}
-          icon={<Ionicons name="trash-outline" size={22} color="#ff3b30" />}
-        />
       </View>
     </TouchableOpacity>
   );
 });
 
 export default function NotDefteriScreen() {
-  const { tx } = useLanguage();
+  const { tx, language } = useLanguage();
+  const { showSnackbar } = useSnackbar();
+  const router = useRouter();
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [trashNotes, setTrashNotes] = useState<DeletedNoteItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortMode, setSortMode] = useState<NoteSortMode>('updated');
   const [isTrashModalVisible, setIsTrashModalVisible] = useState(false);
-  const [status, setStatus] = useState('Not Defteri 1.0');
-  const router = useRouter();
+  const [draft, setDraft] = useState<NewNoteDraft | null>(null);
+  const [menuNote, setMenuNote] = useState<NoteItem | null>(null);
 
   const loadAllNotesState = useCallback(async () => {
     try {
-      const loadedNotes = await loadNotes();
+      const [loadedNotes, loadedTrash, loadedDraft] = await Promise.all([loadNotes(), loadTrash(), loadNewNoteDraft()]);
       setNotes(loadedNotes);
-      const loadedTrash = await loadTrash();
-      const cleanedTrash = await purgeExpiredTrash(loadedTrash);
-      setTrashNotes(cleanedTrash);
+      setTrashNotes(await purgeExpiredTrash(loadedTrash));
+      setDraft(loadedDraft);
     } catch (e) {
       console.error('Notlar yüklenirken hata oluştu', e);
-      setStatus(tx('Notlar yüklenemedi.', 'Notes could not be loaded.'));
+      showSnackbar({ message: tx('Notlar yüklenemedi.', 'Notes could not be loaded.'), tone: 'error' });
     }
-  }, [tx]);
+  }, [showSnackbar, tx]);
 
   useEffect(() => {
-    loadAllNotesState();
+    void loadAllNotesState();
+    void loadNoteSortMode().then(setSortMode);
   }, [loadAllNotesState]);
+
+  useCloudDataReload([NOTES_ARRAY_KEY, NOTES_TRASH_KEY], () => {
+    void loadAllNotesState();
+  });
+
+  // e.g. "Geri al" after deleting a note in the editor restores it while this screen is already shown.
+  useEffect(() => subscribeNotesChanged(() => {
+    void loadAllNotesState();
+  }), [loadAllNotesState]);
 
   useFocusEffect(
     useCallback(() => {
-      loadAllNotesState();
-      const checkSavedFlag = async () => {
-        const lastSavedTick = await getStorageItem('@NotDefteri:lastSavedTick');
-        if (lastSavedTick) {
-          setStatus(tx('Kaydedildi ✓', 'Saved ✓'));
-          setTimeout(() => setStatus(tx('Hazır', 'Ready')), 1800);
-          await removeStorageItem('@NotDefteri:lastSavedTick');
-        }
-      };
-      checkSavedFlag();
-    }, [loadAllNotesState, tx])
+      void loadAllNotesState();
+    }, [loadAllNotesState])
   );
 
   const searchQueryNormalized = searchQuery.trim().toLocaleLowerCase('tr-TR');
@@ -151,72 +181,86 @@ export default function NotDefteriScreen() {
           return title.includes(searchQueryNormalized) || content.includes(searchQueryNormalized);
         })
       : notes;
-    return [...filtered].sort((a, b) => {
-      if (a.isPinned && !b.isPinned) return -1;
-      if (!a.isPinned && b.isPinned) return 1;
-      return b.createdAt - a.createdAt;
-    });
-  }, [notes, searchQueryNormalized]);
+    return sortNotes(filtered, sortMode);
+  }, [notes, searchQueryNormalized, sortMode]);
 
-  const saveNotesToStorage = useCallback(async (updatedNotes: NoteItem[]) => {
-    try {
-      await saveNotes(updatedNotes);
-    } catch (e) {
-      console.error('Notlar kaydedilirken hata oluştu', e);
-      setStatus(tx('Notlar kaydedilemedi!', 'Notes could not be saved!'));
-    }
-  }, [tx]);
+  const changeSortMode = (mode: NoteSortMode) => {
+    haptic('selection');
+    setSortMode(mode);
+    void saveNoteSortMode(mode);
+  };
 
   const handleDeleteNote = useCallback(async (idToDelete: string) => {
-    const noteToDelete = notes.find((note) => note.id === idToDelete);
-    if (!noteToDelete) return;
-    const updatedNotes = notes.filter((note) => note.id !== idToDelete);
-    const now = Date.now();
-    const cleanedTrash = trashNotes.filter((item) => item.deletedAt + NOTES_TRASH_RETENTION_MS > now);
-    const updatedTrash: DeletedNoteItem[] = [
-      { id: `trash-${noteToDelete.id}-${now}`, note: normalizeNote(noteToDelete), deletedAt: now },
-      ...cleanedTrash,
-    ];
-    setNotes(updatedNotes);
-    setTrashNotes(updatedTrash);
-    await saveNotesToStorage(updatedNotes);
-    await saveTrash(updatedTrash);
-    setStatus(tx('Not çöp kutusuna taşındı ✓', 'Note moved to trash ✓'));
-    setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
-  }, [notes, saveNotesToStorage, trashNotes, tx]);
-
-  const handleTogglePinNote = useCallback((idToPin: string) => {
-    setNotes((prevNotes) => {
-      const updatedNotes = prevNotes.map(note =>
-        note.id === idToPin ? { ...note, isPinned: !note.isPinned } : note
-      );
-      saveNotesToStorage(updatedNotes);
-      const noteToUpdate = updatedNotes.find(n => n.id === idToPin);
-      if (noteToUpdate) {
-        setStatus(noteToUpdate.isPinned ? tx('Not sabitlendi ✓', 'Note pinned ✓') : tx('Not sabitlemesi kaldırıldı ✓', 'Note unpinned ✓'));
-        setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
+    try {
+      // Fresh read: never write back a stale copy of the list.
+      const [currentNotes, currentTrash] = await Promise.all([loadNotes(), loadTrash()]);
+      const noteToDelete = currentNotes.find((note) => note.id === idToDelete);
+      if (!noteToDelete) {
+        void loadAllNotesState();
+        return;
       }
-      return updatedNotes;
-    });
-  }, [saveNotesToStorage, tx]);
+      const now = Date.now();
+      const trashId = `trash-${noteToDelete.id}-${now}`;
+      const updatedNotes = currentNotes.filter((note) => note.id !== idToDelete);
+      const updatedTrash: DeletedNoteItem[] = [
+        { id: trashId, note: normalizeNote(noteToDelete), deletedAt: now },
+        ...currentTrash.filter((item) => item.deletedAt + NOTES_TRASH_RETENTION_MS > now),
+      ];
+      setNotes(updatedNotes);
+      setTrashNotes(updatedTrash);
+      await saveNotes(updatedNotes);
+      await saveTrash(updatedTrash);
+      haptic('light');
+      showSnackbar({
+        message: tx('Not çöp kutusuna taşındı.', 'Note moved to trash.'),
+        action: {
+          label: tx('Geri al', 'Undo'),
+          onAction: () => {
+            // Restores from storage and refreshes this list via subscribeNotesChanged.
+            restoreNoteFromTrash(trashId).catch((error) => {
+              console.error('Not geri alınamadı:', error);
+              showSnackbar({ message: tx('Not geri alınamadı.', 'Could not restore the note.'), tone: 'error' });
+            });
+          },
+        },
+      });
+    } catch (error) {
+      console.error('Not silinemedi:', error);
+      showSnackbar({ message: tx('Not silinemedi.', 'Could not delete the note.'), tone: 'error' });
+    }
+  }, [loadAllNotesState, showSnackbar, tx]);
+
+  const handleTogglePinNote = useCallback(async (idToPin: string) => {
+    haptic('selection');
+    try {
+      const currentNotes = await loadNotes();
+      const target = currentNotes.find((note) => note.id === idToPin);
+      if (!target) return;
+      const updatedNotes = currentNotes.map((note) => (note.id === idToPin ? { ...note, isPinned: !note.isPinned } : note));
+      setNotes(updatedNotes);
+      await saveNotes(updatedNotes);
+      showSnackbar({ message: target.isPinned ? tx('Sabitleme kaldırıldı.', 'Note unpinned.') : tx('Not sabitlendi.', 'Note pinned.') });
+    } catch (error) {
+      console.error('Not sabitlenemedi:', error);
+      showSnackbar({ message: tx('Notlar kaydedilemedi.', 'Notes could not be saved.'), tone: 'error' });
+    }
+  }, [showSnackbar, tx]);
 
   const handleRestoreFromTrash = useCallback(async (trashId: string) => {
-    const trashItem = trashNotes.find((item) => item.id === trashId);
-    if (!trashItem) return;
-    const restoredNote = normalizeNote({
-      ...trashItem.note,
-      id: notes.some((note) => note.id === trashItem.note.id) ? `${Date.now()}` : trashItem.note.id,
-      isPinned: false,
-    });
-    const updatedNotes = [restoredNote, ...notes];
-    const updatedTrash = trashNotes.filter((item) => item.id !== trashId);
-    setNotes(updatedNotes);
-    setTrashNotes(updatedTrash);
-    await saveNotes(updatedNotes);
-    await saveTrash(updatedTrash);
-    setStatus(tx('Not geri yüklendi ✓', 'Note restored ✓'));
-    setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
-  }, [notes, trashNotes, tx]);
+    try {
+      // Same rule as the web app: original id and pin state come back.
+      const restored = await restoreNoteFromTrash(trashId);
+      if (!restored) {
+        showSnackbar({ message: tx('Not çöp kutusunda bulunamadı.', 'Note not found in trash.'), tone: 'error' });
+        void loadAllNotesState();
+        return;
+      }
+      showSnackbar({ message: tx('Not geri yüklendi.', 'Note restored.'), tone: 'success' });
+    } catch (error) {
+      console.error('Not geri yüklenemedi:', error);
+      showSnackbar({ message: tx('Not geri yüklenemedi.', 'Could not restore the note.'), tone: 'error' });
+    }
+  }, [loadAllNotesState, showSnackbar, tx]);
 
   const handlePermanentDeleteFromTrash = useCallback((trashId: string) => {
     Alert.alert(
@@ -228,113 +272,261 @@ export default function NotDefteriScreen() {
           text: tx('Sil', 'Delete'),
           style: 'destructive',
           onPress: async () => {
-            const updatedTrash = trashNotes.filter((item) => item.id !== trashId);
+            const currentTrash = await loadTrash();
+            const updatedTrash = currentTrash.filter((item) => item.id !== trashId);
             setTrashNotes(updatedTrash);
             await saveTrash(updatedTrash);
-            setStatus(tx('Çöp kutusundan silindi ✓', 'Deleted from trash ✓'));
-            setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
+            showSnackbar({ message: tx('Çöp kutusundan silindi.', 'Deleted from trash.') });
           },
         },
       ]
     );
-  }, [trashNotes, tx]);
+  }, [showSnackbar, tx]);
 
   const handleClearTrash = useCallback(() => {
     if (trashNotes.length === 0) {
-      setStatus(tx('Çöp kutusu zaten boş', 'Trash is already empty'));
-      setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
+      showSnackbar({ message: tx('Çöp kutusu zaten boş.', 'Trash is already empty.') });
       return;
     }
     Alert.alert(
       tx('Çöp Kutusunu Boşalt', 'Empty Trash'),
-      tx('Çöp kutusundaki tüm notlar kalıcı olarak silinecek. Emin misiniz?', 'All notes in trash will be permanently deleted. Are you sure?'),
+      tx(`Çöp kutusundaki ${trashNotes.length} not kalıcı olarak silinecek. Emin misiniz?`, `${trashNotes.length} notes in trash will be permanently deleted. Are you sure?`),
       [
         { text: tx('İptal', 'Cancel'), style: 'cancel' },
         {
           text: tx('Toplu Sil', 'Clear All'),
           style: 'destructive',
           onPress: async () => {
-            setTrashNotes([]);
-            await saveTrash([]);
-            setIsTrashModalVisible(false);
-            setStatus(tx('Çöp kutusu boşaltıldı ✓', 'Trash cleared ✓'));
-            setTimeout(() => setStatus(tx('Hazır', 'Ready')), 3000);
+            // Re-read the trash and remove only what was shown: a note trashed meanwhile (e.g. on
+            // another device) is not deleted without the user ever seeing it.
+            const shownIds = new Set(trashNotes.map((item) => item.id));
+            try {
+              const fresh = await loadTrash();
+              const remaining = fresh.filter((item) => !shownIds.has(item.id));
+              await saveTrash(remaining);
+              setTrashNotes(remaining);
+              setIsTrashModalVisible(false);
+              showSnackbar({
+                message: remaining.length
+                  ? tx(`Çöp kutusu boşaltıldı; bu arada eklenen ${remaining.length} not korundu.`, `Trash cleared; ${remaining.length} newly trashed notes were kept.`)
+                  : tx('Çöp kutusu boşaltıldı.', 'Trash cleared.'),
+              });
+            } catch (error) {
+              console.error('Çöp kutusu boşaltılamadı:', error);
+              showSnackbar({ message: tx('Çöp kutusu boşaltılamadı.', 'Could not clear the trash.'), tone: 'error' });
+            }
           },
         },
       ]
     );
-  }, [trashNotes, tx]);
+  }, [showSnackbar, trashNotes, tx]);
 
   const handleOpenNote = useCallback((id: string) => {
-    router.push({ pathname: "/note/[id]", params: { id } });
+    router.push({ pathname: '/note/[id]', params: { id } });
   }, [router]);
+
+  const handleCopyNote = useCallback(async (note: NoteItem) => {
+    try {
+      await Clipboard.setStringAsync(buildSingleNoteText(note));
+      showSnackbar({ message: tx('Not panoya kopyalandı.', 'Note copied to clipboard.'), tone: 'success' });
+    } catch {
+      showSnackbar({ message: tx('Not kopyalanamadı.', 'Could not copy the note.'), tone: 'error' });
+    }
+  }, [showSnackbar, tx]);
+
+  const exportAllNotes = useCallback(async (format: 'md' | 'txt') => {
+    try {
+      const currentNotes = await loadNotes();
+      if (!currentNotes.length) {
+        showSnackbar({ message: tx('Dışa aktarılacak not yok.', 'There are no notes to export.') });
+        return;
+      }
+      const result = await saveTextFile({
+        fileName: getNotesExportFileName(format),
+        content: buildNotesExport(currentNotes, format, language),
+        mimeType: format === 'md' ? 'text/markdown' : 'text/plain',
+      });
+      if (result === 'saved') showSnackbar({ message: tx(`${currentNotes.length} not dosyaya kaydedildi.`, `${currentNotes.length} notes saved to a file.`), tone: 'success' });
+      else if (result === 'shared') showSnackbar({ message: tx('Dışa aktarma hazır.', 'Export ready.'), tone: 'success' });
+    } catch (error) {
+      console.error('Notlar dışa aktarılamadı:', error);
+      showSnackbar({ message: tx('Notlar dışa aktarılamadı.', 'Could not export notes.'), tone: 'error' });
+    }
+  }, [language, showSnackbar, tx]);
+
+  const handleExportPress = () => {
+    Alert.alert(
+      tx('Tüm notları dışa aktar', 'Export all notes'),
+      tx(`${notes.length} not tek dosyada kaydedilir.`, `${notes.length} notes are saved in one file.`),
+      [
+        { text: tx('İptal', 'Cancel'), style: 'cancel' },
+        { text: tx('Düz metin (.txt)', 'Plain text (.txt)'), onPress: () => void exportAllNotes('txt') },
+        { text: 'Markdown (.md)', onPress: () => void exportAllNotes('md') },
+      ],
+    );
+  };
+
+  const menuItems: NoteMenuItem[] = menuNote ? [
+    {
+      key: 'pin',
+      label: menuNote.isPinned ? tx('Sabitlemeyi kaldır', 'Unpin') : tx('Sabitle', 'Pin'),
+      icon: menuNote.isPinned ? 'bookmark' : 'bookmark-outline',
+      onPress: () => void handleTogglePinNote(menuNote.id),
+    },
+    { key: 'copy', label: tx('Kopyala', 'Copy'), icon: 'copy-outline', onPress: () => void handleCopyNote(menuNote) },
+    {
+      key: 'share',
+      label: tx('Paylaş', 'Share'),
+      icon: 'share-social-outline',
+      onPress: () => void shareText(buildSingleNoteText(menuNote), menuNote.title).catch(() => undefined),
+    },
+    { key: 'delete', label: tx('Çöp kutusuna taşı', 'Move to trash'), icon: 'trash-outline', destructive: true, onPress: () => void handleDeleteNote(menuNote.id) },
+  ] : [];
+
+  const handleRowTogglePin = useCallback((id: string) => {
+    void handleTogglePinNote(id);
+  }, [handleTogglePinNote]);
+
+  const handleRowLongPress = useCallback((note: NoteItem) => {
+    haptic('medium');
+    setMenuNote(note);
+  }, []);
 
   const renderNoteItem: ListRenderItem<NoteItem> = useCallback(
     ({ item }) => (
-      <NoteRow item={item} onOpen={handleOpenNote} onTogglePin={handleTogglePinNote} onDelete={handleDeleteNote} />
+      <NoteRow
+        item={item}
+        language={language}
+        onOpen={handleOpenNote}
+        onTogglePin={handleRowTogglePin}
+        onLongPress={handleRowLongPress}
+      />
     ),
-    [handleDeleteNote, handleOpenNote, handleTogglePinNote]
+    [handleOpenNote, handleRowLongPress, handleRowTogglePin, language]
   );
 
   const keyExtractor = useCallback((item: NoteItem) => item.id, []);
+  const pinnedCount = notes.filter((note) => note.isPinned).length;
 
-  return (
-    <AppScreen>
-      <View style={styles.inner}>
-        <View style={styles.headerOffset}>
-          <AppHeader title={tx('Not Defteri', 'Notes')} icon="reader-outline" subtitle={tx('Düşüncelerini düzenli tut, hızlıca geri dön.', 'Keep your thoughts organized and return quickly.')} />
-        </View>
+  const listHeader = (
+    <View>
+      <View style={styles.headerOffset}>
+        <AppHeader title={tx('Not Defteri', 'Notes')} icon="reader-outline" subtitle={tx('Düşüncelerini düzenli tut, hızlıca geri dön.', 'Keep your thoughts organized and return quickly.')} />
+      </View>
 
+      <View style={styles.topActionRow}>
         <AppButton
-          title="Yeni Not Ekle"
-          onPress={() => router.push({ pathname: "/note/[id]", params: { id: "new" } })}
+          title={tx('Yeni Not', 'New Note')}
+          onPress={() => router.push({ pathname: '/note/[id]', params: { id: 'new' } })}
           leftIcon={<Ionicons name="add-circle-outline" size={22} color={uiColors.textPrimary} />}
           style={styles.addNewNoteButton}
         />
-        <View style={styles.topActionRow}>
-          <AppInput
-            style={styles.searchInput}
-            placeholder={tx('Notlarda ara...', 'Search notes...')}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-          <AppButton
-            title={`Çöp Kutusu (${trashNotes.length})`}
-            variant="secondary"
-            style={styles.trashButton}
-            onPress={() => setIsTrashModalVisible(true)}
-          />
-        </View>
-
-        <FlatList
-          data={sortedNotes}
-          renderItem={renderNoteItem}
-          keyExtractor={keyExtractor}
-          removeClippedSubviews
-          initialNumToRender={12}
-          maxToRenderPerBatch={8}
-          windowSize={11}
-          updateCellsBatchingPeriod={50}
-          showsVerticalScrollIndicator={false}
-          ListEmptyComponent={
-            <View style={styles.emptyListContainer}>
-              <Ionicons name="document-text-outline" size={44} color="#5F5F66" />
-              <Text style={styles.emptyListTitle}>
-                {searchQueryNormalized ? tx('Sonuç bulunamadı', 'No results found') : tx('Henüz not yok', 'No notes yet')}
-              </Text>
-              <Text style={styles.emptyListText}>
-                {searchQueryNormalized
-                  ? tx('Aramana uygun not bulunamadı.', 'No notes match your search.')
-                  : tx('İlk notunu ekleyip burada görmeye başla.', 'Add your first note and it will appear here.')}
-              </Text>
-            </View>
-          }
-          contentContainerStyle={styles.listContentContainer}
-          keyboardShouldPersistTaps="handled"
+        <AppIconButton
+          variant="surface"
+          onPress={handleExportPress}
+          accessibilityLabel={tx('Tüm notları dışa aktar', 'Export all notes')}
+          icon={<Ionicons name="download-outline" size={21} color={uiColors.textPrimary} />}
         />
-
-        <Text style={styles.statusText}>{status}</Text>
+        <View>
+          <AppIconButton
+            variant="surface"
+            onPress={() => setIsTrashModalVisible(true)}
+            accessibilityLabel={tx(`Çöp kutusu, ${trashNotes.length} not`, `Trash, ${trashNotes.length} notes`)}
+            icon={<Ionicons name="trash-outline" size={21} color={uiColors.textPrimary} />}
+          />
+          {trashNotes.length ? (
+            <View style={styles.countBadge} pointerEvents="none">
+              <Text style={styles.countBadgeText}>{trashNotes.length > 99 ? '99+' : trashNotes.length}</Text>
+            </View>
+          ) : null}
+        </View>
       </View>
+
+      {draft ? (
+        <TouchableOpacity
+          style={styles.draftBanner}
+          onPress={() => router.push({ pathname: '/note/[id]', params: { id: 'new' } })}
+          accessibilityRole="button"
+          accessibilityLabel={tx('Kaydedilmemiş taslağa devam et', 'Continue unsaved draft')}
+        >
+          <Ionicons name="create-outline" size={18} color="#9CC5FF" />
+          <View style={styles.flex}>
+            <Text style={styles.draftTitle}>{tx('Kaydedilmemiş taslak', 'Unsaved draft')}</Text>
+            <Text style={styles.draftText} numberOfLines={1}>{draft.title.trim() || toPlainPreview(draft.content).split('\n')[0]}</Text>
+          </View>
+          <Text style={styles.draftAction}>{tx('Devam et', 'Continue')}</Text>
+        </TouchableOpacity>
+      ) : null}
+
+      <AppInput
+        style={styles.searchInput}
+        placeholder={tx('Notlarda ara...', 'Search notes...')}
+        value={searchQuery}
+        onChangeText={setSearchQuery}
+        returnKeyType="search"
+        clearButtonMode="while-editing"
+      />
+
+      <View style={styles.sortRow}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sortChips}>
+          {NOTE_SORT_OPTIONS.map((option) => (
+            <TouchableOpacity
+              key={option.id}
+              style={[styles.sortChip, sortMode === option.id ? styles.sortChipActive : null]}
+              onPress={() => changeSortMode(option.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: sortMode === option.id }}
+            >
+              <Text style={[styles.sortChipText, sortMode === option.id ? styles.sortChipTextActive : null]}>
+                {language === 'en' ? option.en : option.tr}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+        <Text style={styles.countText}>
+          {searchQueryNormalized ? `${sortedNotes.length}/${notes.length}` : `${notes.length}`} {tx('not', 'notes')}{pinnedCount ? ` · ${pinnedCount} ${tx('sabit', 'pinned')}` : ''}
+        </Text>
+      </View>
+    </View>
+  );
+
+  return (
+    <AppScreen>
+      <FlatList
+        data={sortedNotes}
+        renderItem={renderNoteItem}
+        keyExtractor={keyExtractor}
+        ListHeaderComponent={listHeader}
+        initialNumToRender={12}
+        maxToRenderPerBatch={8}
+        windowSize={11}
+        updateCellsBatchingPeriod={50}
+        showsVerticalScrollIndicator={false}
+        ListEmptyComponent={
+          <View style={styles.emptyListContainer}>
+            <Ionicons name="document-text-outline" size={44} color="#5F5F66" />
+            <Text style={styles.emptyListTitle}>
+              {searchQueryNormalized ? tx('Sonuç bulunamadı', 'No results found') : tx('Henüz not yok', 'No notes yet')}
+            </Text>
+            <Text style={styles.emptyListText}>
+              {searchQueryNormalized
+                ? tx('Aramana uygun not bulunamadı.', 'No notes match your search.')
+                : tx('İlk notunu ekle. "- [ ] " ile başlayan satırlar işaretlenebilir listeye dönüşür.', 'Add your first note. Lines starting with "- [ ] " become a tickable checklist.')}
+            </Text>
+          </View>
+        }
+        contentContainerStyle={styles.listContentContainer}
+        keyboardShouldPersistTaps="handled"
+      />
+
+      <NoteActionsMenu
+        visible={menuNote !== null}
+        onClose={() => setMenuNote(null)}
+        items={menuItems}
+        title={menuNote ? getNoteDisplayTitle(menuNote, language) : undefined}
+        placement="sheet"
+      />
+
       <Modal
         animationType="slide"
         transparent
@@ -344,42 +536,56 @@ export default function NotDefteriScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeaderRow}>
-              <Text style={styles.modalTitle}>{tx('Çöp Kutusu (30 gün)', 'Trash (30 days)')}</Text>
-              <View style={styles.modalHeaderActions}>
-                <TouchableOpacity onPress={handleClearTrash} style={styles.clearTrashButton}>
-                  <Ionicons name="trash-outline" size={14} color="#FF8A8A" />
-                  <Text style={styles.clearTrashButtonText}>{tx('Toplu Sil', 'Clear All')}</Text>
-                </TouchableOpacity>
-                <AppIconButton
-                  onPress={() => setIsTrashModalVisible(false)}
-                  icon={<Ionicons name="close-circle" size={24} color="#9A9AA0" />}
-                />
+              <View style={styles.flex}>
+                <Text style={styles.modalTitle}>{tx('Çöp Kutusu', 'Trash')}</Text>
+                <Text style={styles.modalSubtitle}>{tx('Notlar 30 gün sonra kalıcı olarak silinir.', 'Notes are deleted permanently after 30 days.')}</Text>
               </View>
+              <AppIconButton
+                onPress={() => setIsTrashModalVisible(false)}
+                accessibilityLabel={tx('Kapat', 'Close')}
+                icon={<Ionicons name="close" size={24} color="#9A9AA0" />}
+              />
             </View>
             <FlatList
               data={trashNotes}
               keyExtractor={(item) => item.id}
               ListEmptyComponent={<Text style={styles.emptyTrashText}>{tx('Çöp kutusu boş.', 'Trash is empty.')}</Text>}
-              renderItem={({ item }) => (
-                <View style={styles.trashRow}>
-                  <View style={styles.trashTextWrap}>
-                    <Text style={styles.trashTitle} numberOfLines={1}>{item.note.title || 'Başlıksız Not'}</Text>
-                    {item.note.content ? (
-                      <Text style={styles.trashPreview} numberOfLines={2}>{item.note.content}</Text>
-                    ) : null}
-                    <Text style={styles.trashMeta}>Silinme: {formatDateTime(item.deletedAt)}</Text>
+              renderItem={({ item }) => {
+                const daysLeft = Math.max(0, Math.ceil((item.deletedAt + NOTES_TRASH_RETENTION_MS - Date.now()) / 86_400_000));
+                return (
+                  <View style={styles.trashRow}>
+                    <View style={styles.trashTextWrap}>
+                      <Text style={styles.trashTitle} numberOfLines={1}>{getNoteDisplayTitle(item.note, language)}</Text>
+                      {item.note.content ? (
+                        <Text style={styles.trashPreview} numberOfLines={2}>{toPlainPreview(item.note.content)}</Text>
+                      ) : null}
+                      <Text style={styles.trashMeta}>
+                        {tx('Silinme', 'Deleted')}: {formatNoteDate(item.deletedAt, language)} · {tx(`${daysLeft} gün kaldı`, `${daysLeft} days left`)}
+                      </Text>
+                    </View>
+                    <AppIconButton
+                      onPress={() => void handleRestoreFromTrash(item.id)}
+                      accessibilityLabel={tx('Notu geri yükle', 'Restore note')}
+                      icon={<Ionicons name="arrow-undo-outline" size={20} color="#4CAF50" />}
+                    />
+                    <AppIconButton
+                      onPress={() => handlePermanentDeleteFromTrash(item.id)}
+                      accessibilityLabel={tx('Kalıcı olarak sil', 'Delete permanently')}
+                      icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />}
+                    />
                   </View>
-                  <AppIconButton
-                    onPress={() => handleRestoreFromTrash(item.id)}
-                    icon={<Ionicons name="arrow-undo-outline" size={20} color="#4CAF50" />}
-                  />
-                  <AppIconButton
-                    onPress={() => handlePermanentDeleteFromTrash(item.id)}
-                    icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />}
-                  />
-                </View>
-              )}
+                );
+              }}
             />
+            {trashNotes.length ? (
+              <AppButton
+                title={tx('Çöp Kutusunu Boşalt', 'Empty Trash')}
+                variant="secondary"
+                onPress={handleClearTrash}
+                style={styles.clearTrashButton}
+                leftIcon={<Ionicons name="trash-outline" size={16} color="#FF8A8A" />}
+              />
+            ) : null}
           </View>
         </View>
       </Modal>
@@ -388,100 +594,185 @@ export default function NotDefteriScreen() {
 }
 
 const styles = StyleSheet.create({
-  inner: {
+  flex: {
     flex: 1,
   },
   headerOffset: {
     marginTop: 8,
   },
-  addNewNoteButton: {
-    marginBottom: 12,
-  },
   topActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 12,
+  },
+  addNewNoteButton: {
+    flex: 1,
+  },
+  countBadge: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: uiColors.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
+    fontWeight: '800',
+  },
+  draftBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    marginBottom: 12,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: '#2C3A4F',
+    backgroundColor: '#141C28',
+  },
+  draftTitle: {
+    color: '#E4F0FF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  draftText: {
+    color: '#9FB0CA',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  draftAction: {
+    color: '#8FB9FF',
+    fontSize: 13,
+    fontWeight: '700',
   },
   searchInput: {
-    flex: 1,
-    marginRight: 8,
+    marginBottom: 10,
   },
-  trashButton: {
-    minWidth: 138,
-  },
-  listContentContainer: {
-    paddingBottom: 20,
-  },
-  noteItemContainer: {
-    backgroundColor: uiColors.surface,
-    padding: 14,
-    borderRadius: uiRadius.lg,
+  sortRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
     marginBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
+  },
+  sortChips: {
+    gap: 6,
+    paddingRight: 6,
+  },
+  sortChip: {
+    minHeight: 34,
+    justifyContent: 'center',
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: uiColors.border,
+    borderColor: '#2C3A4F',
+    backgroundColor: '#1A2230',
+    paddingHorizontal: 12,
   },
-  noteTouchableContent: {
-    flex: 1,
-    marginRight: 10,
+  sortChipActive: {
+    borderColor: '#5A92D6',
+    backgroundColor: '#1D324D',
   },
-  noteTopMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  pinBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#142941',
-    borderRadius: 20,
-    paddingVertical: 4,
-    paddingHorizontal: 9,
-    gap: 4,
-  },
-  pinBadgeText: {
-    color: '#6CB5FF',
-    fontSize: 11,
+  sortChipText: {
+    color: '#B7C2D6',
+    fontSize: 12,
     fontWeight: '600',
   },
-  noteContentWrapper: {
+  sortChipTextActive: {
+    color: '#E4F0FF',
+    fontWeight: '700',
+  },
+  countText: {
+    marginLeft: 'auto',
+    color: uiColors.textMuted,
+    fontSize: 12,
+  },
+  listContentContainer: {
+    paddingBottom: 24,
+  },
+  noteCard: {
+    flexDirection: 'row',
+    backgroundColor: uiColors.surface,
+    borderRadius: uiRadius.lg,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: uiColors.border,
+    overflow: 'hidden',
+  },
+  noteCardPinned: {
+    borderColor: 'rgba(255, 214, 107, 0.35)',
+  },
+  colorStripe: {
+    width: 4,
+  },
+  noteCardBody: {
+    flex: 1,
+    paddingVertical: 12,
+    paddingLeft: 14,
+    paddingRight: 8,
+  },
+  noteCardHead: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
-  noteTextContainer: {
+  noteTitle: {
     flex: 1,
-  },
-  noteTitleOnList: {
     color: uiColors.textPrimary,
     fontSize: 17,
-    fontWeight: 'bold',
-    marginBottom: 2,
+    fontWeight: '700',
     lineHeight: 23,
   },
-  noteContent: {
-    color: uiColors.textPrimary,
-    fontSize: 16,
-    lineHeight: 22,
+  pinButton: {
+    width: 32,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  noteChevronIcon: {
-    marginLeft: 4,
-    marginRight: 2,
+  notePreview: {
+    color: '#D1D1D6',
+    fontSize: 15,
+    lineHeight: 21,
+    marginTop: 2,
+    paddingRight: 6,
   },
-  noteDateText: {
-    color: uiColors.textSecondary,
-    fontSize: 11,
-  },
-  noteActions: {
+  noteFoot: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
   },
-  actionButton: {
-    marginLeft: 8,
+  noteDate: {
+    color: uiColors.textMuted,
+    fontSize: 12,
+  },
+  taskChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    backgroundColor: '#1A2230',
+  },
+  taskChipDone: {
+    backgroundColor: '#1C3A2A',
+  },
+  taskChipText: {
+    color: '#B7C2D6',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  taskChipTextDone: {
+    color: '#8FE3A8',
   },
   emptyListContainer: {
-    marginTop: 70,
+    marginTop: 50,
     alignItems: 'center',
     paddingHorizontal: 20,
   },
@@ -498,13 +789,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  statusText: {
-    textAlign: 'center',
-    color: uiColors.textMuted,
-    marginTop: 10,
-    fontSize: 12,
-    height: 20,
-  },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.6)',
@@ -512,44 +796,27 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   modalCard: {
-    backgroundColor: '#1C1C1E',
-    borderRadius: 14,
+    backgroundColor: uiColors.surface,
+    borderRadius: uiRadius.xl,
     borderWidth: 1,
     borderColor: '#33343A',
     padding: 12,
-    maxHeight: '75%',
+    maxHeight: '80%',
   },
   modalHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     marginBottom: 8,
-  },
-  modalHeaderActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  clearTrashButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#4E3131',
-    backgroundColor: '#2A2020',
-    borderRadius: 8,
-    paddingVertical: 5,
-    paddingHorizontal: 8,
-    marginRight: 8,
-  },
-  clearTrashButtonText: {
-    color: '#FF8A8A',
-    fontSize: 12,
-    fontWeight: '600',
-    marginLeft: 4,
   },
   modalTitle: {
     color: '#FFFFFF',
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: '700',
+  },
+  modalSubtitle: {
+    color: uiColors.textMuted,
+    fontSize: 12,
+    marginTop: 2,
   },
   emptyTrashText: {
     color: '#9A9AA0',
@@ -560,8 +827,8 @@ const styles = StyleSheet.create({
   trashRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#2B2B30',
-    borderRadius: 10,
+    backgroundColor: uiColors.surfaceSecondary,
+    borderRadius: uiRadius.md,
     paddingHorizontal: 10,
     paddingVertical: 8,
     marginBottom: 8,
@@ -578,11 +845,14 @@ const styles = StyleSheet.create({
   trashMeta: {
     color: '#9A9AA0',
     fontSize: 11,
-    marginTop: 2,
+    marginTop: 3,
   },
   trashPreview: {
     color: '#D1D1D6',
     fontSize: 12,
     marginTop: 2,
+  },
+  clearTrashButton: {
+    marginTop: 4,
   },
 });

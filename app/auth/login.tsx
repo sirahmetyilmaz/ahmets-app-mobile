@@ -1,20 +1,20 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Link } from 'expo-router';
 import React, { useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/AppButton';
 import { AppCard } from '@/components/ui/AppCard';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 
 export default function LoginScreen() {
   const { login, continueAsGuest, forgotPassword } = useAuth();
-  const { language, setLanguage, t } = useLanguage();
+  const { language, setLanguage, t, tx } = useLanguage();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
@@ -24,7 +24,7 @@ export default function LoginScreen() {
   const handleLogin = async () => {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !password.trim()) {
-      setErrorMessage('E-posta ve şifre alanlarını doldurun.');
+      setErrorMessage(tx('E-posta ve şifre alanlarını doldurun.', 'Please fill in the email and password fields.'));
       return;
     }
 
@@ -45,7 +45,7 @@ export default function LoginScreen() {
     try {
       await continueAsGuest();
     } catch (error: any) {
-      Alert.alert('Hata', error?.message || 'Misafir girişi başlatılamadı.');
+      Alert.alert(tx('Hata', 'Error'), error?.message || tx('Misafir girişi başlatılamadı.', 'Could not start guest session.'));
     } finally {
       setIsLoading(false);
     }
@@ -54,15 +54,18 @@ export default function LoginScreen() {
   const handleForgotPassword = async () => {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail) {
-      Alert.alert('Eksik Bilgi', 'Şifre sıfırlama için e-posta alanını doldurun.');
+      Alert.alert(tx('Eksik Bilgi', 'Missing Information'), tx('Şifre sıfırlama için e-posta alanını doldurun.', 'Enter your email address to reset your password.'));
       return;
     }
 
     setIsLoading(true);
     try {
       await forgotPassword(normalizedEmail);
-      Alert.alert('Bağlantı Gönderildi', 'Şifre sıfırlama bağlantısı e-posta adresine gönderildi.');
-    } catch {
+      Alert.alert(tx('Bağlantı Gönderildi', 'Link Sent'), tx('Şifre sıfırlama bağlantısı e-posta adresine gönderildi.', 'A password reset link has been sent to your email address.'));
+    } catch (error: unknown) {
+      // AuthContext already shows an alert for reset failures; also keep the reason
+      // visible inline under the form instead of silently swallowing it.
+      setErrorMessage(getFirebaseAuthErrorMessage('forgotPassword', error));
     } finally {
       setIsLoading(false);
     }
@@ -70,72 +73,103 @@ export default function LoginScreen() {
 
   return (
     <AppScreen contentStyle={styles.containerContent}>
-      <AppCard style={styles.card}>
-        <View style={styles.languageRow}>
-          <TouchableOpacity style={[styles.languageChip, language === 'tr' ? styles.languageChipActive : null]} onPress={() => setLanguage('tr')}>
-            <Text style={[styles.languageChipText, language === 'tr' ? styles.languageChipTextActive : null]}>TR</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.languageChip, language === 'en' ? styles.languageChipActive : null]} onPress={() => setLanguage('en')}>
-            <Text style={[styles.languageChipText, language === 'en' ? styles.languageChipTextActive : null]}>EN</Text>
-          </TouchableOpacity>
-        </View>
-        <Text style={styles.title}>{t('login_title')}</Text>
-        <Text style={styles.subtitle}>{t('login_subtitle')}</Text>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <AppCard style={styles.card}>
+            <View style={styles.languageRow}>
+              <TouchableOpacity
+                style={[styles.languageChip, language === 'tr' ? styles.languageChipActive : null]}
+                onPress={() => setLanguage('tr')}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Türkçe"
+                accessibilityState={{ selected: language === 'tr' }}
+              >
+                <Text style={[styles.languageChipText, language === 'tr' ? styles.languageChipTextActive : null]}>TR</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.languageChip, language === 'en' ? styles.languageChipActive : null]}
+                onPress={() => setLanguage('en')}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="English"
+                accessibilityState={{ selected: language === 'en' }}
+              >
+                <Text style={[styles.languageChipText, language === 'en' ? styles.languageChipTextActive : null]}>EN</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.title} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{t('login_title')}</Text>
+            <Text style={styles.subtitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{t('login_subtitle')}</Text>
 
-        <AppInput
-          style={styles.input}
-          placeholder={t('email')}
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          value={email}
-          onChangeText={(value) => {
-            setEmail(value);
-            if (errorMessage) setErrorMessage('');
-          }}
-          returnKeyType="next"
-        />
+            <AppInput
+              style={styles.input}
+              placeholder={t('email')}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              textContentType="emailAddress"
+              value={email}
+              onChangeText={(value) => {
+                setEmail(value);
+                if (errorMessage) setErrorMessage('');
+              }}
+              returnKeyType="next"
+            />
 
-        <View style={styles.passwordInputWrap}>
-          <AppInput
-            style={[styles.input, styles.passwordInput]}
-            placeholder={t('password')}
-            secureTextEntry={!isPasswordVisible}
-            value={password}
-            onChangeText={(value) => {
-              setPassword(value);
-              if (errorMessage) setErrorMessage('');
-            }}
-            returnKeyType="go"
-            onSubmitEditing={handleLogin}
-          />
-          <TouchableOpacity
-            style={styles.passwordVisibilityButton}
-            onPress={() => setIsPasswordVisible((prev) => !prev)}
-            disabled={isLoading}
-          >
-            <Ionicons name={isPasswordVisible ? 'eye-off-outline' : 'eye-outline'} size={20} color={uiColors.textSecondary} />
-          </TouchableOpacity>
-        </View>
+            <View style={styles.passwordInputWrap}>
+              <AppInput
+                style={[styles.input, styles.passwordInput]}
+                placeholder={t('password')}
+                secureTextEntry={!isPasswordVisible}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="password"
+                textContentType="password"
+                value={password}
+                onChangeText={(value) => {
+                  setPassword(value);
+                  if (errorMessage) setErrorMessage('');
+                }}
+                returnKeyType="go"
+                onSubmitEditing={handleLogin}
+              />
+              <TouchableOpacity
+                style={styles.passwordVisibilityButton}
+                onPress={() => setIsPasswordVisible((prev) => !prev)}
+                disabled={isLoading}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={isPasswordVisible ? tx('Şifreyi gizle', 'Hide password') : tx('Şifreyi göster', 'Show password')}
+              >
+                <Ionicons name={isPasswordVisible ? 'eye-off-outline' : 'eye-outline'} size={20} color={uiColors.textSecondary} />
+              </TouchableOpacity>
+            </View>
 
-        {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
+            {errorMessage ? <Text style={styles.errorText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{errorMessage}</Text> : null}
 
-        <TouchableOpacity onPress={handleForgotPassword} disabled={isLoading} style={styles.forgotPasswordWrap}>
-          <Text style={styles.forgotPasswordText}>{t('forgot_password')}</Text>
-        </TouchableOpacity>
-
-        <AppButton title={t('login_button')} onPress={handleLogin} loading={isLoading} style={styles.primaryButton} />
-        <AppButton title={t('guest_button')} onPress={handleContinueAsGuest} disabled={isLoading} variant="secondary" style={styles.secondaryButton} />
-
-        <View style={styles.footerRow}>
-          <Text style={styles.footerText}>{t('no_account')}</Text>
-          <Link href="/auth/register" asChild>
-            <TouchableOpacity>
-              <Text style={styles.linkText}> {t('register_link')}</Text>
+            <TouchableOpacity onPress={handleForgotPassword} disabled={isLoading} style={styles.forgotPasswordWrap} hitSlop={8} accessibilityRole="button">
+              <Text style={styles.forgotPasswordText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{t('forgot_password')}</Text>
             </TouchableOpacity>
-          </Link>
-        </View>
-      </AppCard>
+
+            <AppButton title={t('login_button')} onPress={handleLogin} loading={isLoading} style={styles.primaryButton} />
+            <AppButton title={t('guest_button')} onPress={handleContinueAsGuest} disabled={isLoading} variant="secondary" style={styles.secondaryButton} />
+
+            <View style={styles.footerRow}>
+              <Text style={styles.footerText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{t('no_account')}</Text>
+              <Link href="/auth/register" asChild>
+                <TouchableOpacity hitSlop={8} accessibilityRole="link">
+                  <Text style={styles.linkText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}> {t('register_link')}</Text>
+                </TouchableOpacity>
+              </Link>
+            </View>
+          </AppCard>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </AppScreen>
   );
 }
@@ -143,6 +177,14 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   containerContent: {
     justifyContent: 'center',
+  },
+  flex: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingVertical: 16,
   },
   card: {
     borderRadius: uiRadius.xl,

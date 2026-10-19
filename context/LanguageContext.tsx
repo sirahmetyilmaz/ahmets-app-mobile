@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getStorageItem, setStorageItem } from '@/utils/storage';
 
@@ -240,6 +240,40 @@ const literalTranslations: Record<string, string> = {
   'Seyahat & Polisiye': 'Travel & Crime',
 };
 
+// Exact (trimmed) full-string lookup. Substring replacement used to mangle English
+// output ("Adınız" -> "Nameınız", "Yeni Not Ekle" -> "New Note Add").
+const literalTranslationMap = new Map<string, string>(
+  Object.entries(literalTranslations).map(([tr, en]) => [tr.trim(), en]),
+);
+
+// Allows dynamic count suffixes such as "Çöp Kutusu (3)" -> "Trash (3)".
+const COUNT_SUFFIX_PATTERN = /^(.*\S)(\s*\(\d+\))$/;
+
+const translateLiteralToEnglish = (value: string): string => {
+  const trimmed = value.trim();
+  const exact = literalTranslationMap.get(trimmed);
+  if (exact !== undefined) return exact;
+  const countMatch = COUNT_SUFFIX_PATTERN.exec(trimmed);
+  if (countMatch) {
+    const base = literalTranslationMap.get(countMatch[1]);
+    if (base !== undefined) return `${base}${countMatch[2]}`;
+  }
+  return value;
+};
+
+const LANGUAGE_STORAGE_KEY = '@Settings:language';
+// Never block the UI for longer than this while reading the stored language.
+const LANGUAGE_LOAD_TIMEOUT_MS = 1500;
+
+const detectDeviceLanguage = (): AppLanguage => {
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLocaleLowerCase();
+    return locale.startsWith('tr') ? 'tr' : 'en';
+  } catch {
+    return 'tr';
+  }
+};
+
 type LanguageContextType = {
   language: AppLanguage;
   setLanguage: (language: AppLanguage) => Promise<void>;
@@ -252,47 +286,62 @@ const LanguageContext = createContext<LanguageContextType | undefined>(undefined
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<AppLanguage>('tr');
+  // Children are rendered only after the stored language is known, so English
+  // users don't see a Turkish flash. A timeout + error fallback guarantees this
+  // can never block the app.
+  const [isReady, setIsReady] = useState(false);
+  const userChoseLanguageRef = useRef(false);
 
   useEffect(() => {
+    let active = true;
+    const fallbackTimer = setTimeout(() => {
+      if (active) setIsReady(true);
+    }, LANGUAGE_LOAD_TIMEOUT_MS);
+
     const loadLanguage = async () => {
-      const stored = await getStorageItem('@Settings:language');
-      if (stored === 'tr' || stored === 'en') {
-        setLanguageState(stored);
-        return;
+      let nextLanguage: AppLanguage = 'tr';
+      try {
+        const stored = await getStorageItem(LANGUAGE_STORAGE_KEY);
+        nextLanguage = stored === 'tr' || stored === 'en' ? stored : detectDeviceLanguage();
+      } catch (error) {
+        console.warn('Dil tercihi okunamadı:', error);
+        nextLanguage = 'tr';
       }
-      const locale = Intl.DateTimeFormat().resolvedOptions().locale.toLocaleLowerCase();
-      setLanguageState(locale.startsWith('tr') ? 'tr' : 'en');
+      clearTimeout(fallbackTimer);
+      if (!active) return;
+      if (!userChoseLanguageRef.current) setLanguageState(nextLanguage);
+      setIsReady(true);
     };
-    loadLanguage();
+    void loadLanguage();
+
+    return () => {
+      active = false;
+      clearTimeout(fallbackTimer);
+    };
   }, []);
 
-  const setLanguage = async (nextLanguage: AppLanguage) => {
+  const setLanguage = useCallback(async (nextLanguage: AppLanguage) => {
+    userChoseLanguageRef.current = true;
     setLanguageState(nextLanguage);
-    await setStorageItem('@Settings:language', nextLanguage);
-  };
+    await setStorageItem(LANGUAGE_STORAGE_KEY, nextLanguage);
+  }, []);
 
-  const t = (key: string) => {
-    const value = dictionary[key];
-    if (!value) return key;
-    return value[language];
-  };
+  const value = useMemo<LanguageContextType>(() => {
+    const t = (key: string) => {
+      const entry = dictionary[key];
+      if (!entry) return key;
+      return entry[language];
+    };
+    const tx = (tr: string, en: string) => (language === 'en' ? en : tr);
+    const translateText = (text?: string | null) => {
+      if (!text) return '';
+      if (language !== 'en') return text;
+      return translateLiteralToEnglish(text);
+    };
+    return { language, setLanguage, t, tx, translateText };
+  }, [language, setLanguage]);
 
-  const tx = (tr: string, en: string) => (language === 'en' ? en : tr);
-  const translateText = (value?: string | null) => {
-    if (!value) return '';
-    if (language !== 'en') return value;
-    if (literalTranslations[value]) return literalTranslations[value];
-    let translated = value;
-    Object.entries(literalTranslations)
-      .sort((a, b) => b[0].length - a[0].length)
-      .forEach(([tr, en]) => {
-        translated = translated.split(tr).join(en);
-      });
-    return translated;
-  };
-
-  const value = useMemo(() => ({ language, setLanguage, t, tx, translateText }), [language]);
-  return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
+  return <LanguageContext.Provider value={value}>{isReady ? children : null}</LanguageContext.Provider>;
 }
 
 export function useLanguage() {

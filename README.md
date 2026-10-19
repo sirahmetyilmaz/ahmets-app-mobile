@@ -5,7 +5,7 @@ Expo ve React Native tabanlı Ahmet's App mobil uygulaması. Web uygulamasıyla 
 ## Kurulum
 
 ```powershell
-cd C:\Users\RRR\Desktop\recto
+cd C:\Users\RRR\Desktop\projects\recto
 npm install
 npx expo start
 ```

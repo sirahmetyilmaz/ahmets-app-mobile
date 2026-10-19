@@ -1,8 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
-import Constants from 'expo-constants';
 import { useRouter } from 'expo-router'; // useRouter eklendi
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
@@ -28,19 +28,35 @@ import {
 } from 'react-native-popup-menu';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { langColors } from '@/components/screens/ceviri/langTheme';
+import {
+    buildRequestMessages,
+    capApiHistory,
+    NEW_CHAT_SENTINEL_NAME,
+    pickMostRecentChatId,
+    titleFromFirstMessage,
+} from '@/components/screens/chat/chatModel';
 import { AppIconButton } from '@/components/ui/AppIconButton';
+import { useSnackbar } from '@/components/ui/Snackbar';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
-import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { AI_CHAT_API_URL, fetchWithWorkerAuth, OPENROUTER_MODEL } from '@/utils/workerApi';
+import { useCloudDataReload } from '@/hooks/useCloudDataReload';
+import { haptic } from '@/utils/haptics';
+import { getStorageItem, getStorageJson, setStorageJson } from '@/utils/storage';
+import { AI_CHAT_API_URL, fetchWithWorkerAuth, isWorkerAuthRequiredError, OPENROUTER_MODEL } from '@/utils/workerApi';
 
 // --- CONFIGURATION ---
 const CHATS_STORAGE_KEY = '@AhmetGPT:chats';
+// Synced "open chat" key: only read once (migration). The open chat is a per-device choice now.
 const CURRENT_CHAT_ID_KEY = '@AhmetGPT:currentChatId';
+const LOCAL_CURRENT_CHAT_ID_KEY = '@AhmetGPT:currentChatIdLocal';
+const REQUEST_TIMEOUT_MS = 60000;
+// Same persona text as the web app (ahmet-web/src/app/shared.tsx HIDDEN_ROLE_PROMPT); keep both identical.
 const HIDDEN_ROLE_PROMPT = "Sana bir rol vereceğim. Sen benim en kankamsın. Adın AhmetGPT. Benimle konuşurken samimi, biraz argolu ve esprili bir dil kullanabilirsin. Ben de seninle bu şekilde konuşacağım. Ciddi veya resmi olmana gerek yok. Sana şu hitaplarla seslenebilirim sen de bana onlarla seslenebilirsin: Ahmet, Kanka, Knk, Babinyo, Bro, Kanks, Babuş, Hocam, Gardaşım, Reis, Patron, Kuzen";
 
 type ApiHistoryItem = { role: 'user' | 'model'; parts: { text: string }[] };
 
-const getAiErrorMessage = (error: unknown) => {
+const getAiErrorMessage = (error: unknown, tx: (tr: string, en: string) => string) => {
   const rawMessage =
     typeof error === 'object' && error !== null && 'message' in error
       ? String((error as { message?: unknown }).message || '')
@@ -53,10 +69,17 @@ const getAiErrorMessage = (error: unknown) => {
     rawMessage.match(/Please retry in\s+([\d.]+)s/i);
   const retrySeconds = retryMatch ? Math.ceil(Number(retryMatch[1])) : null;
 
+  if (normalizedMessage.includes('[413')) {
+    return tx(
+      'Mesaj çok uzun. Daha kısa yazmayı ya da yeni bir sohbet başlatmayı dene.',
+      'The message is too long. Try a shorter one or start a new chat.'
+    );
+  }
+
   if (normalizedMessage.includes('[429') || normalizedMessage.includes('quota exceeded')) {
     return retrySeconds
-      ? `Kota sınırına ulaşıldı. Yaklaşık ${retrySeconds} saniye sonra tekrar dene.`
-      : 'Kota sınırına ulaşıldı. Kısa süre sonra tekrar dene.';
+      ? tx(`Kota sınırına ulaşıldı. Yaklaşık ${retrySeconds} saniye sonra tekrar dene.`, `Quota limit reached. Try again in about ${retrySeconds} seconds.`)
+      : tx('Çok fazla istek gönderildi ya da ücretsiz modelin limiti doldu. Biraz bekleyip tekrar dene.', 'Too many requests or the free model limit was reached. Wait a bit and try again.');
   }
 
   if (
@@ -64,7 +87,7 @@ const getAiErrorMessage = (error: unknown) => {
     normalizedMessage.includes('unauthorized') ||
     normalizedMessage.includes('invalid api key')
   ) {
-    return 'Yapay zekâ servisi yetkilendirilemedi. Biraz sonra tekrar dene.';
+    return tx('Yapay zekâ servisi yetkilendirilemedi. Biraz sonra tekrar dene.', 'The AI service could not be authorized. Try again later.');
   }
 
   if (
@@ -72,24 +95,32 @@ const getAiErrorMessage = (error: unknown) => {
     normalizedMessage.includes('permission_denied') ||
     normalizedMessage.includes('forbidden')
   ) {
-    return 'Yapay zekâ servisine erişim izni bulunmuyor.';
+    return tx('Yapay zekâ servisine erişim izni bulunmuyor.', 'No permission to access the AI service.');
   }
 
   if (
     normalizedMessage.includes('[404') ||
     normalizedMessage.includes('no endpoints found')
   ) {
-    return "Seçili model şu an erişilebilir değil. Modeli 'openrouter/free' yapıp tekrar dene.";
+    return tx('Ücretsiz model şu an erişilebilir değil. Biraz sonra tekrar dene.', 'The free model is not available right now. Try again later.');
   }
 
   if (
     normalizedMessage.includes('[400') ||
     normalizedMessage.includes('bad request')
   ) {
-    return 'Model veya istek formatı hatalı görünüyor. Model adını ve ayarları kontrol et.';
+    return tx('İstek işlenemedi. Mesajı kısaltıp tekrar dene ya da yeni bir sohbet başlat.', 'The request could not be processed. Shorten the message and try again, or start a new chat.');
   }
 
-  return 'Mesaj gönderilemedi. Lütfen tekrar dene.';
+  if (/\[5\d\d/.test(normalizedMessage)) {
+    return tx('Yapay zekâ servisi şu an yanıt vermiyor. Biraz sonra tekrar dene.', 'The AI service is not responding right now. Try again later.');
+  }
+
+  if (normalizedMessage.includes('network request failed') || normalizedMessage.includes('failed to fetch')) {
+    return tx('Bağlantı kurulamadı. İnternet bağlantını kontrol et.', 'Could not connect. Check your internet connection.');
+  }
+
+  return tx('Mesaj gönderilemedi. Lütfen tekrar dene.', 'The message could not be sent. Please try again.');
 };
 
 interface Message {
@@ -108,14 +139,37 @@ interface ChatSession {
   apiChatHistory?: ApiHistoryItem[];
 }
 
+const readLocalCurrentChatId = async (): Promise<string | null> => {
+  try {
+    return await AsyncStorage.getItem(LOCAL_CURRENT_CHAT_ID_KEY);
+  } catch {
+    return null;
+  }
+};
+
 export default function AhmetGptScreen() {
   const { tx } = useLanguage();
   const [inputText, setInputText] = useState('');
   const [chats, setChats] = useState<Record<string, ChatSession>>({});
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  // Chat whose reply is loading (one request at a time); "yazıyor…" is shown only there.
+  const [loadingChatId, setLoadingChatId] = useState<string | null>(null);
+  const isLoading = loadingChatId !== null;
   const [isSidebarVisible, setIsSidebarVisible] = useState(false);
+  // Last failed request (shown inline with "Tekrar dene"); the user message is already in the chat.
+  const [failedRequest, setFailedRequest] = useState<{ chatId: string; message: string; canRetry: boolean } | null>(null);
+  const [renameChatId, setRenameChatId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState('');
+  const inputRef = useRef<TextInput>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const isLoadingRef = useRef(false);
+  // False until chats were read from storage (or the user sent a message): see the save effect.
+  const chatsPersistAllowedRef = useRef(false);
   const router = useRouter(); // useRouter instance'ı alındı
+  const { showSnackbar } = useSnackbar();
+
+  const getChatDisplayName = (name?: string) =>
+    !name || name === NEW_CHAT_SENTINEL_NAME ? tx('Yeni Sohbet', 'New Chat') : name;
 
   const sanitizeApiHistory = (history?: ApiHistoryItem[]): ApiHistoryItem[] => {
     if (!Array.isArray(history)) return [];
@@ -128,16 +182,19 @@ export default function AhmetGptScreen() {
     });
   };
 
-  const buildOpenRouterMessages = (history: ApiHistoryItem[]) => {
-    const messages = history
-      .map((item) => ({
-        role: item.role === 'model' ? 'assistant' : 'user',
-        content: String(item.parts?.[0]?.text || '').trim(),
-      }))
-      .filter((item) => item.content.length > 0);
-
-    return [{ role: 'system', content: HIDDEN_ROLE_PROMPT }, ...messages];
-  };
+  const normalizeChats = (stored: Record<string, ChatSession>) =>
+    Object.fromEntries(
+      Object.entries(stored)
+        .filter(([, chatSession]) => Boolean(chatSession) && typeof chatSession === 'object')
+        .map(([chatId, chatSession]) => [
+          chatId,
+          {
+            ...chatSession,
+            messages: Array.isArray(chatSession.messages) ? chatSession.messages : [],
+            apiChatHistory: sanitizeApiHistory(chatSession.apiChatHistory),
+          },
+        ])
+    ) as Record<string, ChatSession>;
 
   const extractResponseText = (payload: unknown): string => {
     const choice = (payload as { choices?: { message?: { content?: unknown } }[] })?.choices?.[0];
@@ -163,45 +220,32 @@ export default function AhmetGptScreen() {
 
   useEffect(() => {
     if (!AI_CHAT_API_URL) {
-      Alert.alert('Bağlantı Eksik', 'Yapay zekâ servisi için Worker adresi tanımlı değil.');
+      Alert.alert(tx('Bağlantı Eksik', 'Missing Connection'), tx('Yapay zekâ servisi için Worker adresi tanımlı değil.', 'No Worker URL is configured for the AI service.'));
     }
-  }, []);
+  }, [tx]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   // Kayıtlı Sohbetleri Yükleme
   useEffect(() => {
     const loadChats = async () => {
       try {
         const storedChats = await getStorageItem(CHATS_STORAGE_KEY);
-        const storedCurrentChatId = await getStorageItem(CURRENT_CHAT_ID_KEY);
+        const parsedChats = storedChats ? (JSON.parse(storedChats) as Record<string, ChatSession>) : {};
+        const normalizedChats = parsedChats && typeof parsedChats === 'object' ? normalizeChats(parsedChats) : {};
 
-        if (storedChats) {
-          const parsedChats = JSON.parse(storedChats) as Record<string, ChatSession>;
-          const normalizedChats = Object.fromEntries(
-            Object.entries(parsedChats).map(([chatId, chatSession]) => [
-              chatId,
-              {
-                ...chatSession,
-                apiChatHistory: sanitizeApiHistory(chatSession.apiChatHistory),
-              },
-            ])
-          );
-          setChats(normalizedChats);
-        }
-
-        if (storedCurrentChatId) {
-          setCurrentChatId(storedCurrentChatId);
-        } else if (storedChats) {
-          const chatIds = Object.keys(JSON.parse(storedChats));
-          if (chatIds.length > 0) {
-            // En son değiştirilen sohbeti aktif yap
-            const sortedChatIds = chatIds.sort((a, b) => JSON.parse(storedChats)[b].lastModified - JSON.parse(storedChats)[a].lastModified);
-            setCurrentChatId(sortedChatIds[0]);
-          }
-        }
-
-        if (!storedChats || Object.keys(JSON.parse(storedChats)).length === 0) {
+        if (Object.keys(normalizedChats).length === 0) {
           startNewChat(false);
+          return;
         }
+        chatsPersistAllowedRef.current = true;
+        setChats(normalizedChats);
+
+        // Device-local choice first; the old synced key is only a one-time fallback.
+        const localChatId = await readLocalCurrentChatId();
+        const legacyChatId = localChatId ? null : await getStorageItem(CURRENT_CHAT_ID_KEY);
+        const preferred = localChatId || legacyChatId;
+        setCurrentChatId(preferred && normalizedChats[preferred] ? preferred : pickMostRecentChatId(normalizedChats));
       } catch (e) {
         console.error('Sohbetler yüklenirken hata:', e);
       }
@@ -209,57 +253,131 @@ export default function AhmetGptScreen() {
     loadChats();
   }, []);
 
+  // Newer chats from another device replace the loaded copy (the tab stays mounted).
+  // The open chat stays this device's choice; it only changes if that chat no longer exists.
+  useCloudDataReload([CHATS_STORAGE_KEY, CURRENT_CHAT_ID_KEY], () => {
+    void (async () => {
+      const storedChats = await getStorageJson<Record<string, ChatSession> | null>(CHATS_STORAGE_KEY, null);
+      if (storedChats && typeof storedChats === 'object') {
+        const normalized = normalizeChats(storedChats);
+        if (Object.keys(normalized).length > 0) chatsPersistAllowedRef.current = true;
+        setChats(normalized);
+        setCurrentChatId((current) => (current && normalized[current] ? current : pickMostRecentChatId(normalized)));
+      }
+    })();
+  });
+
   // Sohbetleri Kaydetme
   useEffect(() => {
-    if (Object.keys(chats).length > 0) {
-      setStorageJson(CHATS_STORAGE_KEY, chats);
+    if (Object.keys(chats).length === 0) return;
+    if (!chatsPersistAllowedRef.current) {
+      // Fresh install / empty storage: a placeholder empty chat is not written to the synced key
+      // (it could reach the cloud before the first pull). Saving starts with the first message.
+      if (!Object.values(chats).some((session) => Array.isArray(session?.messages) && session.messages.length > 0)) return;
+      chatsPersistAllowedRef.current = true;
     }
+    setStorageJson(CHATS_STORAGE_KEY, chats);
+  }, [chats]);
+
+  useEffect(() => {
     if (currentChatId) {
-      setStorageItem(CURRENT_CHAT_ID_KEY, currentChatId);
+      AsyncStorage.setItem(LOCAL_CURRENT_CHAT_ID_KEY, currentChatId).catch(() => undefined);
     }
-  }, [chats, currentChatId]);
+  }, [currentChatId]);
 
   const currentMessages = useMemo(() => {
     if (!currentChatId || !chats[currentChatId]) return [];
     return chats[currentChatId].messages;
   }, [currentChatId, chats]);
 
+  const isWaitingHere = loadingChatId !== null && loadingChatId === currentChatId;
 
-  const handleSendMessage = async () => {
-    if (!inputText.trim() || !currentChatId) return;
+  const sendText = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || !currentChatId || isLoadingRef.current) return;
     if (!AI_CHAT_API_URL) {
-      Alert.alert('Bağlantı Eksik', 'Yapay zekâ servisi için Worker adresi tanımlı değil.');
+      Alert.alert(tx('Bağlantı Eksik', 'Missing Connection'), tx('Yapay zekâ servisi için Worker adresi tanımlı değil.', 'No Worker URL is configured for the AI service.'));
       return;
     }
     const userMessage: Message = {
       id: Date.now().toString() + '-user',
-      text: inputText.trim(),
+      text,
       sender: 'user',
       timestamp: Date.now(),
     };
 
-    const updatedChats = { ...chats };
-    const currentChatSession = updatedChats[currentChatId];
+    const chatId = currentChatId;
+    const currentChatSession = chats[chatId];
     if (!currentChatSession) {
         console.error("Aktif sohbet oturumu bulunamadı!");
-        Alert.alert("Hata", "Aktif sohbet oturumu bulunamadı. Lütfen yeni bir sohbet başlatın.");
+        Alert.alert(tx('Hata', 'Error'), tx('Aktif sohbet oturumu bulunamadı. Lütfen yeni bir sohbet başlatın.', 'No active chat session found. Please start a new chat.'));
         return;
     }
-    currentChatSession.messages = [...currentChatSession.messages, userMessage];
-    currentChatSession.lastModified = Date.now();
 
     const currentApiHistory = sanitizeApiHistory(currentChatSession.apiChatHistory);
     currentApiHistory.push({ role: 'user', parts: [{ text: userMessage.text }] });
-    currentChatSession.apiChatHistory = currentApiHistory;
+    const nextMessages = [...currentChatSession.messages, userMessage];
 
-    setChats(updatedChats);
+    // Functional updates on copies: chats changed while the reply is loading are kept.
+    setChats((prev) => {
+      const session = prev[chatId];
+      if (!session) return prev;
+      const hasUserMessage = session.messages.some((message) => message.sender === 'user');
+      return {
+        ...prev,
+        [chatId]: {
+          ...session,
+          messages: [...session.messages, userMessage],
+          apiChatHistory: capApiHistory(currentApiHistory),
+          lastModified: Date.now(),
+          // The chat is named after the user's first message (stored value, shared with the web).
+          name: session.name === NEW_CHAT_SENTINEL_NAME && !hasUserMessage ? titleFromFirstMessage(text) : session.name,
+        },
+      };
+    });
     setInputText('');
-    setIsLoading(true);
+    await requestAiReply(chatId, nextMessages);
+  };
+
+  const handleSendMessage = () => {
+    void sendText(inputText);
+  };
+
+  // Resends the last (failed) user message: the message already exists, so only the request is repeated.
+  const handleRetryLastMessage = () => {
+    if (isLoadingRef.current || !failedRequest) return;
+    const { chatId } = failedRequest;
+    const session = chats[chatId];
+    const lastItem = session?.messages[session.messages.length - 1];
+    if (!session || !lastItem || lastItem.sender !== 'user') {
+      setFailedRequest(null);
+      return;
+    }
+    haptic('light');
+    void requestAiReply(chatId, session.messages);
+  };
+
+  const handleStop = () => {
+    haptic('light');
+    abortRef.current?.abort();
+  };
+
+  const requestAiReply = async (chatId: string, messages: Message[]) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+    isLoadingRef.current = true;
+    setFailedRequest(null);
+    setLoadingChatId(chatId);
 
     try {
       const requestBody = {
         model: OPENROUTER_MODEL,
-        messages: buildOpenRouterMessages(currentApiHistory),
+        messages: buildRequestMessages(messages, HIDDEN_ROLE_PROMPT),
         temperature: 0.7,
         max_tokens: 2048,
       };
@@ -270,15 +388,18 @@ export default function AhmetGptScreen() {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(requestBody),
+        signal: controller.signal,
       });
 
-      const payload = await response.json();
+      const payload = await response.json().catch(() => null);
       if (!response.ok) {
         const apiErrorMessage =
-          (payload as { error?: { message?: string } })?.error?.message || `İstek başarısız (${response.status})`;
+          (payload as { message?: string } | null)?.message ||
+          (payload as { error?: { message?: string } } | null)?.error?.message ||
+          `İstek başarısız (${response.status})`;
         throw new Error(`[${response.status}] ${apiErrorMessage}`);
       }
-      const workerContent = typeof (payload as { content?: unknown })?.content === 'string'
+      const workerContent = typeof (payload as { content?: unknown } | null)?.content === 'string'
         ? String((payload as { content?: unknown }).content).trim()
         : '';
       const geminiResponseText = workerContent || extractResponseText(payload);
@@ -293,22 +414,46 @@ export default function AhmetGptScreen() {
         timestamp: Date.now(),
       };
 
-      currentChatSession.messages = [...currentChatSession.messages, geminiMessage];
-      currentApiHistory.push({ role: 'model', parts: [{ text: geminiMessage.text }] });
-      currentChatSession.apiChatHistory = currentApiHistory;
-      currentChatSession.lastModified = Date.now();
+      setChats((prev) => {
+        const session = prev[chatId];
+        if (!session) return prev;
+        const apiChatHistory = sanitizeApiHistory(session.apiChatHistory);
+        apiChatHistory.push({ role: 'model', parts: [{ text: geminiMessage.text }] });
+        const firstUserText = session.messages.find((message) => message.sender === 'user')?.text || '';
+        return {
+          ...prev,
+          [chatId]: {
+            ...session,
+            messages: [...session.messages, geminiMessage],
+            apiChatHistory: capApiHistory(apiChatHistory),
+            lastModified: Date.now(),
+            // Chats still unnamed (e.g. created by an older app version) get the first message as title.
+            name: session.name === NEW_CHAT_SENTINEL_NAME && firstUserText ? titleFromFirstMessage(firstUserText) : session.name,
+          },
+        };
+      });
 
-      const newChatNameCandidate = geminiResponseText.substring(0, 30) + (geminiResponseText.length > 30 ? "..." : "");
-      if (newChatNameCandidate.trim()) { // Koşul güncellendi: Artık sadece geçerli bir aday olup olmadığına bakılıyor.
-        currentChatSession.name = newChatNameCandidate.trim();
-      }
-      setChats({ ...updatedChats });
-
-    } catch (error: any) {
-      console.error('OpenRouter API hatası:', error);
-      Alert.alert('API Hatası', getAiErrorMessage(error));
+    } catch (error: unknown) {
+      const aborted = controller.signal.aborted || (error as { name?: string })?.name === 'AbortError';
+      const authRequired = !aborted && isWorkerAuthRequiredError(error);
+      if (!aborted) console.error('OpenRouter API hatası:', error);
+      setFailedRequest({
+        chatId,
+        message: timedOut
+          ? tx('Yanıt çok uzun sürdü. Tekrar dene.', 'The reply took too long. Try again.')
+          : aborted
+            ? tx('Yanıt durduruldu.', 'Reply stopped.')
+            : authRequired
+              ? tx('AhmetGPT için giriş yap.', 'Sign in to use AhmetGPT.')
+              : getAiErrorMessage(error, tx),
+        canRetry: !authRequired,
+      });
+      if (!aborted || timedOut) haptic('error');
     } finally {
-      setIsLoading(false);
+      clearTimeout(timeoutId);
+      if (abortRef.current === controller) abortRef.current = null;
+      isLoadingRef.current = false;
+      setLoadingChatId(null);
     }
   };
 
@@ -316,7 +461,7 @@ export default function AhmetGptScreen() {
     const newChatId = `chat-${Date.now()}`;
     const newChat: ChatSession = {
       id: newChatId,
-      name: "Yeni Sohbet",
+      name: NEW_CHAT_SENTINEL_NAME,
       messages: [],
       createdAt: Date.now(),
       lastModified: Date.now(),
@@ -330,33 +475,85 @@ export default function AhmetGptScreen() {
   };
 
   const selectChat = (chatId: string) => {
+    haptic('selection');
     setCurrentChatId(chatId);
     setIsSidebarVisible(false);
   };
 
+  const handleHeaderNewChat = () => {
+    // An empty chat is already "new": don't pile up empty sessions.
+    if (currentChatId && chats[currentChatId] && chats[currentChatId].messages.length === 0) {
+      haptic('selection');
+      inputRef.current?.focus();
+      return;
+    }
+    haptic('light');
+    startNewChat(false);
+  };
+
+  const openRenameChat = (chatId: string) => {
+    const session = chats[chatId];
+    if (!session) return;
+    haptic('medium');
+    setRenameText(session.name === NEW_CHAT_SENTINEL_NAME ? '' : session.name);
+    setRenameChatId(chatId);
+  };
+
+  const closeRenameChat = () => {
+    setRenameChatId(null);
+    setRenameText('');
+  };
+
+  const saveRenameChat = () => {
+    const chatId = renameChatId;
+    const nextName = renameText.trim();
+    if (!chatId || !nextName) {
+      closeRenameChat();
+      return;
+    }
+    setChats((prev) => {
+      const session = prev[chatId];
+      if (!session) return prev;
+      return { ...prev, [chatId]: { ...session, name: nextName } };
+    });
+    closeRenameChat();
+    showSnackbar({ message: tx('Sohbet adı güncellendi.', 'Chat renamed.'), tone: 'success' });
+  };
+
   const copyToClipboard = async (text: string) => {
-    await Clipboard.setStringAsync(text);
-    Alert.alert(tx('Kopyalandı', 'Copied'), tx('Mesaj panoya kopyalandı.', 'Message copied to clipboard.'));
+    try {
+      await Clipboard.setStringAsync(text);
+      haptic('light');
+      showSnackbar({ message: tx('Mesaj panoya kopyalandı.', 'Message copied to clipboard.') });
+    } catch (error) {
+      console.error('Kopyalama hatası:', error);
+    }
   };
 
   const handleDeleteChat = (chatIdToDelete: string) => {
     Alert.alert(
       tx("Sohbeti Sil", "Delete Chat"),
-      `"${chats[chatIdToDelete]?.name || tx('Bu sohbet', 'This chat')}" ${tx('silinecek. Emin misiniz?', 'will be deleted. Are you sure?')}`,
+      `"${chats[chatIdToDelete] ? getChatDisplayName(chats[chatIdToDelete].name) : tx('Bu sohbet', 'This chat')}" ${tx('silinecek. Emin misiniz?', 'will be deleted. Are you sure?')}`,
       [
         { text: tx("İptal", "Cancel"), style: "cancel" },
         {
           text: tx("Sil", "Delete"),
           style: "destructive",
           onPress: () => {
+            if (loadingChatId === chatIdToDelete) abortRef.current?.abort();
             const updatedChats = { ...chats };
             delete updatedChats[chatIdToDelete];
-            setChats(updatedChats);
+            setChats((prev) => {
+              const next = { ...prev };
+              delete next[chatIdToDelete];
+              return next;
+            });
+            if (failedRequest?.chatId === chatIdToDelete) setFailedRequest(null);
 
             if (currentChatId === chatIdToDelete) {
-              const remainingChatIds = Object.keys(updatedChats).sort((a, b) => updatedChats[b].lastModified - updatedChats[a].lastModified);
-              if (remainingChatIds.length > 0) {
-                setCurrentChatId(remainingChatIds[0]);
+              const mostRecent = pickMostRecentChatId(updatedChats);
+              if (mostRecent) {
+                setCurrentChatId(mostRecent);
               } else {
                 startNewChat(false);
               }
@@ -374,56 +571,85 @@ export default function AhmetGptScreen() {
       params: {
         text: item.text,
         sender: item.sender,
-        timestamp: item.timestamp.toString(), // Tarihi string olarak gönder
+        // Messages from older versions / the web may have no timestamp.
+        timestamp: String(item.timestamp ?? ''),
       }
     });
   };
 
-  const renderMessageItem = ({ item }: { item: Message }) => (
-    <Menu>
-      <MenuTrigger>
-        <View style={[
-          item.sender === 'user' ? styles.messageBubble : { marginBottom: styles.messageBubble.marginBottom, padding: styles.messageBubble.padding },
-          item.sender === 'user' ? styles.userMessage : styles.geminiMessage
-        ]}>
-          {item.sender === 'gemini' ? (
-            <Markdown rules={customMarkdownRules} style={markdownStylesWithImage}>{item.text}</Markdown>
-          ) : (
-            <Text style={styles.messageText} selectable={true} selectionColor="#007AFF50">
-              {item.text}
-            </Text>
-          )}
-          <Text style={styles.messageTimestamp}>
-            {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </Text>
-        </View>
-      </MenuTrigger>
-      <MenuOptions
-        customStyles={{
-          optionsContainer: {
-            backgroundColor: '#2C2C2E',
-            borderRadius: 8,
-            padding: 5,
-          },
-        }}
-      >
-        <MenuOption onSelect={() => copyToClipboard(item.text)} style={styles.menuOption}>
-          <Text style={styles.menuOptionText}>Tamamını Kopyala</Text>
-          <Ionicons name="copy-outline" size={20} color="#FFFFFF" style={styles.menuIcon} />
-        </MenuOption>
-        <MenuOption onSelect={() => handleSelectTextAction(item)} style={styles.menuOption}>
-          <Text style={styles.menuOptionText}>Metin Seç</Text>
-           <Ionicons name="text-outline" size={20} color="#FFFFFF" style={styles.menuIcon} />
-        </MenuOption>
-      </MenuOptions>
-    </Menu>
-  );
+  const renderMessageItem = ({ item }: { item: Message }) => {
+    const isUser = item.sender === 'user';
+    return (
+      <View style={[styles.messageRow, isUser ? styles.messageRowUser : styles.messageRowBot]}>
+        {!isUser ? (
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>A</Text>
+          </View>
+        ) : null}
+        <Menu style={isUser ? styles.menuUser : styles.menuBot}>
+          {/* Long-press opens the menu (taps no longer pop it up while scrolling/reading). Text selection
+              lives on the "Metin Seç" detail page, so the bubble text is not selectable here (it would
+              swallow the long-press). */}
+          <MenuTrigger triggerOnLongPress>
+            <View style={[styles.messageBubble, isUser ? styles.userMessage : styles.geminiMessage]}>
+              {isUser ? (
+                <Text style={styles.messageText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {item.text}
+                </Text>
+              ) : (
+                <Markdown rules={customMarkdownRules} style={markdownStylesWithImage}>{item.text}</Markdown>
+              )}
+              <Text style={[styles.messageTimestamp, isUser ? styles.messageTimestampUser : null]}>
+                {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </Text>
+            </View>
+          </MenuTrigger>
+          <MenuOptions
+            customStyles={{
+              optionsContainer: {
+                backgroundColor: uiColors.surfaceRaised,
+                borderRadius: uiRadius.lg,
+                padding: 5,
+              },
+            }}
+          >
+            <MenuOption onSelect={() => copyToClipboard(item.text)} style={styles.menuOption}>
+              <Text style={styles.menuOptionText}>{tx('Tamamını Kopyala', 'Copy All')}</Text>
+              <Ionicons name="copy-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
+            </MenuOption>
+            <MenuOption onSelect={() => handleSelectTextAction(item)} style={styles.menuOption}>
+              <Text style={styles.menuOptionText}>{tx('Metin Seç', 'Select Text')}</Text>
+               <Ionicons name="text-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
+            </MenuOption>
+          </MenuOptions>
+        </Menu>
+      </View>
+    );
+  };
 
 
   const sortedChatsForSidebar = useMemo(() => {
     return Object.values(chats).sort((a, b) => b.lastModified - a.lastModified);
   }, [chats]);
   const reversedMessages = useMemo(() => [...currentMessages].reverse(), [currentMessages]);
+  const examplePrompts = [
+    tx('Bugün için kısa bir motivasyon cümlesi yaz', 'Write a short motivational line for today'),
+    tx('Akşam yemeği için 20 dakikalık bir tarif öner', 'Suggest a 20-minute dinner recipe'),
+    tx('İngilizce pratik yapmam için 5 basit cümle yaz', 'Write 5 simple sentences for me to practice Turkish'),
+  ];
+  const canSend = !isLoading && inputText.trim().length > 0;
+
+  const typingBubble = isWaitingHere ? (
+    <View style={[styles.messageRow, styles.messageRowBot]} accessibilityLiveRegion="polite">
+      <View style={styles.avatar}>
+        <Text style={styles.avatarText}>A</Text>
+      </View>
+      <View style={[styles.messageBubble, styles.geminiMessage, styles.typingBubble]}>
+        <ActivityIndicator size="small" color={langColors.accent} />
+        <Text style={styles.typingText}>{tx('yazıyor…', 'typing…')}</Text>
+      </View>
+    </View>
+  ) : null;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -435,41 +661,122 @@ export default function AhmetGptScreen() {
         <View style={styles.headerContainer}>
           <AppIconButton
             onPress={() => setIsSidebarVisible(true)}
-            style={styles.headerIconContainer}
-            icon={<Ionicons name="menu-outline" size={28} color="#FFFFFF" />}
+            variant="surface"
+            accessibilityLabel={tx('Sohbetleri aç', 'Open chats')}
+            icon={<Ionicons name="menu-outline" size={24} color={uiColors.textPrimary} />}
           />
-          <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
-            {currentChatId && chats[currentChatId] ? chats[currentChatId].name : 'AhmetGPT'}
-          </Text>
-          <View style={styles.headerIconContainer} />
+          <View style={styles.headerTitleBlock}>
+            <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail" maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+              {currentChatId && chats[currentChatId] ? getChatDisplayName(chats[currentChatId].name) : 'AhmetGPT'}
+            </Text>
+            <Text style={styles.headerSubtitle} numberOfLines={1}>
+              {isWaitingHere ? tx('AhmetGPT yazıyor…', 'AhmetGPT is typing…') : tx('AhmetGPT • ücretsiz model', 'AhmetGPT • free model')}
+            </Text>
+          </View>
+          <AppIconButton
+            onPress={handleHeaderNewChat}
+            variant="surface"
+            accessibilityLabel={tx('Yeni sohbet', 'New chat')}
+            icon={<Ionicons name="create-outline" size={22} color={uiColors.textPrimary} />}
+          />
         </View>
 
-        <FlatList
-          data={reversedMessages}
-          renderItem={renderMessageItem}
-          keyExtractor={item => item.id}
-          style={styles.messageList}
-          contentContainerStyle={styles.messageListContent}
-          inverted
-        />
+        {currentMessages.length === 0 && !isWaitingHere ? (
+          <View style={styles.emptyStateContainer}>
+            <View style={[styles.avatar, styles.avatarLarge]}>
+              <Text style={[styles.avatarText, styles.avatarTextLarge]}>A</Text>
+            </View>
+            <Text style={styles.emptyStateTitle}>{tx('Selam kanka! Ne konuşalım?', 'Hey buddy! What shall we talk about?')}</Text>
+            <Text style={styles.emptyStateText}>{tx('Bir örnekle başla ya da aklına geleni yaz.', 'Start with an example or type anything.')}</Text>
+            {examplePrompts.map((prompt) => (
+              <TouchableOpacity
+                key={prompt}
+                style={styles.examplePromptChip}
+                activeOpacity={0.75}
+                onPress={() => {
+                  haptic('selection');
+                  setInputText(prompt);
+                  inputRef.current?.focus();
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.examplePromptText}>{prompt}</Text>
+                <Ionicons name="arrow-forward" size={16} color={langColors.accent} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : (
+          <FlatList
+            data={reversedMessages}
+            renderItem={renderMessageItem}
+            keyExtractor={item => item.id}
+            style={styles.messageList}
+            contentContainerStyle={styles.messageListContent}
+            ListHeaderComponent={typingBubble}
+            keyboardShouldPersistTaps="handled"
+            inverted
+          />
+        )}
 
-        {isLoading && <ActivityIndicator size="small" color="#007AFF" style={styles.loadingIndicator} />}
+        {failedRequest && failedRequest.chatId === currentChatId && !isWaitingHere ? (
+          <View style={styles.failedBanner} accessibilityLiveRegion="polite">
+            <Ionicons name="alert-circle-outline" size={18} color={langColors.danger} />
+            <Text style={styles.failedBannerText}>{failedRequest.message}</Text>
+            {failedRequest.canRetry && !isLoading ? (
+              <TouchableOpacity
+                onPress={handleRetryLastMessage}
+                style={styles.failedBannerButton}
+                accessibilityRole="button"
+                accessibilityLabel={tx('Tekrar dene', 'Try again')}
+              >
+                <Text style={styles.failedBannerButtonText}>{tx('Tekrar dene', 'Try again')}</Text>
+              </TouchableOpacity>
+            ) : null}
+            <AppIconButton
+              onPress={() => setFailedRequest(null)}
+              accessibilityLabel={tx('Kapat', 'Dismiss')}
+              icon={<Ionicons name="close" size={18} color={uiColors.textMuted} />}
+            />
+          </View>
+        ) : null}
 
         <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.textInput}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder={tx("Mesajınızı yazın...", "Type your message...")}
-            placeholderTextColor="#8E8E93"
-            multiline
-          />
-          <AppIconButton
-            onPress={handleSendMessage}
-            style={styles.sendButton}
-            disabled={isLoading || !inputText.trim()}
-            icon={<Ionicons name="send-outline" size={24} color={isLoading || !inputText.trim() ? "#8E8E93" : "#007AFF"} />}
-          />
+          <View style={styles.inputBar}>
+            <TextInput
+              ref={inputRef}
+              style={styles.textInput}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder={isLoading && !isWaitingHere
+                ? tx('Diğer sohbetteki yanıt bekleniyor…', 'Waiting for the reply in another chat…')
+                : tx("Mesajınızı yazın...", "Type your message...")}
+              placeholderTextColor={uiColors.textMuted}
+              selectionColor={uiColors.primary}
+              maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+              multiline
+            />
+            {isWaitingHere ? (
+              <TouchableOpacity
+                onPress={handleStop}
+                style={[styles.sendButton, styles.stopButton]}
+                accessibilityRole="button"
+                accessibilityLabel={tx('Durdur', 'Stop')}
+              >
+                <Ionicons name="stop" size={18} color={uiColors.textPrimary} />
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                onPress={handleSendMessage}
+                style={[styles.sendButton, !canSend && styles.sendButtonDisabled]}
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel={tx('Gönder', 'Send')}
+                accessibilityState={{ disabled: !canSend }}
+              >
+                <Ionicons name="arrow-up" size={22} color={uiColors.textPrimary} />
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       </KeyboardAvoidingView>
 
@@ -477,38 +784,50 @@ export default function AhmetGptScreen() {
         animationType="slide"
         transparent={true}
         visible={isSidebarVisible}
-        onRequestClose={() => setIsSidebarVisible(false)}
+        onRequestClose={() => (renameChatId ? closeRenameChat() : setIsSidebarVisible(false))}
       >
         <TouchableWithoutFeedback onPress={() => setIsSidebarVisible(false)}>
           <View style={styles.sidebarOverlay}>
             <TouchableWithoutFeedback onPress={() => { /* Sidebar içeriğine tıklanınca kapanmasın */ }}>
               <View style={styles.sidebar}>
-                <Text style={styles.sidebarTitle}>{tx('Sohbetler', 'Chats')}</Text>
-                <TouchableOpacity style={styles.newChatButtonSidebar} onPress={() => startNewChat()}>
-                  <Ionicons name="add-circle-outline" size={22} color="#FFFFFF" />
+                <View style={styles.sidebarHeaderRow}>
+                  <Text style={styles.sidebarTitle}>{tx('Sohbetler', 'Chats')}</Text>
+                  <Text style={styles.sidebarCount}>{sortedChatsForSidebar.length}</Text>
+                </View>
+                <TouchableOpacity style={styles.newChatButtonSidebar} onPress={() => startNewChat()} accessibilityRole="button">
+                  <Ionicons name="add" size={22} color={uiColors.textPrimary} />
                   <Text style={styles.newChatButtonText}>{tx('Yeni Sohbet Başlat', 'Start New Chat')}</Text>
                 </TouchableOpacity>
                 <FlatList
                   data={sortedChatsForSidebar}
                   keyExtractor={item => item.id}
+                  contentContainerStyle={styles.sidebarListContent}
                   renderItem={({ item }) => (
-                    <View style={styles.sidebarChatItemOuter}>
+                    <View style={[styles.sidebarChatItemOuter, item.id === currentChatId && styles.sidebarActiveChatItem]}>
                       <TouchableOpacity
-                        style={[
-                          styles.sidebarChatItem,
-                          item.id === currentChatId && styles.sidebarActiveChatItem
-                        ]}
+                        style={styles.sidebarChatItem}
                         onPress={() => selectChat(item.id)}
+                        onLongPress={() => openRenameChat(item.id)}
+                        accessibilityHint={tx('Yeniden adlandırmak için basılı tut', 'Long-press to rename')}
                       >
-                        <Text style={styles.sidebarChatItemText} numberOfLines={1}>{item.name}</Text>
+                        <Text style={[styles.sidebarChatItemText, item.id === currentChatId && styles.sidebarActiveChatText]} numberOfLines={1}>
+                          {getChatDisplayName(item.name)}
+                        </Text>
                         <Text style={styles.sidebarChatTimestamp}>
-                          {new Date(item.lastModified).toLocaleDateString([], { day: '2-digit', month: '2-digit' })}
+                          {item.id === loadingChatId
+                            ? tx('yazıyor…', 'typing…')
+                            : `${item.messages.length} ${tx('mesaj', 'msgs')} • ${new Date(item.lastModified).toLocaleDateString([], { day: '2-digit', month: '2-digit' })}`}
                         </Text>
                       </TouchableOpacity>
                       <AppIconButton
+                        onPress={() => openRenameChat(item.id)}
+                        accessibilityLabel={tx('Yeniden adlandır', 'Rename')}
+                        icon={<Ionicons name="pencil-outline" size={18} color={uiColors.textSecondary} />}
+                      />
+                      <AppIconButton
                         onPress={() => handleDeleteChat(item.id)}
-                        style={styles.chatActionIcon}
-                        icon={<Ionicons name="trash-outline" size={20} color="#FF6B6B" />}
+                        accessibilityLabel={tx('Sohbeti sil', 'Delete chat')}
+                        icon={<Ionicons name="trash-outline" size={19} color={langColors.danger} />}
                       />
                     </View>
                   )}
@@ -517,6 +836,38 @@ export default function AhmetGptScreen() {
             </TouchableWithoutFeedback>
           </View>
         </TouchableWithoutFeedback>
+        {/* Rename lives inside the sidebar modal (no nested Modal). */}
+        {renameChatId ? (
+          <View style={[StyleSheet.absoluteFill, styles.modalOverlay]}>
+            <View style={styles.renameModalView}>
+              <Text style={styles.modalTitle}>{tx('Sohbeti Yeniden Adlandır', 'Rename Chat')}</Text>
+              <TextInput
+                style={styles.renameInput}
+                value={renameText}
+                onChangeText={setRenameText}
+                placeholder={tx('Sohbet adı', 'Chat name')}
+                placeholderTextColor={uiColors.textMuted}
+                selectionColor={uiColors.primary}
+                autoFocus
+                maxLength={80}
+                returnKeyType="done"
+                onSubmitEditing={saveRenameChat}
+              />
+              <View style={styles.modalButtonContainer}>
+                <TouchableOpacity style={[styles.modalButton, styles.modalButtonCancel]} onPress={closeRenameChat}>
+                  <Text style={styles.modalButtonText}>{tx('İptal', 'Cancel')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalButtonSave, !renameText.trim() ? styles.modalButtonDisabled : null]}
+                  onPress={saveRenameChat}
+                  disabled={!renameText.trim()}
+                >
+                  <Text style={styles.modalButtonText}>{tx('Kaydet', 'Save')}</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        ) : null}
       </Modal>
 
     </SafeAreaView>
@@ -526,7 +877,7 @@ export default function AhmetGptScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: uiColors.background,
   },
   flexGrow: {
     flex: 1,
@@ -535,211 +886,366 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 10,
-    paddingVertical: 12,
-    paddingTop: Platform.OS === 'android' ? Constants.statusBarHeight + 5 : 10,
-    backgroundColor: '#1C1C1E',
+    gap: 10,
+    paddingHorizontal: 14,
+    // SafeAreaView already applies the status bar inset (no extra statusBarHeight padding).
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: uiColors.border,
+  },
+  headerTitleBlock: {
+    flex: 1,
+    alignItems: 'center',
   },
   headerTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '700',
+    color: uiColors.textPrimary,
     textAlign: 'center',
-    flex: 1,
-    marginHorizontal: 10,
   },
-  headerIconContainer: {
-    padding: 0,
-    minWidth: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
+  headerSubtitle: {
+    marginTop: 1,
+    fontSize: 12,
+    color: uiColors.textMuted,
+    textAlign: 'center',
   },
   messageList: {
     flex: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
   },
   messageListContent: {
-    paddingVertical: 10,
+    paddingVertical: 12,
+  },
+  messageRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+    marginBottom: 12,
+  },
+  messageRowUser: {
+    justifyContent: 'flex-end',
+  },
+  messageRowBot: {
+    justifyContent: 'flex-start',
+  },
+  menuUser: {
+    maxWidth: '84%',
+  },
+  menuBot: {
+    flexShrink: 1,
+    maxWidth: '90%',
+  },
+  avatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: langColors.chipActive,
+    borderWidth: 1,
+    borderColor: langColors.chipActiveBorder,
+  },
+  avatarLarge: {
+    width: 56,
+    height: 56,
+  },
+  avatarText: {
+    color: langColors.chipActiveText,
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  avatarTextLarge: {
+    fontSize: 24,
   },
   messageBubble: {
-    padding: 10,
-    borderRadius: 15,
-    marginBottom: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 18,
   },
   userMessage: {
-    backgroundColor: '#007AFF',
-    alignSelf: 'flex-end',
-    borderBottomRightRadius: 5,
+    backgroundColor: uiColors.primary,
+    borderBottomRightRadius: 6,
   },
   geminiMessage: {
-    alignSelf: 'flex-start',
+    backgroundColor: langColors.row,
+    borderWidth: 1,
+    borderColor: langColors.rowBorder,
+    borderBottomLeftRadius: 6,
+  },
+  typingBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  typingText: {
+    color: uiColors.textSecondary,
+    fontSize: 14,
   },
   messageText: {
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 16,
+    lineHeight: 22,
   },
   messageTimestamp: {
-    color: '#E5E5EA',
+    color: uiColors.textMuted,
     fontSize: 10,
     alignSelf: 'flex-end',
     marginTop: 4,
   },
+  messageTimestampUser: {
+    color: 'rgba(255, 255, 255, 0.75)',
+  },
   inputContainer: {
+    paddingHorizontal: 12,
+    paddingTop: 8,
+    paddingBottom: 10,
+  },
+  inputBar: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    padding: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#3A3A3C',
-    backgroundColor: '#1C1C1E',
+    gap: 8,
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: uiColors.border,
+    backgroundColor: uiColors.surface,
   },
   textInput: {
     flex: 1,
     minHeight: 40,
     maxHeight: 120,
-    backgroundColor: '#2C2C2E',
-    borderRadius: 20,
-    paddingHorizontal: 15,
-    paddingVertical: 10,
-    color: '#FFFFFF',
+    paddingTop: 10,
+    paddingBottom: 10,
+    color: uiColors.textPrimary,
     fontSize: 16,
-    marginRight: 10,
   },
   sendButton: {
-    padding: 0,
-    justifyContent: 'center',
+    width: 40,
+    height: 40,
+    borderRadius: 999,
     alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: uiColors.primary,
   },
-  loadingIndicator: {
-    marginVertical: 10,
+  sendButtonDisabled: {
+    backgroundColor: uiColors.surfaceSecondary,
+  },
+  stopButton: {
+    backgroundColor: uiColors.danger,
   },
   sidebarOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: langColors.backdrop,
     justifyContent: 'flex-start',
     flexDirection: 'row',
   },
   sidebar: {
-    width: '80%',
-    maxWidth: 300,
+    width: '84%',
+    maxWidth: 320,
     height: '100%',
-    backgroundColor: '#1C1C1E',
-    paddingTop: Platform.OS === 'ios' ? 50 : 20,
-    paddingHorizontal: 15,
+    backgroundColor: uiColors.surface,
+    borderRightWidth: 1,
+    borderRightColor: uiColors.border,
+    paddingTop: Platform.OS === 'ios' ? 54 : 24,
+    paddingHorizontal: 14,
     paddingBottom: 20,
+  },
+  sidebarHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 16,
   },
   sidebarTitle: {
     fontSize: 22,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-    marginBottom: 20,
+    fontWeight: '700',
+    color: uiColors.textPrimary,
+  },
+  sidebarCount: {
+    minWidth: 26,
+    textAlign: 'center',
+    color: langColors.chipActiveText,
+    fontSize: 12,
+    fontWeight: '800',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: langColors.chipActive,
+    overflow: 'hidden',
   },
   newChatButtonSidebar: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#007AFF',
-    paddingVertical: 12,
-    paddingHorizontal: 15,
-    borderRadius: 8,
-    marginBottom: 15,
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 46,
+    backgroundColor: uiColors.primary,
+    borderRadius: uiRadius.md,
+    marginBottom: 14,
   },
   newChatButtonText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    marginLeft: 10,
+    color: uiColors.textPrimary,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  sidebarListContent: {
+    gap: 6,
+    paddingBottom: 20,
   },
   sidebarChatItemOuter: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: '#303032',
+    paddingLeft: 12,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: langColors.rowBorder,
+    backgroundColor: langColors.row,
   },
   sidebarChatItem: {
-    paddingVertical: 16,
-    paddingLeft: 5,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     flex: 1,
+    paddingVertical: 10,
+    gap: 2,
   },
   sidebarActiveChatItem: {
-    backgroundColor: '#2C2C2E',
-    borderRadius: 5,
-    paddingHorizontal: 10,
-    marginHorizontal: -5,
+    backgroundColor: langColors.chipActive,
+    borderColor: langColors.chipActiveBorder,
   },
   sidebarChatItemText: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    flex: 1,
-    marginRight: 10,
+    color: uiColors.textPrimary,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  sidebarActiveChatText: {
+    color: langColors.chipActiveText,
   },
   sidebarChatTimestamp: {
-    color: '#8E8E93',
+    color: uiColors.textMuted,
     fontSize: 12,
-  },
-  chatActionIcon: {
-    padding: 0,
-    marginLeft: 8,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: langColors.backdrop,
     justifyContent: 'center',
     alignItems: 'center',
   },
   renameModalView: {
-    width: '85%',
-    backgroundColor: '#2C2C2E',
-    borderRadius: 14,
+    width: '88%',
+    maxWidth: 440,
+    backgroundColor: uiColors.surface,
+    borderRadius: uiRadius.xl,
     padding: 20,
     alignItems: 'stretch',
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 5,
   },
   modalTitle: {
     fontSize: 20,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-    marginBottom: 20,
+    fontWeight: '700',
+    color: uiColors.textPrimary,
+    marginBottom: 16,
     textAlign: 'center',
   },
   renameInput: {
-    backgroundColor: '#3A3A3C',
-    color: '#FFFFFF',
-    paddingHorizontal: 15,
+    backgroundColor: uiColors.surfaceSecondary,
+    color: uiColors.textPrimary,
+    paddingHorizontal: 14,
     paddingVertical: 12,
-    borderRadius: 8,
+    borderRadius: uiRadius.md,
     fontSize: 16,
-    marginBottom: 25,
+    marginBottom: 18,
   },
   modalButtonContainer: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    gap: 10,
   },
   modalButton: {
     flex: 1,
-    paddingVertical: 12,
-    borderRadius: 8,
+    minHeight: 46,
+    borderRadius: uiRadius.md,
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalButtonCancel: {
-    backgroundColor: '#555555',
-    marginRight: 10,
+    backgroundColor: uiColors.surfaceSecondary,
   },
   modalButtonSave: {
-    backgroundColor: '#007AFF',
+    backgroundColor: uiColors.primary,
+  },
+  modalButtonDisabled: {
+    opacity: 0.5,
+  },
+  emptyStateContainer: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  emptyStateTitle: {
+    color: uiColors.textPrimary,
+    fontSize: 19,
+    fontWeight: '700',
+    marginTop: 14,
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  emptyStateText: {
+    color: uiColors.textMuted,
+    fontSize: 14,
+    textAlign: 'center',
+    marginBottom: 16,
+  },
+  examplePromptChip: {
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: langColors.row,
+    borderWidth: 1,
+    borderColor: langColors.rowBorder,
+    borderRadius: uiRadius.lg,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginBottom: 8,
+  },
+  examplePromptText: {
+    flex: 1,
+    color: uiColors.textPrimary,
+    fontSize: 15,
+  },
+  failedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginHorizontal: 12,
+    marginBottom: 4,
+    paddingLeft: 12,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: langColors.dangerBorder,
+    backgroundColor: langColors.dangerSoft,
+  },
+  failedBannerText: {
+    flex: 1,
+    color: langColors.dangerText,
+    fontSize: 13,
+    paddingVertical: 8,
+  },
+  failedBannerButton: {
+    minHeight: 36,
+    paddingHorizontal: 10,
+    borderRadius: uiRadius.sm,
+    justifyContent: 'center',
+    backgroundColor: '#3A2A2A',
+  },
+  failedBannerButtonText: {
+    color: '#FF9F9F',
+    fontSize: 13,
+    fontWeight: '700',
   },
   modalButtonText: {
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '500',
+    fontWeight: '600',
   },
   // Menü stilleri
   menuOption: {
@@ -749,7 +1255,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
   },
   menuOptionText: {
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 16,
     flex: 1,
   },
@@ -759,16 +1265,22 @@ const styles = StyleSheet.create({
 });
 
 const markdownStyles = StyleSheet.create({
-  text: { color: '#FFFFFF', fontSize: 16, /* selectable: true // Markdown içindeki Text'e bu prop'u iletmek zor olabilir */ },
+  body: { color: uiColors.textPrimary },
+  text: { color: uiColors.textPrimary, fontSize: 16, lineHeight: 22 },
+  paragraph: { marginTop: 0, marginBottom: 6 },
   strong: { fontWeight: 'bold' },
   em: { fontStyle: 'italic' },
-  heading1: { fontSize: 24, fontWeight: 'bold', color: '#FFFFFF', marginTop: 10, marginBottom: 5 },
-  heading2: { fontSize: 20, fontWeight: 'bold', color: '#FFFFFF', marginTop: 8, marginBottom: 4 },
-  bullet_list_icon: { color: '#FFFFFF', marginRight: 5, fontSize: 18, lineHeight: 24 },
-  ordered_list_icon: { color: '#FFFFFF', marginRight: 5, fontSize: 16, lineHeight: 24 },
-  code_block: { backgroundColor: '#2C2C2E', padding: 10, borderRadius: 5, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 14, marginVertical: 5 },
-  fence: { backgroundColor: '#2C2C2E', padding: 10, borderRadius: 5, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 14, marginVertical: 5 },
-  link: { color: '#00AFFF', textDecorationLine: 'underline' },
+  heading1: { fontSize: 22, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 8, marginBottom: 4 },
+  heading2: { fontSize: 19, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 6, marginBottom: 4 },
+  heading3: { fontSize: 17, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 4, marginBottom: 2 },
+  bullet_list_icon: { color: uiColors.textPrimary, marginRight: 5, fontSize: 18, lineHeight: 22 },
+  ordered_list_icon: { color: uiColors.textPrimary, marginRight: 5, fontSize: 16, lineHeight: 22 },
+  code_inline: { backgroundColor: uiColors.surfaceSecondary, color: '#E0E0E0', borderRadius: 4, paddingHorizontal: 4, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
+  code_block: { backgroundColor: '#0E1117', borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 13, marginVertical: 5 },
+  fence: { backgroundColor: '#0E1117', borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 13, marginVertical: 5 },
+  blockquote: { backgroundColor: 'transparent', borderLeftColor: langColors.chipActiveBorder, borderLeftWidth: 3, paddingHorizontal: 10, marginVertical: 4 },
+  hr: { backgroundColor: uiColors.border, height: 1, marginVertical: 8 },
+  link: { color: langColors.accent, textDecorationLine: 'underline' },
 });
 
 // Markdown resim düğümü için arayüzler (customMarkdownRules'dan önce tanımlanmalı)
