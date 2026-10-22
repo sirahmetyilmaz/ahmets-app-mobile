@@ -603,22 +603,52 @@ export type DebtExpense = {
   installments?: number;
 };
 
+/** A payment made towards one statement (`forMonth` = that statement's month index). */
+export type DebtPayment = {
+  id: string;
+  amount: number;
+  date: string;
+  forMonth: number;
+  note?: string;
+};
+
 export type DebtCard = {
   id: string;
   name: string;
   limit: number;
+  /** Opening balance (from before payments were tracked), added to the statement of `carriedMonth`. */
   carriedBalance?: number;
+  /** Statement month the opening balance belongs to; older data without it uses the open statement. */
+  carriedMonth?: number;
   /** Hesap kesim günü (1–31). */
   statementDay?: number;
   /** Son ödeme günü (1–31). */
   dueDay?: number;
+  /** Owner profile; missing = the account owner ("Ben"). */
+  personId?: string;
   expenses: DebtExpense[];
+  payments?: DebtPayment[];
 };
+
+/** A profile whose cards are tracked in this account (e.g. a friend). */
+export type DebtPerson = { id: string; name: string };
 
 export type DebtPlannerState = {
   cards: DebtCard[];
   plannedPayments?: Record<string, number>;
+  people?: DebtPerson[];
 };
+
+export const DEFAULT_PERSON_ID = 'me';
+
+export const cardPersonId = (card: Pick<DebtCard, 'personId'>) => card.personId || DEFAULT_PERSON_ID;
+
+/** All profiles, the account owner first (named "Ben" unless renamed). */
+export function plannerPeople(state: Pick<DebtPlannerState, 'people'>): DebtPerson[] {
+  const stored = state.people || [];
+  const me = stored.find((person) => person.id === DEFAULT_PERSON_ID);
+  return [{ ...(me || {}), id: DEFAULT_PERSON_ID, name: me?.name || 'Ben' }, ...stored.filter((person) => person.id !== DEFAULT_PERSON_ID)];
+}
 
 export const DEBT_TEXT_MAX = 80;
 
@@ -639,7 +669,12 @@ export type CardPeriodLine = { expense: DebtExpense; share: number; installmentN
 export type CardPeriodResult = {
   monthIndex: number;
   lines: CardPeriodLine[];
+  /** Opening balance entered on the card (only in the statement of its month). */
   carried: number;
+  /** Unpaid rest of the previous statements (+ interest and taxes), from recorded payments. */
+  carriedIn: number;
+  /** Overpayment of earlier statements that lowers this one (0 or positive). */
+  creditIn: number;
   expenseTotal: number;
   statementDebt: number;
   /** New installment charges for the months after `monthIndex` (index 0 = next month). */
@@ -648,9 +683,44 @@ export type CardPeriodResult = {
   /** Statement debt + all later installment shares (what blocks the limit). */
   usedLimit: number;
   availableLimit: number;
+  /** Payments recorded for this statement. */
+  payments: DebtPayment[];
+  paidTotal: number;
+  /** Statement debt still unpaid after the recorded payments. */
+  remaining: number;
+  /** Paid more than the statement: carried as credit to the next one. */
+  overpaid: number;
+  dueDate: string | null;
+  /** True once the due date passed: the remaining debt has moved to the next statement. */
+  duePassed: boolean;
+  /** What moves to the next statement if nothing more is paid (remaining + interest + taxes). */
+  carryOut: NextMonthResult | null;
+  /** Payments are tracked from this statement on (earlier ones count as paid). */
+  tracked: boolean;
 };
 
-export function calcCardPeriod(card: DebtCard, monthIndex: number, currentMonthIndex: number, horizon = PAYOFF_MAX_MONTHS): CardPeriodResult {
+/** Optional context for chaining statements through recorded payments. */
+export type CardChainContext = { today: string; rule: MinPaymentRule; tiers: RateTier[] };
+
+const MAX_CHAIN_MONTHS = 240;
+
+const paymentsFor = (card: DebtCard, monthIndex: number) => (card.payments || []).filter((payment) => payment.forMonth === monthIndex);
+
+/** First statement with a recorded payment; statements before it are treated as paid in full. */
+export function firstTrackedMonth(card: DebtCard): number | null {
+  const months = (card.payments || []).map((payment) => payment.forMonth);
+  return months.length ? Math.min(...months) : null;
+}
+
+/** Due date passed (no due day: one full statement period later). */
+export function isStatementDuePassed(card: DebtCard, monthIndex: number, today: string): boolean {
+  const due = dueDateForStatement(card, monthIndex);
+  if (due) return today > due;
+  return currentStatementMonthIndex(card, today) > monthIndex + 1;
+}
+
+/** Statement charges of one month without any carry-over from earlier statements. */
+function basePeriod(card: DebtCard, monthIndex: number, currentMonthIndex: number, horizon: number) {
   const lines: CardPeriodLine[] = [];
   const futureCharges = new Array<number>(horizon).fill(0);
   let futureTotal = 0;
@@ -669,23 +739,93 @@ export function calcCardPeriod(card: DebtCard, monthIndex: number, currentMonthI
       }
     });
   }
-  // The carried balance belongs to the statement that is open right now, not to past/future months.
-  const carried = monthIndex === currentMonthIndex ? roundMoney(Math.max(0, card.carriedBalance || 0)) : 0;
-  const expenseTotal = sumMoney(lines.map((line) => line.share));
-  const statementDebt = roundMoney(expenseTotal + carried);
-  const futureInstallmentTotal = roundMoney(futureTotal);
-  const usedLimit = roundMoney(statementDebt + futureInstallmentTotal);
+  // The opening balance belongs to its own statement (older data: the statement open right now).
+  const anchor = typeof card.carriedMonth === 'number' ? card.carriedMonth : currentMonthIndex;
+  const carried = monthIndex === anchor ? roundMoney(Math.max(0, card.carriedBalance || 0)) : 0;
+  return { lines, futureCharges, futureTotal: roundMoney(futureTotal), carried, expenseTotal: sumMoney(lines.map((line) => line.share)) };
+}
+
+/** One statement's outcome: what is still owed and what moves on (interest + taxes when unpaid). */
+function settleStatement(debt: number, paid: number, limit: number, ctx: CardChainContext) {
+  if (debt <= 0 || paid >= debt) return { remaining: 0, overpaid: roundMoney(Math.max(0, paid - Math.max(0, debt)) + Math.max(0, -debt)), carryOut: null as NextMonthResult | null };
+  const minimum = calcMinimumPayment(debt, limit, ctx.rule).amount;
+  const tier = pickRateTier(ctx.tiers, debt).tier;
+  const carryOut = calcNextMonth({ debt, payment: paid, minPayment: minimum, tier });
+  return { remaining: carryOut.remaining, overpaid: 0, carryOut };
+}
+
+/**
+ * Balance moved into `monthIndex` from earlier statements: from the first statement with a recorded
+ * payment on, each statement whose due date passed passes on its unpaid rest + interest + taxes
+ * (or its overpayment as credit). Positive = debt, negative = credit.
+ */
+function chainBalanceInto(card: DebtCard, monthIndex: number, currentMonthIndex: number, ctx: CardChainContext): number {
+  const first = firstTrackedMonth(card);
+  if (first === null || monthIndex <= first) return 0;
+  let balance = 0;
+  for (let month = Math.max(first, monthIndex - MAX_CHAIN_MONTHS); month < monthIndex; month += 1) {
+    const base = basePeriod(card, month, currentMonthIndex, 0);
+    const debt = roundMoney(balance + base.carried + base.expenseTotal);
+    const paid = sumMoney(paymentsFor(card, month).map((payment) => payment.amount));
+    if (!isStatementDuePassed(card, month, ctx.today)) {
+      // Not due yet: nothing moves on (the user can still pay); only an overpayment carries as credit.
+      balance = paid > Math.max(0, debt) ? -roundMoney(paid - Math.max(0, debt)) : 0;
+      continue;
+    }
+    const settled = settleStatement(debt, paid, card.limit, ctx);
+    balance = settled.carryOut ? settled.carryOut.nextBalance : -settled.overpaid;
+  }
+  return roundMoney(balance);
+}
+
+export function calcCardPeriod(card: DebtCard, monthIndex: number, currentMonthIndex: number, horizon = PAYOFF_MAX_MONTHS, ctx?: CardChainContext): CardPeriodResult {
+  const base = basePeriod(card, monthIndex, currentMonthIndex, horizon);
+  const chained = ctx ? chainBalanceInto(card, monthIndex, currentMonthIndex, ctx) : 0;
+  const carriedIn = Math.max(0, chained);
+  const creditIn = Math.max(0, -chained);
+  const lines = base.lines;
+  const futureCharges = base.futureCharges;
+  const carried = base.carried;
+  const expenseTotal = base.expenseTotal;
+  // Negative when an earlier overpayment is larger than this statement's charges.
+  const rawDebt = roundMoney(expenseTotal + carried + chained);
+  const statementDebt = roundMoney(Math.max(0, rawDebt));
+  const futureInstallmentTotal = base.futureTotal;
+  const payments = paymentsFor(card, monthIndex);
+  const paidTotal = sumMoney(payments.map((payment) => payment.amount));
+  const first = firstTrackedMonth(card);
+  const settled = ctx
+    ? settleStatement(rawDebt, paidTotal, card.limit, ctx)
+    : { remaining: roundMoney(Math.max(0, statementDebt - paidTotal)), overpaid: roundMoney(Math.max(0, paidTotal - rawDebt)), carryOut: null };
+  // Paid parts no longer block the limit.
+  const usedLimit = roundMoney(Math.max(0, statementDebt - paidTotal) + futureInstallmentTotal);
   return {
     monthIndex,
     lines,
     carried,
+    carriedIn,
+    creditIn,
     expenseTotal,
     statementDebt,
     futureCharges,
     futureInstallmentTotal,
     usedLimit,
     availableLimit: roundMoney(card.limit - usedLimit),
+    payments,
+    paidTotal,
+    remaining: settled.remaining,
+    overpaid: settled.overpaid,
+    dueDate: dueDateForStatement(card, monthIndex),
+    duePassed: ctx ? isStatementDuePassed(card, monthIndex, ctx.today) : false,
+    carryOut: settled.carryOut,
+    tracked: first !== null && monthIndex >= first,
   };
+}
+
+/** Statement month a payment made on `isoDate` usually pays: the last statement cut before it. */
+export function defaultPaymentMonth(card: Pick<DebtCard, 'statementDay'>, isoDate: string): number | null {
+  const index = statementMonthIndex(isoDate, card.statementDay);
+  return index === null ? null : index - 1;
 }
 
 export function currentStatementMonthIndex(card: Pick<DebtCard, 'statementDay'>, today: string): number {
@@ -876,6 +1016,10 @@ const toExpenseDateOrNull = (value: unknown): string | null => {
   return withTime && isValidIsoDate(withTime[1]) ? withTime[1] : null;
 };
 
+// Sane statement-month range (year 2000 … 2199) for stored month indexes.
+const MIN_MONTH_INDEX = 2000 * 12;
+const MAX_MONTH_INDEX = 2200 * 12 - 1;
+
 const toDayOrUndefined = (value: unknown): number | undefined => {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 31 ? parsed : undefined;
@@ -942,7 +1086,56 @@ export function normalizeDebtPlanner(value: unknown): DebtPlannerState {
     const dueDay = toDayOrUndefined(card.dueDay);
     if (dueDay) normalizedCard.dueDay = dueDay;
     else delete normalizedCard.dueDay;
+    const carriedMonth = Number(card.carriedMonth);
+    if (Number.isInteger(carriedMonth) && carriedMonth >= MIN_MONTH_INDEX && carriedMonth <= MAX_MONTH_INDEX) normalizedCard.carriedMonth = carriedMonth;
+    else delete normalizedCard.carriedMonth;
+    const personId = typeof card.personId === 'string' ? card.personId.trim().slice(0, 80) : '';
+    if (personId && personId !== DEFAULT_PERSON_ID) normalizedCard.personId = personId;
+    else delete normalizedCard.personId;
+
+    const seenPaymentIds = new Set<string>();
+    const payments: DebtPayment[] = [];
+    (Array.isArray(card.payments) ? card.payments : []).forEach((entry, paymentIndex) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+      const payment = entry as Record<string, unknown>;
+      const amount = toExpenseAmountOrNull(payment.amount);
+      const date = toExpenseDateOrNull(payment.date);
+      if (amount === null || amount <= 0 || !date) return;
+      const storedMonth = Number(payment.forMonth);
+      const forMonth = Number.isInteger(storedMonth) && storedMonth >= MIN_MONTH_INDEX && storedMonth <= MAX_MONTH_INDEX
+        ? storedMonth
+        : defaultPaymentMonth(normalizedCard, date);
+      if (forMonth === null) return;
+      let paymentId = typeof payment.id === 'string' && payment.id.trim() ? payment.id.trim().slice(0, 80) : `${id}-p${paymentIndex + 1}`;
+      while (seenPaymentIds.has(paymentId)) paymentId = `${paymentId}-x`;
+      seenPaymentIds.add(paymentId);
+      const normalizedPayment = { ...(payment as object), id: paymentId, amount, date, forMonth } as DebtPayment;
+      const note = typeof payment.note === 'string' ? cleanText(payment.note, '') : '';
+      if (note) normalizedPayment.note = note;
+      else delete normalizedPayment.note;
+      payments.push(normalizedPayment);
+    });
+    if (payments.length) normalizedCard.payments = payments;
+    else delete normalizedCard.payments;
     cards.push(normalizedCard);
+  });
+
+  const seenPeople = new Set<string>();
+  const people: DebtPerson[] = [];
+  (Array.isArray(raw.people) ? raw.people : []).forEach((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    const person = entry as Record<string, unknown>;
+    const personId = typeof person.id === 'string' ? person.id.trim().slice(0, 80) : '';
+    if (!personId || seenPeople.has(personId)) return;
+    seenPeople.add(personId);
+    people.push({ ...(person as object), id: personId, name: cleanText(person.name, personId === DEFAULT_PERSON_ID ? 'Ben' : 'Kişi') } as DebtPerson);
+  });
+  // A card of a profile that is missing from the list (e.g. list edited elsewhere) keeps a visible owner.
+  cards.forEach((card) => {
+    if (card.personId && !seenPeople.has(card.personId)) {
+      seenPeople.add(card.personId);
+      people.push({ id: card.personId, name: 'Kişi' });
+    }
   });
 
   const plannedPayments: Record<string, number> = {};
@@ -953,7 +1146,10 @@ export function normalizeDebtPlanner(value: unknown): DebtPlannerState {
       if (parsed !== null) plannedPayments[cardId] = parsed;
     });
   }
-  return { ...(raw as object), cards, plannedPayments } as DebtPlannerState;
+  const result = { ...(raw as object), cards, plannedPayments } as DebtPlannerState;
+  if (people.length) result.people = people;
+  else delete result.people;
+  return result;
 }
 
 export type PlannerSummary = {

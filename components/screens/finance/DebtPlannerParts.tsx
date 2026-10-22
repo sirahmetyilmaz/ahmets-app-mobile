@@ -8,8 +8,10 @@ import {
   calcCardPeriod,
   calcMinimumPayment,
   calcNextMonth,
+  cardPersonId,
   createId,
   currentStatementMonthIndex,
+  DEFAULT_PERSON_ID,
   daysInMonth,
   dueDateForStatement,
   formatIsoDateTr,
@@ -20,9 +22,12 @@ import {
   pickRateTier,
   simulatePayoff,
   toIsoDate,
+  type CardChainContext,
   type CardRateInfo,
   type DebtCard,
   type DebtExpense,
+  type DebtPayment,
+  type DebtPerson,
   type PayoffResult,
 } from '@/components/screens/finance/financeMath';
 import {
@@ -71,21 +76,79 @@ const isoToDate = (iso: string) => {
   return parsed ? new Date(parsed.year, parsed.month - 1, parsed.day, 12) : new Date();
 };
 
-export type CardFormValues = { name: string; limit: number; carriedBalance: number | null; statementDay: number | null; dueDay: number | null };
+export const chainContext = (info: CardRateInfo, today: string): CardChainContext => ({ today, rule: info.minPaymentRule, tiers: info.tiers });
 
-export function applyCardValues(card: DebtCard, values: CardFormValues): DebtCard {
+export type CardFormValues = { name: string; limit: number; carriedBalance: number | null; statementDay: number | null; dueDay: number | null; personId: string };
+
+// Same rules as the web app (DebtPlannerPage.applyCardValues).
+export function applyCardValues(card: DebtCard, values: CardFormValues, today: string): DebtCard {
   const next: DebtCard = { ...card, name: values.name, limit: values.limit };
-  if (values.carriedBalance && values.carriedBalance > 0) next.carriedBalance = values.carriedBalance;
-  else delete next.carriedBalance;
+  if (values.personId && values.personId !== DEFAULT_PERSON_ID) next.personId = values.personId;
+  else delete next.personId;
   if (values.statementDay) next.statementDay = values.statementDay;
   else delete next.statementDay;
   if (values.dueDay) next.dueDay = values.dueDay;
   else delete next.dueDay;
+  if (values.carriedBalance && values.carriedBalance > 0) {
+    // Pinned to the statement it was entered for, so it does not follow every new month.
+    if (values.carriedBalance !== card.carriedBalance || card.carriedMonth === undefined) {
+      next.carriedMonth = currentStatementMonthIndex(next, today);
+    }
+    next.carriedBalance = values.carriedBalance;
+  } else {
+    delete next.carriedBalance;
+    delete next.carriedMonth;
+  }
   return next;
 }
 
-export function CardFormModal({ visible, initial, onClose, onSave }: { visible: boolean; initial: DebtCard | null; onClose: () => void; onSave: (values: CardFormValues) => void }) {
+export function PersonFormModal({ initial, isRename, onClose, onSave }: { initial: string; isRename: boolean; onClose: () => void; onSave: (name: string) => void }) {
   const { tx } = useLanguage();
+  const [name, setName] = useState(initial);
+  const [submitted, setSubmitted] = useState(false);
+  const error = name.trim() ? undefined : tx('İsim gerekli.', 'Name is required.');
+  const submit = () => {
+    setSubmitted(true);
+    if (error) return;
+    onSave(name.trim().replace(/\s+/g, ' ').slice(0, 40));
+  };
+  return (
+    <Modal visible animationType="fade" transparent onRequestClose={onClose}>
+      <KeyboardAvoidingView style={localStyles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={localStyles.modalCard}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={localStyles.modalContent}>
+            <FText style={localStyles.modalTitle} accessibilityRole="header">{isRename ? tx('Adını değiştir', 'Rename') : tx('Kişi ekle', 'Add person')}</FText>
+            <Field
+              label={tx('İsim', 'Name')}
+              hint={isRename ? undefined : tx('Kartlarını ve ödemelerini bu kişi adına ayrı takip edersin. Veriler senin hesabında durur.', "Track this person's cards and payments separately. Data stays in your account.")}
+              error={submitted ? error : undefined}
+              value={name}
+              maxLength={40}
+              onChangeText={setName}
+              placeholder={tx('Örn: Mehmet', 'Ex: Alex')}
+              autoFocus
+            />
+            <View style={fStyles.buttonRow}>
+              <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" onPress={onClose} style={fStyles.buttonFlex} />
+              <AppButton title={tx('Kaydet', 'Save')} onPress={submit} style={fStyles.buttonFlex} />
+            </View>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+export function CardFormModal({ visible, initial, people, defaultPersonId, onClose, onSave }: {
+  visible: boolean;
+  initial: DebtCard | null;
+  people: DebtPerson[];
+  defaultPersonId: string;
+  onClose: () => void;
+  onSave: (values: CardFormValues) => void;
+}) {
+  const { tx } = useLanguage();
+  const [personId, setPersonId] = useState(initial ? cardPersonId(initial) : defaultPersonId);
   const [name, setName] = useState(initial?.name || '');
   const [limit, setLimit] = useState(amountText(initial?.limit || null));
   const [carried, setCarried] = useState(amountText(initial?.carriedBalance));
@@ -103,7 +166,7 @@ export function CardFormModal({ visible, initial, onClose, onSave }: { visible: 
   const submit = () => {
     setSubmitted(true);
     if (nameError || limitError || limitValue.value === null || carriedValue.error || statementValue.error || dueValue.error) return;
-    onSave({ name: name.trim().slice(0, 80), limit: limitValue.value, carriedBalance: carriedValue.value, statementDay: statementValue.value, dueDay: dueValue.value });
+    onSave({ name: name.trim().slice(0, 80), limit: limitValue.value, carriedBalance: carriedValue.value, statementDay: statementValue.value, dueDay: dueValue.value, personId });
   };
 
   return (
@@ -123,14 +186,22 @@ export function CardFormModal({ visible, initial, onClose, onSave }: { visible: 
               </View>
             </View>
             <Field
-              label={tx('Devreden bakiye (opsiyonel, TL)', 'Carried balance (optional, TL)')}
-              hint={tx('Önceki aydan kalan, açık ekstreye eklenecek borç.', 'Unpaid amount from last month, added to the open statement.')}
+              label={tx('Başlangıç devreden borcu (opsiyonel, TL)', 'Opening carried balance (optional, TL)')}
+              hint={tx('Ödemelerini girmeye başlamadan önceki aydan kalan borç; açık ekstreye eklenir. Sonraki aylarda devreden tutar ödemelerinden otomatik hesaplanır.', 'Balance from before you started entering payments; added to the open statement. Later carry-overs are calculated from your payments.')}
               error={carriedValue.error}
               value={carried}
               onChangeText={setCarried}
               keyboardType="decimal-pad"
               placeholder={tx('Örn: 2.500', 'Ex: 2500')}
             />
+            {people.length > 1 ? (
+              <View style={fStyles.field}>
+                <FText style={fStyles.fieldLabel}>{tx('Kimin kartı?', 'Whose card?')}</FText>
+                <ChipRow>
+                  {people.map((person) => <Chip key={person.id} label={person.name} active={personId === person.id} onPress={() => setPersonId(person.id)} />)}
+                </ChipRow>
+              </View>
+            ) : null}
             <View style={fStyles.buttonRow}>
               <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" onPress={onClose} style={fStyles.buttonFlex} />
               <AppButton title={tx('Kaydet', 'Save')} onPress={submit} style={fStyles.buttonFlex} />
@@ -155,15 +226,49 @@ type CardSectionProps = {
   onChange: (producer: (card: DebtCard) => DebtCard) => void;
   onPlannedPaymentChange: (value: number | null) => void;
   onDeletedExpense: (expense: DebtExpense, restore: () => void) => void;
+  onDeletedPayment: (payment: DebtPayment, restore: () => void) => void;
 };
 
-export function DebtCardSection({ card, info, today, plannedPayment, isFirst, isLast, onMove, onEdit, onDelete, onChange, onPlannedPaymentChange, onDeletedExpense }: CardSectionProps) {
+export function DebtCardSection({ card, info, today, plannedPayment, isFirst, isLast, onMove, onEdit, onDelete, onChange, onPlannedPaymentChange, onDeletedExpense, onDeletedPayment }: CardSectionProps) {
   const { tx } = useLanguage();
   const currentIndex = currentStatementMonthIndex(card, today);
   const [offset, setOffset] = useState(0);
   const monthIndex = currentIndex + offset;
-  const period = calcCardPeriod(card, monthIndex, currentIndex);
+  const ctx = chainContext(info, today);
+  const period = calcCardPeriod(card, monthIndex, currentIndex, undefined, ctx);
+  // The last statement that was cut: usually the one being paid right now.
+  const previous = calcCardPeriod(card, currentIndex - 1, currentIndex, 0, ctx);
+  const showPreviousReminder = offset === 0 && previous.remaining > 0 && !previous.duePassed;
+  const [editingPayment, setEditingPayment] = useState<DebtPayment | null>(null);
   const minimum = calcMinimumPayment(period.statementDebt, card.limit, info.minPaymentRule);
+  const minimumLeft = Math.max(0, minimum.amount - period.paidTotal);
+
+  const savePayment = (saved: DebtPayment) => {
+    onChange((current) => {
+      const list = current.payments || [];
+      const exists = list.some((item) => item.id === saved.id);
+      return { ...current, payments: exists ? list.map((item) => (item.id === saved.id ? saved : item)) : [...list, saved] };
+    });
+    setEditingPayment(null);
+  };
+
+  const deletePayment = (removed: DebtPayment) => {
+    const index = (card.payments || []).findIndex((item) => item.id === removed.id);
+    onChange((current) => {
+      const payments = (current.payments || []).filter((item) => item.id !== removed.id);
+      const next: DebtCard = { ...current, payments };
+      if (!payments.length) delete next.payments;
+      return next;
+    });
+    onDeletedPayment(removed, () =>
+      onChange((current) => {
+        const payments = [...(current.payments || [])];
+        if (payments.some((item) => item.id === removed.id)) return current;
+        payments.splice(Math.min(Math.max(index, 0), payments.length), 0, removed);
+        return { ...current, payments };
+      }),
+    );
+  };
   const tier = pickRateTier(info.tiers, period.statementDebt);
   const [paymentText, setPaymentText] = useState(() => amountText(plannedPayment));
   const payment = readAmount(paymentText, tx, true);
@@ -226,10 +331,11 @@ export function DebtCardSection({ card, info, today, plannedPayment, isFirst, is
     paymentTimerRef.current = setTimeout(flushPayment, 400);
   };
 
-  const planned = payment.value !== null && period.statementDebt > 0 ? calcNextMonth({ debt: period.statementDebt, payment: payment.value, minPayment: minimum.amount, tier: tier.tier }) : null;
-  const unpaid = period.statementDebt > 0 ? calcNextMonth({ debt: period.statementDebt, payment: 0, minPayment: minimum.amount, tier: tier.tier }) : null;
+  // Plans start from what is still unpaid on this statement (recorded payments already count).
+  const planned = payment.value !== null && period.remaining > 0 ? calcNextMonth({ debt: period.remaining, payment: payment.value, minPayment: minimumLeft, tier: tier.tier }) : null;
+  const unpaid = period.remaining > 0 ? calcNextMonth({ debt: period.remaining, payment: 0, minPayment: minimumLeft, tier: tier.tier }) : null;
   const payoff = payment.value !== null && payment.value > 0
-    ? simulatePayoff({ startBalance: period.statementDebt, monthlyPayment: payment.value, limit: card.limit, rule: info.minPaymentRule, tiers: info.tiers, futureCharges: period.futureCharges })
+    ? simulatePayoff({ startBalance: period.remaining, monthlyPayment: payment.value, limit: card.limit, rule: info.minPaymentRule, tiers: info.tiers, futureCharges: period.futureCharges })
     : null;
   const usagePercent = card.limit > 0 ? (period.usedLimit / card.limit) * 100 : null;
   const dueDate = dueDateForStatement(card, monthIndex);
@@ -302,14 +408,43 @@ export function DebtCardSection({ card, info, today, plannedPayment, isFirst, is
         <SmallButton icon="chevron-forward" onPress={() => setOffset((value) => value + 1)} accessibilityLabel={tx('Sonraki ekstre', 'Next statement')} />
       </View>
       {offset !== 0 ? <SmallButton icon="return-up-back" label={tx('Açık ekstreye dön', 'Back to open statement')} onPress={() => setOffset(0)} /> : null}
+      {showPreviousReminder ? (
+        <View style={fStyles.field}>
+          <Note tone="warn">
+            {tx(
+              `${formatMonthIndexTr(currentIndex - 1)} ekstresinde ${formatTry(previous.remaining)} ödenmemiş görünüyor${previous.dueDate ? ` (son ödeme ${formatIsoDateTr(previous.dueDate)})` : ''}.`,
+              `${formatTry(previous.remaining)} looks unpaid on the ${formatMonthIndexTr(currentIndex - 1)} statement${previous.dueDate ? ` (due ${formatIsoDateTr(previous.dueDate)})` : ''}.`,
+            )}
+          </Note>
+          <SmallButton icon="arrow-back" label={tx('O ekstreye git ve ödeme ekle', 'Go there and add a payment')} onPress={() => setOffset(-1)} />
+        </View>
+      ) : null}
 
       <FText style={fStyles.subtitle}>{tx('Bu ekstredeki kalemler', 'Items on this statement')}</FText>
-      {period.lines.length === 0 && period.carried === 0 ? <FText style={fStyles.emptyText}>{tx('Bu döneme düşen harcama yok.', 'No items in this period.')}</FText> : null}
+      {period.lines.length === 0 && period.carried === 0 && period.carriedIn === 0 && period.creditIn === 0 ? <FText style={fStyles.emptyText}>{tx('Bu döneme düşen harcama yok.', 'No items in this period.')}</FText> : null}
       <View style={localStyles.list}>
+        {period.carriedIn > 0 ? (
+          <View style={localStyles.lineRow}>
+            <View style={localStyles.lineMain}>
+              <FText style={localStyles.lineTitle}>{tx('Önceki ekstreden devreden', 'Carried from last statement')}</FText>
+              <FText style={fStyles.mutedText}>{tx('Ödenmeyen kısım + faiz ve vergi', 'Unpaid part + interest and tax')}</FText>
+            </View>
+            <FText style={localStyles.lineAmount}>{formatTry(period.carriedIn)}</FText>
+          </View>
+        ) : null}
+        {period.creditIn > 0 ? (
+          <View style={localStyles.lineRow}>
+            <View style={localStyles.lineMain}>
+              <FText style={localStyles.lineTitle}>{tx('Önceki fazla ödeme', 'Earlier overpayment')}</FText>
+              <FText style={fStyles.mutedText}>{tx('Bu ekstreden düşülür', 'Deducted from this statement')}</FText>
+            </View>
+            <FText style={localStyles.lineAmount}>−{formatTry(period.creditIn)}</FText>
+          </View>
+        ) : null}
         {period.carried > 0 ? (
           <View style={localStyles.lineRow}>
             <View style={localStyles.lineMain}>
-              <FText style={localStyles.lineTitle}>{tx('Devreden bakiye', 'Carried balance')}</FText>
+              <FText style={localStyles.lineTitle}>{tx('Başlangıç devreden borcu', 'Opening balance')}</FText>
             </View>
             <FText style={localStyles.lineAmount}>{formatTry(period.carried)}</FText>
           </View>
@@ -333,6 +468,20 @@ export function DebtCardSection({ card, info, today, plannedPayment, isFirst, is
       {period.futureInstallmentTotal > 0 ? (
         <FText style={fStyles.mutedText}>{tx(`Sonraki ekstrelere kalan taksitler: ${formatTry(period.futureInstallmentTotal)}`, `Installments left for later statements: ${formatTry(period.futureInstallmentTotal)}`)}</FText>
       ) : null}
+
+      <PaymentsBlock
+        card={card}
+        period={period}
+        monthIndex={monthIndex}
+        currentIndex={currentIndex}
+        minimumLeft={minimumLeft}
+        today={today}
+        editing={editingPayment}
+        onEdit={setEditingPayment}
+        onCancelEdit={() => setEditingPayment(null)}
+        onSave={savePayment}
+        onDelete={deletePayment}
+      />
 
       {formOpen ? (
         <ExpenseForm
@@ -366,13 +515,22 @@ export function DebtCardSection({ card, info, today, plannedPayment, isFirst, is
 
       <FText style={fStyles.subtitle}>{tx('Ödeme planı', 'Payment plan')}</FText>
       <KpiRow>
-        <Kpi label={tx('Asgari ödeme', 'Minimum')} value={formatTry(minimum.amount)} sub={`%${formatNumberTr(minimum.ratePercent)} · ${info.minPaymentRule.source}`} tone="accent" />
+        <Kpi
+          label={tx('Asgari ödeme', 'Minimum')}
+          value={formatTry(minimum.amount)}
+          sub={period.paidTotal > 0
+            ? (minimumLeft > 0 ? tx(`Kalan asgari ${formatTry(minimumLeft)}`, `Minimum left ${formatTry(minimumLeft)}`) : tx('Asgari ödendi', 'Minimum paid'))
+            : `%${formatNumberTr(minimum.ratePercent)} · ${info.minPaymentRule.source}`}
+          tone={period.paidTotal > 0 && minimumLeft === 0 ? 'good' : 'accent'}
+        />
         <Kpi label={tx('Faiz kademesi', 'Rate tier')} value={formatRate(tier.tier.monthlyContractRate)} sub={tx(`${describeTierRange(info.tiers, tier.index, tx)} · gecikme ${formatRate(tier.tier.monthlyDelayRate)}`, `${describeTierRange(info.tiers, tier.index, tx)} · late ${formatRate(tier.tier.monthlyDelayRate)}`)} />
       </KpiRow>
       {minimum.overLimit > 0 ? <Note tone="warn">{tx(`Borç limiti ${formatTry(minimum.overLimit)} aşıyor; banka limit aşımını asgariye ekleyebilir.`, `Balance exceeds the limit by ${formatTry(minimum.overLimit)}; the bank may add it to the minimum.`)}</Note> : null}
       <Field
         label={tx('Planlanan aylık ödeme (TL)', 'Planned monthly payment (TL)')}
-        hint={tx('Bu ay ve sonraki aylarda ödemeyi düşündüğün sabit tutar.', 'Fixed amount you plan to pay this and next months.')}
+        hint={period.paidTotal > 0
+          ? tx(`Bu ekstrede ödenen ${formatTry(period.paidTotal)} düşüldü; plan kalan ${formatTry(period.remaining)} üzerinden.`, `${formatTry(period.paidTotal)} already paid; the plan uses the remaining ${formatTry(period.remaining)}.`)
+          : tx('Bu ay ve sonraki aylarda ödemeyi düşündüğün sabit tutar.', 'Fixed amount you plan to pay this and next months.')}
         error={payment.error}
         value={paymentText}
         onChangeText={(text) => changePayment(text)}
@@ -387,8 +545,8 @@ export function DebtCardSection({ card, info, today, plannedPayment, isFirst, is
         placeholder={tx(`Örn: ${formatNumberTr(Math.ceil(minimum.amount))}`, `Ex: ${formatNumberTr(Math.ceil(minimum.amount))}`)}
       />
       <ChipRow>
-        <Chip label={tx('Asgari', 'Minimum')} onPress={() => changePayment(amountText(minimum.amount), true)} disabled={period.statementDebt <= 0} />
-        <Chip label={tx('Tamamı', 'Full')} onPress={() => changePayment(amountText(period.statementDebt), true)} disabled={period.statementDebt <= 0} />
+        <Chip label={tx('Asgari', 'Minimum')} onPress={() => changePayment(amountText(minimumLeft), true)} disabled={minimumLeft <= 0} />
+        <Chip label={tx('Tamamı', 'Full')} onPress={() => changePayment(amountText(period.remaining), true)} disabled={period.remaining <= 0} />
         {paymentText ? <Chip label={tx('Temizle', 'Clear')} onPress={() => changePayment('', true)} /> : null}
       </ChipRow>
 
@@ -531,6 +689,186 @@ function ExpenseForm({ initial, defaultDate, onSave, onCancel }: { initial: Debt
   );
 }
 
+type PaymentsBlockProps = {
+  card: DebtCard;
+  period: ReturnType<typeof calcCardPeriod>;
+  monthIndex: number;
+  currentIndex: number;
+  minimumLeft: number;
+  today: string;
+  editing: DebtPayment | null;
+  onEdit: (payment: DebtPayment) => void;
+  onCancelEdit: () => void;
+  onSave: (payment: DebtPayment) => void;
+  onDelete: (payment: DebtPayment) => void;
+};
+
+// Same content as the web app's PaymentsBlock (DebtPlannerPage.tsx).
+function PaymentsBlock({ card, period, monthIndex, currentIndex, minimumLeft, today, editing, onEdit, onCancelEdit, onSave, onDelete }: PaymentsBlockProps) {
+  const { tx } = useLanguage();
+  const [formOpen, setFormOpen] = useState(false);
+  const carry = period.carryOut;
+  const due = period.dueDate ? formatIsoDateTr(period.dueDate) : '';
+  const nextMonth = formatMonthIndexTr(monthIndex + 1);
+  const showForm = formOpen || editing !== null;
+
+  return (
+    <View style={localStyles.payments}>
+      <FText style={fStyles.subtitle}>{tx('Ödemeler', 'Payments')}</FText>
+      {monthIndex > currentIndex ? (
+        <FText style={fStyles.mutedText}>{tx('Bu ekstre henüz kesilmedi; ödemesini ekstre kesildikten sonra gir.', 'This statement is not cut yet; enter its payment afterwards.')}</FText>
+      ) : (
+        <>
+          {period.payments.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu ekstreye henüz ödeme girilmedi.', 'No payments on this statement yet.')}</FText> : null}
+          {[...period.payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).map((payment) => (
+            <View key={payment.id} style={localStyles.lineRow}>
+              <View style={localStyles.lineMain}>
+                <FText style={localStyles.lineTitle} numberOfLines={2}>{payment.note || tx('Ödeme', 'Payment')}</FText>
+                <FText style={fStyles.mutedText}>{formatIsoDateTr(payment.date)}</FText>
+              </View>
+              <FText style={localStyles.lineAmount}>{formatTry(payment.amount)}</FText>
+              <SmallButton icon="create-outline" onPress={() => onEdit(payment)} accessibilityLabel={tx('Ödemeyi düzenle', 'Edit payment')} />
+              <SmallButton icon="trash-outline" danger onPress={() => onDelete(payment)} accessibilityLabel={tx('Ödemeyi sil', 'Delete payment')} />
+            </View>
+          ))}
+          {period.statementDebt > 0 || period.paidTotal > 0 ? (
+            <View>
+              <ResultRow label={tx('Ödenen', 'Paid')} value={formatTry(period.paidTotal)} />
+              <ResultRow label={tx('Kalan', 'Remaining')} value={formatTry(period.remaining)} total tone={period.remaining > 0 ? 'bad' : undefined} />
+            </View>
+          ) : null}
+          {period.remaining === 0 && period.overpaid > 0 ? (
+            <Note tone="info">{tx(`${formatTry(period.overpaid)} fazla ödendi; bir sonraki ekstreden düşülür.`, `${formatTry(period.overpaid)} overpaid; deducted from the next statement.`)}</Note>
+          ) : period.remaining === 0 && period.paidTotal > 0 ? (
+            <View style={[fStyles.verdict, fStyles.verdictGood]}>
+              <FText style={[fStyles.verdictTitle, { color: homeColors.success }]}>{tx('Bu ekstre tamamen ödendi.', 'This statement is fully paid.')}</FText>
+            </View>
+          ) : carry && period.remaining > 0 ? (
+            <View>
+              <ResultRow label={carry.unpaidMinimum > 0 ? tx('Faiz (gecikme + akdi)', 'Interest (late + contract)') : tx('Faiz (akdi)', 'Interest (contract)')} value={formatTry(carry.interest)} />
+              <ResultRow label="KKDF + BSMV" value={formatTry(carry.kkdf + carry.bsmv)} />
+              <ResultRow
+                label={period.duePassed ? tx(`${nextMonth} ekstresine devreden`, `Carried to ${nextMonth}`) : tx(`Ödenmezse ${nextMonth} ekstresine devredecek`, `Carries to ${nextMonth} if unpaid`)}
+                value={formatTry(carry.nextBalance)}
+                total
+                tone="bad"
+              />
+              <FText style={fStyles.mutedText}>
+                {period.duePassed
+                  ? tx(`Son ödeme tarihi${due ? ` (${due})` : ''} geçti; bu tutar bir sonraki ekstreye eklendi.`, `The due date${due ? ` (${due})` : ''} passed; this was added to the next statement.`)
+                  : tx(`${due ? `Son ödeme ${due}` : 'Son ödeme tarihi'}: kalanı o güne kadar ödersen hiçbir şey devretmez.`, `${due ? `Due ${due}` : 'Due date'}: pay the rest by then and nothing carries over.`)}
+              </FText>
+              {carry.unpaidMinimum > 0 ? (
+                <Note tone={period.duePassed ? 'bad' : 'warn'}>
+                  {period.duePassed
+                    ? tx(`Asgari ödemenin ${formatTry(carry.unpaidMinimum)} kadarı ödenmedi; bu kısma gecikme faizi işledi.`, `${formatTry(carry.unpaidMinimum)} of the minimum was not paid; late interest applied.`)
+                    : tx(`Asgari ödemeye ${formatTry(carry.unpaidMinimum)} daha gerekiyor; son ödeme tarihine kadar ödenmezse bu kısma gecikme faizi işler.`, `${formatTry(carry.unpaidMinimum)} more is needed for the minimum; otherwise late interest applies.`)}
+                </Note>
+              ) : null}
+            </View>
+          ) : null}
+          {showForm ? (
+            <PaymentForm
+              key={editing ? editing.id : `new-${monthIndex}`}
+              card={card}
+              initial={editing}
+              monthIndex={monthIndex}
+              today={today}
+              minimumLeft={minimumLeft}
+              remaining={period.remaining}
+              onSave={(saved) => {
+                onSave(saved);
+                if (!editing) setFormOpen(false);
+              }}
+              onCancel={() => {
+                onCancelEdit();
+                setFormOpen(false);
+              }}
+            />
+          ) : (
+            <SmallButton icon="add" label={tx('Ödeme ekle', 'Add payment')} onPress={() => setFormOpen(true)} />
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function PaymentForm({ card, initial, monthIndex, today, minimumLeft, remaining, onSave, onCancel }: {
+  card: DebtCard;
+  initial: DebtPayment | null;
+  monthIndex: number;
+  today: string;
+  minimumLeft: number;
+  remaining: number;
+  onSave: (payment: DebtPayment) => void;
+  onCancel: () => void;
+}) {
+  const { tx } = useLanguage();
+  const [amount, setAmount] = useState(amountText(initial?.amount));
+  const [date, setDate] = useState(initial?.date || today);
+  const [note, setNote] = useState(initial?.note || '');
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const amountValue = readAmount(amount, tx);
+  const amountError = !amount.trim() ? tx('Bu alan gerekli.', 'Required.') : amountValue.error;
+  const forMonth = initial?.forMonth ?? monthIndex;
+
+  const submit = () => {
+    setSubmitted(true);
+    if (amountValue.value === null || !(amountValue.value > 0) || !parseIsoDate(date)) return;
+    const saved: DebtPayment = { ...(initial || {}), id: initial?.id || createId('pay'), amount: amountValue.value, date, forMonth };
+    const trimmed = note.trim().replace(/\s+/g, ' ').slice(0, 80);
+    if (trimmed) saved.note = trimmed;
+    else delete saved.note;
+    onSave(saved);
+  };
+
+  return (
+    <View style={fStyles.panel}>
+      <FText style={fStyles.subtitle}>{initial ? tx('Ödemeyi düzenle', 'Edit payment') : tx('Ödeme ekle', 'Add payment')}</FText>
+      <ChipRow>
+        <Chip label={tx('Kalan asgari', 'Minimum left')} onPress={() => setAmount(amountText(minimumLeft))} disabled={minimumLeft <= 0} />
+        <Chip label={tx('Kalanın tamamı', 'All remaining')} onPress={() => setAmount(amountText(remaining))} disabled={remaining <= 0} />
+      </ChipRow>
+      <View style={fStyles.twoCol}>
+        <View style={fStyles.colFlex}>
+          <Field label={tx('Ödenen tutar (TL)', 'Amount paid (TL)')} error={submitted || amount ? amountError : undefined} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder={tx('Örn: 5.000', 'Ex: 5000')} />
+        </View>
+        <View style={[fStyles.colFlex, fStyles.field]}>
+          <FText style={fStyles.fieldLabel}>{tx('Ödeme tarihi', 'Payment date')}</FText>
+          <Pressable
+            style={({ pressed }) => [localStyles.dateButton, pressed ? fStyles.pressed : null]}
+            onPress={() => setPickerVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel={tx(`Ödeme tarihi: ${formatIsoDateTr(date)}`, `Payment date: ${formatIsoDateTr(date)}`)}
+          >
+            <Ionicons name="calendar-outline" size={18} color={homeColors.accent} />
+            <FText style={localStyles.dateText}>{formatIsoDateTr(date)}</FText>
+          </Pressable>
+        </View>
+      </View>
+      <Field label={tx('Not (opsiyonel)', 'Note (optional)')} value={note} maxLength={80} onChangeText={setNote} placeholder={tx('Örn: Maaştan', 'Ex: From salary')} />
+      <FText style={fStyles.mutedText}>{tx(`Bu ödeme ${card.name} kartının ${formatMonthIndexTr(forMonth)} ekstresine yazılır.`, `Recorded on the ${formatMonthIndexTr(forMonth)} statement of ${card.name}.`)}</FText>
+      <View style={fStyles.buttonRow}>
+        <AppButton title={initial ? tx('Kaydet', 'Save') : tx('Ödemeyi ekle', 'Add payment')} onPress={submit} style={fStyles.buttonFlex} />
+        <AppButton title={tx('Kapat', 'Close')} variant="secondary" onPress={onCancel} style={fStyles.buttonFlex} />
+      </View>
+      <DateTimePickerModal
+        isVisible={pickerVisible}
+        mode="date"
+        date={isoToDate(date)}
+        maximumDate={isoToDate(today)}
+        onConfirm={(picked) => {
+          setPickerVisible(false);
+          setDate(toIsoDate(picked));
+        }}
+        onCancel={() => setPickerVisible(false)}
+      />
+    </View>
+  );
+}
+
 function PayoffBlock({ payoff, startMonthIndex }: { payoff: PayoffResult; startMonthIndex: number }) {
   const { tx } = useLanguage();
   const headline =
@@ -591,6 +929,7 @@ const localStyles = StyleSheet.create({
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
   modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  payments: { gap: 10, paddingTop: 12, borderTopWidth: 1, borderTopColor: homeColors.border },
   usageBar: { height: 8, borderRadius: 999, backgroundColor: homeColors.surfaceSecondary, overflow: 'hidden' },
   usageFill: { height: '100%', borderRadius: 999, backgroundColor: homeColors.primary },
   usageHigh: { backgroundColor: homeColors.warning },
