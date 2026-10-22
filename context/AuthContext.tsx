@@ -1,6 +1,6 @@
 import NetInfo from '@react-native-community/netinfo';
 import { router } from 'expo-router';
-import { createUserWithEmailAndPassword, onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, User } from 'firebase/auth';
+import { createUserWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, User } from 'firebase/auth';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
@@ -81,6 +81,11 @@ interface AuthContextType {
   changePassword: () => Promise<void>;
   logout: () => Promise<void>;
   syncNow: () => Promise<void>;
+  /** The Worker features can require a verified e-mail (REQUIRE_EMAIL_VERIFIED). */
+  emailVerified: boolean;
+  sendVerificationEmail: () => Promise<void>;
+  /** Reloads the user and the token; true when the e-mail is now verified. */
+  refreshEmailVerification: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -829,6 +834,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const normalizedName = normalizeProfileName(userName || '');
       const defaultSpecialEventsValue = JSON.stringify(buildDefaultManagedSpecialEvents());
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      // Verification mail: needed for the Worker features (translation, AI, film search…).
+      sendEmailVerification(userCredential.user).catch(() => undefined);
       if (normalizedName) {
         await updateProfile(userCredential.user, { displayName: normalizedName });
         await setStorageItem(HOME_USER_NAME_KEY, normalizedName);
@@ -950,8 +957,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isGuest, user]);
 
+  const [verifyTick, setVerifyTick] = useState(0);
+  const sendVerificationEmail = useCallback(async () => {
+    if (!auth?.currentUser) throw new Error('Oturum gerekli.');
+    await sendEmailVerification(auth.currentUser);
+  }, []);
+  const refreshEmailVerification = useCallback(async () => {
+    if (!auth?.currentUser) return false;
+    await auth.currentUser.reload();
+    // A fresh token carries the new email_verified claim to the Worker.
+    await auth.currentUser.getIdToken(true);
+    setVerifyTick((current) => current + 1);
+    return Boolean(auth.currentUser.emailVerified);
+  }, []);
+
   const value = useMemo<AuthContextType>(
     () => ({
+      emailVerified: Boolean(user?.emailVerified),
+      sendVerificationEmail,
+      refreshEmailVerification,
       user,
       isGuest,
       loading,
@@ -970,7 +994,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       syncNow,
     }),
-    [user, isGuest, loading, isSyncing, lastSyncAt, pendingSyncCount, syncError, isOnline, getSyncCenterSnapshot, continueAsGuest, login, forgotPassword, register, updateProfileName, changePassword, logout, syncNow],
+    // verifyTick: the Firebase user object is updated in place by reload().
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, isGuest, loading, isSyncing, lastSyncAt, pendingSyncCount, syncError, isOnline, getSyncCenterSnapshot, continueAsGuest, login, forgotPassword, register, updateProfileName, changePassword, logout, syncNow, sendVerificationEmail, refreshEmailVerification, verifyTick],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

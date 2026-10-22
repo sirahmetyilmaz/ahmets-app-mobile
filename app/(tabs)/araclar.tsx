@@ -39,7 +39,8 @@ const tools: ToolItem[] = [
 
 export default function AraclarScreen() {
   const router = useRouter();
-  const { logout, syncNow, isSyncing, user, isGuest, changePassword, updateProfileName, lastSyncAt, pendingSyncCount, syncError, isOnline } = useAuth();
+  const { logout, syncNow, isSyncing, user, isGuest, changePassword, updateProfileName, lastSyncAt, pendingSyncCount, syncError, isOnline, emailVerified, sendVerificationEmail, refreshEmailVerification } = useAuth();
+  const [verifyBusy, setVerifyBusy] = useState(false);
   const { language, setLanguage, t, tx } = useLanguage();
   const dateLocale = language === 'en' ? 'en-US' : 'tr-TR';
   const [isAccountMenuVisible, setAccountMenuVisible] = useState(false);
@@ -112,6 +113,40 @@ export default function AraclarScreen() {
           <Text style={styles.accountTitle}>{t('account_title')}</Text>
           {!isGuest ? <Text style={styles.accountName}>{profileName || tx('Ad belirlenmedi', 'No name set')}</Text> : null}
           <Text style={styles.accountEmail}>{isGuest ? t('guest_session') : user?.email || t('login_title')}</Text>
+          {!isGuest && user?.email && !emailVerified ? (
+            <View style={styles.verifyBox}>
+              <Text style={styles.verifyText}>
+                {tx('E-postanı doğrula: çeviri, AhmetGPT, film arama ve hava durumu için gerekecek.', 'Verify your e-mail: needed for translation, AhmetGPT, film search and weather.')}
+              </Text>
+              <View style={styles.verifyActions}>
+                <AppButton
+                  title={tx('E-posta gönder', 'Send e-mail')}
+                  size="sm"
+                  variant="secondary"
+                  disabled={verifyBusy}
+                  onPress={() => {
+                    setVerifyBusy(true);
+                    sendVerificationEmail()
+                      .then(() => Alert.alert(tx('Gönderildi', 'Sent'), tx('Doğrulama e-postası gönderildi. Gelen kutunu ve spam klasörünü kontrol et.', 'Verification e-mail sent. Check your inbox and spam folder.')))
+                      .catch((error: any) => Alert.alert(tx('Hata', 'Error'), error?.message || tx('Gönderilemedi.', 'Could not send.')))
+                      .finally(() => setVerifyBusy(false));
+                  }}
+                />
+                <AppButton
+                  title={tx('Doğruladım', 'I verified')}
+                  size="sm"
+                  disabled={verifyBusy}
+                  onPress={() => {
+                    setVerifyBusy(true);
+                    refreshEmailVerification()
+                      .then((verified) => Alert.alert(verified ? tx('Teşekkürler', 'Thanks') : tx('Henüz değil', 'Not yet'), verified ? tx('E-posta doğrulandı.', 'E-mail verified.') : tx('Henüz doğrulanmamış görünüyor; e-postadaki bağlantıya tıkladın mı?', 'Not verified yet; did you open the link in the e-mail?')))
+                      .catch(() => Alert.alert(tx('Hata', 'Error'), tx('Kontrol edilemedi; internet bağlantını kontrol et.', 'Could not check; check your connection.')))
+                      .finally(() => setVerifyBusy(false));
+                  }}
+                />
+              </View>
+            </View>
+          ) : null}
           {!isGuest ? (
             <View style={[styles.syncStatusBox, (!isOnline || syncError) ? styles.syncStatusWarning : null]}>
               <View style={styles.syncStatusTitleRow}>
@@ -271,6 +306,24 @@ const styles = StyleSheet.create({
   },
   accountButton: {
     marginBottom: 10,
+  },
+  verifyBox: {
+    gap: 8,
+    padding: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(245, 173, 68, 0.36)',
+    backgroundColor: 'rgba(245, 173, 68, 0.1)',
+    borderRadius: uiRadius.sm,
+  },
+  verifyText: {
+    color: uiColors.textPrimary,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  verifyActions: {
+    flexDirection: 'row',
+    gap: 8,
   },
   toolGrid: {
     flexDirection: 'row',
