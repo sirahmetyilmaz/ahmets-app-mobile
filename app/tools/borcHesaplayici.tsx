@@ -18,7 +18,7 @@ import {
   type DebtCard,
   type DebtPerson,
 } from '@/components/screens/finance/financeMath';
-import { Chip, ChipRow, Disclaimer, FinanceSection, FText, fStyles, Kpi, KpiRow, Note, RateInfoPanel, SmallButton } from '@/components/screens/finance/FinanceUi';
+import { Chip, ChipRow, Disclaimer, Disclosure, FinanceSection, FText, fStyles, Kpi, KpiRow, RateInfoPanel, SmallButton } from '@/components/screens/finance/FinanceUi';
 import { useCardRateInfo, usePersistentJson } from '@/components/screens/finance/useFinanceData';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -107,14 +107,6 @@ export default function BorcHesaplayiciScreen() {
 
   const updateCard = (cardId: string, producer: (card: DebtCard) => DebtCard) =>
     planner.update((current) => ({ ...current, cards: current.cards.map((card) => (card.id === cardId ? producer(card) : card)) }));
-
-  const setPlannedPayment = (cardId: string, value: number | null) =>
-    planner.update((current) => {
-      const plannedPayments = { ...(current.plannedPayments || {}) };
-      if (value === null) delete plannedPayments[cardId];
-      else plannedPayments[cardId] = value;
-      return { ...current, plannedPayments };
-    });
 
   const moveCard = (cardId: string, direction: -1 | 1) =>
     planner.update((current) => {
@@ -207,16 +199,18 @@ export default function BorcHesaplayiciScreen() {
         </KpiRow>
 
         <FinanceSection title={isMe ? tx('Kartlarım', 'My cards') : tx(`${selectedPerson.name} · kartlar`, `${selectedPerson.name} · cards`)} icon="card-outline">
-          <Note tone="info">
-            {tx('Tahmini hesaplamadır, bankanızın ekstresi esastır. Harcamaları ve yaptığın ödemeleri gir; ödenmeyen kısım faiz ve vergisiyle bir sonraki ekstreye devreder.', 'This is an estimate; your bank statement is authoritative. Enter expenses and payments; the unpaid part carries to the next statement with interest and tax.')}
-          </Note>
+          <FText style={fStyles.mutedText}>
+            {tx('Harcamalarını ve ödemelerini gir; ‹ › ile aylar arasında gez. Ödenmeyen kısım faiz ve vergisiyle sonraki aya devreder. Tahminidir, bankanın ekstresi esastır.', 'Enter expenses and payments; move between months with ‹ ›. The unpaid part carries to the next month with interest and tax. Estimate only.')}
+          </FText>
           <AppButton
             title={tx('Kart ekle', 'Add card')}
             onPress={() => setDialog({ mode: 'add' })}
             disabled={!planner.hydrated}
             leftIcon={<Ionicons name="add" size={20} color={uiColors.textPrimary} />}
           />
-          <RateInfoPanel info={rates.info} status={rates.status} loading={rates.loading} onRefresh={() => void rates.refresh()} />
+          <Disclosure title={tx('Faiz oranları ve asgari ödeme kuralı', 'Rates and minimum payment rule')}>
+            <RateInfoPanel info={rates.info} status={rates.status} loading={rates.loading} onRefresh={() => void rates.refresh()} />
+          </Disclosure>
           {planner.hydrated && personCards.length === 0 ? (
             <FText style={fStyles.emptyText}>
               {isMe
@@ -232,14 +226,12 @@ export default function BorcHesaplayiciScreen() {
             card={card}
             info={rates.info}
             today={today}
-            plannedPayment={state.plannedPayments?.[card.id]}
             isFirst={index === 0}
             isLast={index === personCards.length - 1}
             onMove={(direction) => moveCard(card.id, direction)}
             onEdit={() => setDialog({ mode: 'edit', card })}
             onDelete={() => confirmDelete(card)}
             onChange={(producer) => updateCard(card.id, producer)}
-            onPlannedPaymentChange={(value) => setPlannedPayment(card.id, value)}
             onDeletedExpense={(expense, restore) =>
               showSnackbar({ message: tx(`“${expense.title}” silindi.`, `“${expense.title}” deleted.`), action: { label: tx('Geri al', 'Undo'), onAction: restore } })
             }

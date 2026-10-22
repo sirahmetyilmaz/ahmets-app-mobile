@@ -691,11 +691,11 @@ export type CardPeriodResult = {
   /** Paid more than the statement: carried as credit to the next one. */
   overpaid: number;
   dueDate: string | null;
-  /** True once the due date passed: the remaining debt has moved to the next statement. */
+  /** True once the due date passed (before that the carry-over is "if not paid by the due date"). */
   duePassed: boolean;
   /** What moves to the next statement if nothing more is paid (remaining + interest + taxes). */
   carryOut: NextMonthResult | null;
-  /** Payments are tracked from this statement on (earlier ones count as paid). */
+  /** Unpaid rest carries on from this statement (older statements count as paid). */
   tracked: boolean;
 };
 
@@ -755,23 +755,27 @@ function settleStatement(debt: number, paid: number, limit: number, ctx: CardCha
 }
 
 /**
- * Balance moved into `monthIndex` from earlier statements: from the first statement with a recorded
- * payment on, each statement whose due date passed passes on its unpaid rest + interest + taxes
- * (or its overpayment as credit). Positive = debt, negative = credit.
+ * First statement whose unpaid rest is carried on: the last cut statement (the one being paid now),
+ * or an earlier one when payments were entered for it. Older statements count as paid.
+ */
+export function chainStartMonth(card: DebtCard, currentMonthIndex: number): number {
+  const tracked = firstTrackedMonth(card);
+  return tracked === null ? currentMonthIndex - 1 : Math.min(tracked, currentMonthIndex - 1);
+}
+
+/**
+ * Balance moved into `monthIndex` from earlier statements: from chainStartMonth on, every statement
+ * passes its unpaid rest + interest + taxes (or its overpayment as credit) to the next one, using the
+ * payments entered (future-dated planned payments included). Positive = debt, negative = credit.
  */
 function chainBalanceInto(card: DebtCard, monthIndex: number, currentMonthIndex: number, ctx: CardChainContext): number {
-  const first = firstTrackedMonth(card);
-  if (first === null || monthIndex <= first) return 0;
+  const first = chainStartMonth(card, currentMonthIndex);
+  if (monthIndex <= first) return 0;
   let balance = 0;
   for (let month = Math.max(first, monthIndex - MAX_CHAIN_MONTHS); month < monthIndex; month += 1) {
     const base = basePeriod(card, month, currentMonthIndex, 0);
     const debt = roundMoney(balance + base.carried + base.expenseTotal);
     const paid = sumMoney(paymentsFor(card, month).map((payment) => payment.amount));
-    if (!isStatementDuePassed(card, month, ctx.today)) {
-      // Not due yet: nothing moves on (the user can still pay); only an overpayment carries as credit.
-      balance = paid > Math.max(0, debt) ? -roundMoney(paid - Math.max(0, debt)) : 0;
-      continue;
-    }
     const settled = settleStatement(debt, paid, card.limit, ctx);
     balance = settled.carryOut ? settled.carryOut.nextBalance : -settled.overpaid;
   }
@@ -793,7 +797,7 @@ export function calcCardPeriod(card: DebtCard, monthIndex: number, currentMonthI
   const futureInstallmentTotal = base.futureTotal;
   const payments = paymentsFor(card, monthIndex);
   const paidTotal = sumMoney(payments.map((payment) => payment.amount));
-  const first = firstTrackedMonth(card);
+  const first = chainStartMonth(card, currentMonthIndex);
   const settled = ctx
     ? settleStatement(rawDebt, paidTotal, card.limit, ctx)
     : { remaining: roundMoney(Math.max(0, statementDebt - paidTotal)), overpaid: roundMoney(Math.max(0, paidTotal - rawDebt)), carryOut: null };
@@ -818,7 +822,7 @@ export function calcCardPeriod(card: DebtCard, monthIndex: number, currentMonthI
     dueDate: dueDateForStatement(card, monthIndex),
     duePassed: ctx ? isStatementDuePassed(card, monthIndex, ctx.today) : false,
     carryOut: settled.carryOut,
-    tracked: first !== null && monthIndex >= first,
+    tracked: monthIndex >= first,
   };
 }
 
