@@ -45,7 +45,7 @@ export const getFirebaseAuthErrorMessage = (action: AuthAction, error: unknown) 
   }
 
   if (code === 'auth/email-already-in-use') {
-    return 'Bu e-posta zaten kullanımda.';
+    return 'Bu e-postayla zaten bir hesap var. Giriş yapmayı ya da "Şifremi Unuttum"u dene.';
   }
 
   if (code === 'auth/weak-password') {

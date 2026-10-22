@@ -830,12 +830,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       Alert.alert('Kayıt Oluşturulamadı', 'Firebase yapılandırması eksik veya başlatılamadı.');
       return;
     }
+    const normalizedName = normalizeProfileName(userName || '');
+    const defaultSpecialEventsValue = JSON.stringify(buildDefaultManagedSpecialEvents());
+    let userCredential: Awaited<ReturnType<typeof createUserWithEmailAndPassword>>;
     try {
-      const normalizedName = normalizeProfileName(userName || '');
-      const defaultSpecialEventsValue = JSON.stringify(buildDefaultManagedSpecialEvents());
-      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-      // Verification mail: needed for the Worker features (translation, AI, film search…).
-      sendEmailVerification(userCredential.user).catch(() => undefined);
+      userCredential = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+    } catch (error) {
+      Alert.alert('Kayıt Oluşturulamadı', getFirebaseAuthErrorMessage('register', error));
+      throw error;
+    }
+    // Verification mail: needed for the Worker features (translation, AI, film search…).
+    sendEmailVerification(userCredential.user).catch(() => undefined);
+    // The account exists now. A failing setup step (e.g. a network hiccup) must not look like a
+    // failed sign-up: a retry would then say "e-mail already in use". Pending keys sync later.
+    try {
       if (normalizedName) {
         await updateProfile(userCredential.user, { displayName: normalizedName });
         await setStorageItem(HOME_USER_NAME_KEY, normalizedName);
@@ -855,8 +863,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await setStorageItem(SPECIAL_EVENTS_KEY, defaultSpecialEventsValue);
       await markPendingSyncKey(SPECIAL_EVENTS_KEY);
     } catch (error) {
-      Alert.alert('Kayıt Oluşturulamadı', getFirebaseAuthErrorMessage('register', error));
-      throw error;
+      console.warn('Post sign-up setup incomplete; it will be synced later.', error);
+      await setStorageItem(SPECIAL_EVENTS_KEY, defaultSpecialEventsValue).catch(() => undefined);
+      await markPendingSyncKey(SPECIAL_EVENTS_KEY).catch(() => undefined);
     }
   }, []);
 
