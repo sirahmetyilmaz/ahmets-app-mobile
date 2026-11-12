@@ -134,8 +134,8 @@ export const normalizeWater = (value: unknown): WaterSettings => {
   const source = isRecord(value) ? value : {};
   const reminderSource = isRecord(source.reminder) ? source.reminder : {};
   const start = isTime(reminderSource.start) ? reminderSource.start : '09:00';
-  let end = isTime(reminderSource.end) ? reminderSource.end : '21:00';
-  if (timeToMinutes(end) <= timeToMinutes(start)) end = start;
+  // An end before the start is a window that crosses midnight (e.g. 15:00 → 07:00), not an error.
+  const end = isTime(reminderSource.end) ? reminderSource.end : '21:00';
   return {
     ...source,
     goalMl: clampInt(source.goalMl, 250, 10000, DEFAULT_GOAL_ML),
@@ -266,13 +266,21 @@ export const formatWater = (ml: number, water: WaterSettings, lang: 'tr' | 'en' 
   return lang === 'en' ? `${text} glass${glasses === 1 ? '' : 'es'}` : `${text} bardak`;
 };
 
-/** Reminder times of the water reminder: start, start + N h, … up to the end time. */
+/** True when the water reminder window crosses midnight (end earlier than start, e.g. 15:00 → 07:00). */
+export const isOvernightWindow = (start: string, end: string) => timeToMinutes(end) < timeToMinutes(start);
+
+/**
+ * Reminder times of the water reminder: start, start + N h, … up to the end time. A window that
+ * crosses midnight (end before start) continues into the next morning, e.g. 15:00–07:00 every 3 h
+ * → 15:00, 18:00, 21:00, 00:00, 03:00, 06:00. Same start and end → one reminder.
+ */
 export const waterReminderTimes = (water: WaterSettings) => {
   const start = timeToMinutes(water.reminder.start);
-  const end = timeToMinutes(water.reminder.end);
+  let end = timeToMinutes(water.reminder.end);
+  if (end < start) end += 24 * 60;
   const step = Math.max(1, water.reminder.everyHours) * 60;
   const times: string[] = [];
-  for (let minute = start; minute <= end && times.length < 24; minute += step) times.push(minutesToTime(minute));
+  for (let minute = start; minute <= end && times.length < 24; minute += step) times.push(minutesToTime(minute % (24 * 60)));
   return times;
 };
 
@@ -396,10 +404,13 @@ export type ReminderPlanOptions = {
 };
 
 /**
- * What should be scheduled right now. Medicines with a start date in the future or an end date
- * inside the window get one-time notifications for the exact days; others repeat daily/weekly.
- * Medicines come first, then the water reminder; the list is cut at `maxCount`.
- * Re-plan when the data changes, when the app starts and when the screen opens.
+ * What should be scheduled right now. Every medicine dose is a one-time notification for its exact
+ * day inside the window (today … today + dateWindowDays - 1), so a dose already marked "Aldım" or
+ * "Atla" (doseLog) — or a time that already passed today — is simply not scheduled. (A repeating
+ * daily trigger cannot skip one day, which made a taken dose still ring.) The window rolls forward
+ * on every re-plan: when the data changes, when the app starts / returns to the foreground and when
+ * the screen opens. The water reminder keeps repeating daily. When `maxCount` is reached, water
+ * slots are kept and the latest medicine doses are dropped first.
  */
 export const planReminderNotifications = (state: RemindersState, today: string, nowMinutesToday: number, options: ReminderPlanOptions = {}): PlannedReminder[] => {
   const lang = options.lang || 'tr';
@@ -407,38 +418,31 @@ export const planReminderNotifications = (state: RemindersState, today: string, 
   const windowDays = Math.max(1, options.dateWindowDays ?? 7);
   const windowEnd = addDays(today, windowDays - 1);
   const medicineTitle = lang === 'en' ? '💊 Medicine time' : '💊 İlaç zamanı';
-  const repeating: PlannedReminder[] = [];
   const oneTime: PlannedReminder[] = [];
 
   state.medicines.forEach((medicine) => {
     if (medicine.archived || !medicine.remind || !medicine.times.length) return;
     if (medicine.endDate && medicine.endDate < today) return;
-    const usesDates = Boolean((medicine.startDate && medicine.startDate > today) || (medicine.endDate && medicine.endDate <= windowEnd));
     medicine.times.forEach((time) => {
       const hour = Number(time.slice(0, 2));
       const minute = Number(time.slice(3, 5));
       const hhmm = time.replace(':', '');
       const body = `${medicine.name}${medicine.dose ? ` · ${medicine.dose}` : ''} (${time})`;
       const base = `${REMINDER_NOTIFICATION_PREFIX}med-${medicine.id}-${hhmm}`;
-      if (usesDates) {
-        for (let date = today; date <= windowEnd; date = addDays(date, 1)) {
-          if (!isMedicineActiveOn(medicine, date)) continue;
-          if (date === today && hour * 60 + minute <= nowMinutesToday) continue;
-          oneTime.push({ id: `${base}-${date.replace(/-/g, '')}`, kind: 'date', hour, minute, date, title: medicineTitle, body });
-        }
-      } else if (!medicine.days.length) {
-        repeating.push({ id: `${base}-d`, kind: 'daily', hour, minute, title: medicineTitle, body });
-      } else {
-        medicine.days.forEach((weekday) => {
-          repeating.push({ id: `${base}-w${weekday}`, kind: 'weekly', hour, minute, weekday, title: medicineTitle, body });
-        });
+      const slot = doseSlot(medicine.id, time);
+      for (let date = today; date <= windowEnd; date = addDays(date, 1)) {
+        if (!isMedicineActiveOn(medicine, date)) continue;
+        if (date === today && hour * 60 + minute <= nowMinutesToday) continue;
+        // Already marked taken or skipped: no reminder for this dose.
+        if (state.doseLog[date]?.[slot]) continue;
+        oneTime.push({ id: `${base}-${date.replace(/-/g, '')}`, kind: 'date', hour, minute, date, title: medicineTitle, body });
       }
     });
   });
 
   const sortKey = (item: PlannedReminder) => `${item.date || ''}${String(item.hour).padStart(2, '0')}${String(item.minute).padStart(2, '0')}${item.id}`;
   oneTime.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-  const medicines = [...repeating, ...oneTime];
+  const medicines = oneTime;
 
   const water: PlannedReminder[] = [];
   if (state.water.reminder.enabled) {
@@ -451,5 +455,7 @@ export const planReminderNotifications = (state: RemindersState, today: string, 
     });
   }
 
-  return [...medicines, ...water].slice(0, maxCount);
+  // Water first in the budget (a handful of daily slots), then the soonest medicine doses.
+  const keptWater = water.slice(0, maxCount);
+  return [...medicines.slice(0, Math.max(0, maxCount - keptWater.length)), ...keptWater];
 };

@@ -746,6 +746,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hydrateLocalFromCloudIfNeeded(user.uid, { automatic: true }).catch((error) => {
           console.error('Ön plana dönüş senkron hatası:', error);
         });
+        // Medicine reminders are one-time per day: roll the window forward on every return.
+        scheduleCalendarNotificationRefresh();
       }
       if (state === 'background' || state === 'inactive') {
         clearScheduledSync();
@@ -758,7 +760,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       appStateSubscription.remove();
     };
-  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, runManagedSync, user]);
+  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, runManagedSync, scheduleCalendarNotificationRefresh, user]);
 
   useEffect(() => {
     if (!user) return;

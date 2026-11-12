@@ -54,12 +54,16 @@ const buildPicks = (items: CinemaItem[]): CinemaImportPick[] => {
 type Props = {
   visible: boolean;
   existingKeys: Set<string>;
+  /** The participant list already has lines (then "replace" is offered next to "add"). */
+  hasEntries: boolean;
   onClose: () => void;
   onImport: (picks: CinemaImportPick[]) => void;
+  /** Replace the whole list with these titles (undoable by the screen). */
+  onReplace: (picks: CinemaImportPick[]) => void;
 };
 
 /** Reads @Sinema:list ("İzleyeceğim" items) only; never writes it. */
-export function CekilisCinemaImportModal({ visible, existingKeys, onClose, onImport }: Props) {
+export function CekilisCinemaImportModal({ visible, existingKeys, hasEntries, onClose, onImport, onReplace }: Props) {
   const { tx } = useLanguage();
   const [items, setItems] = useState<CinemaItem[]>([]);
   const [typeFilter, setTypeFilter] = useState<CinemaDrawType>('Film');
@@ -153,9 +157,9 @@ export function CekilisCinemaImportModal({ visible, existingKeys, onClose, onImp
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.overlay}>
         <View style={styles.card}>
-          <Text style={styles.title} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sinema listesinden aktar', 'Import from cinema list')}</Text>
+          <Text style={styles.title} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sinemadan aktar', 'Import from cinema')}</Text>
           <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-            {tx('Sadece "İzleyeceğim" kayıtları, yalnızca başlıklarıyla eklenir.', 'Only "Watchlist" items are added, title only.')}
+            {tx('"İzleyeceğim" listenden, yalnızca başlıklarıyla eklenir. Sinema listen değişmez.', 'From your watchlist, title only. Your cinema list is not changed.')}
           </Text>
           {items.length === 0 ? (
             <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sinema listende "İzleyeceğim" kaydı yok.', 'No watchlist items in your cinema list.')}</Text>
@@ -179,14 +183,21 @@ export function CekilisCinemaImportModal({ visible, existingKeys, onClose, onImp
               </Text>
             </>
           )}
+          <AppButton
+            title={newCount > 0 ? tx(`${newCount} başlığı ekle`, `Add ${newCount} titles`) : tx('Yeni başlık yok', 'Nothing new')}
+            onPress={() => onImport(picks)}
+            disabled={newCount === 0}
+          />
           <View style={styles.actions}>
             <AppButton title={tx('Kapat', 'Close')} variant="secondary" onPress={onClose} style={styles.flex1} />
-            <AppButton
-              title={newCount > 0 ? tx(`${newCount} başlığı ekle`, `Add ${newCount} titles`) : tx('Yeni başlık yok', 'Nothing new')}
-              onPress={() => onImport(picks)}
-              disabled={newCount === 0}
-              style={styles.flex1}
-            />
+            {hasEntries && picks.length > 0 ? (
+              <AppButton
+                title={tx('Listeyi bunlarla değiştir', 'Replace the list')}
+                variant="secondary"
+                onPress={() => onReplace(picks)}
+                style={styles.flex1}
+              />
+            ) : null}
           </View>
         </View>
       </View>

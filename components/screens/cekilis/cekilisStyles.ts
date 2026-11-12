@@ -61,6 +61,31 @@ export const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   flex1: { flex: 1 },
 
+  // "Sinemadan aktar" entry point (Medya group pink, same as the web)
+  importCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 64,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: uiRadius.lg,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 122, 144, 0.35)',
+    backgroundColor: 'rgba(255, 122, 144, 0.08)',
+  },
+  importCtaIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: uiRadius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 122, 144, 0.16)',
+  },
+  importCtaCopy: { flex: 1, minWidth: 0, gap: 2 },
+  importCtaTitle: { color: ckColors.textPrimary, fontSize: 15, fontFamily: uiFonts.extrabold },
+  importCtaText: { color: ckColors.textSecondary, fontSize: 12.5, lineHeight: 17, fontFamily: uiFonts.medium },
+
   // Text
   hint: { color: ckColors.textMuted, fontSize: 12.5, lineHeight: 18 },
   hintCenter: { color: ckColors.textMuted, fontSize: 12.5, lineHeight: 18, textAlign: 'center' },

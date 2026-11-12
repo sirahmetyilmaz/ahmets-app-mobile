@@ -68,7 +68,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiGroupColors, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -618,6 +618,26 @@ export default function CekilisScreen() {
     });
   };
 
+  /** Replaces the whole list with the filtered cinema titles (same as the web); undoable. */
+  const replaceWithCinema = (picks: CinemaImportPick[]) => {
+    if (runRef.current || picks.length === 0) return;
+    const before = state.entries;
+    const beforeLinks = state.cinemaLinks || {};
+    const after = picks.map((pick) => pick.title).join('\n');
+    const links: Record<string, string> = {};
+    picks.forEach((pick) => { links[normalizeNameKey(pick.title)] = pick.id; });
+    setCinemaVisible(false);
+    setState((prev) => ({ ...prev, entries: after, cinemaLinks: links }));
+    showSnackbar({
+      message: tx(`Liste ${picks.length} başlıkla değiştirildi.`, `List replaced with ${picks.length} titles.`),
+      tone: 'success',
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => updateCekilisState((prev) => (prev.entries === after ? { ...prev, entries: before, cinemaLinks: beforeLinks } : prev)),
+      },
+    });
+  };
+
   const simplifyLegacyLines = () => {
     if (runRef.current) return;
     const before = state.entries;
@@ -808,95 +828,7 @@ export default function CekilisScreen() {
     <AppScreen contentStyle={styles.screenContent}>
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         <View style={styles.inner}>
-          <AppHeader title={tx('Çekiliş', 'Raffle')} icon="aperture-outline" subtitle={tx('Normal çekiliş ve çark', 'Random draw and wheel')} />
-
-          {/* ------------------------------------------------------------- Katılımcılar */}
-          <View style={styles.card}>
-            <View style={styles.cardHead}>
-              <View style={styles.titleRow}>
-                <Text style={styles.cardTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Katılımcılar', 'Entries')}</Text>
-                <Text style={styles.countBadge} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidates.length}</Text>
-              </View>
-              <View style={styles.headActions}>
-                {roundButton('film-outline', tx('Sinema listesinden aktar', 'Import from cinema list'), () => setCinemaVisible(true), spinning)}
-                {roundButton('share-outline', tx('Listeyi dışa aktar', 'Export list'), exportList, !parsedLines.length)}
-                {roundButton('trash-outline', tx('Listeyi temizle', 'Clear list'), clearList, spinning || !state.entries.trim(), false, true)}
-              </View>
-            </View>
-
-            {legacyCinemaLineCount > 0 ? (
-              <View style={styles.notice}>
-                <Text style={styles.noticeText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-                  {tx(
-                    `${legacyCinemaLineCount} satır eski sinema biçiminde ("Başlık [Film] (2014) - Tür • IMDb"). Çarkta sadece başlık görünsün mü?`,
-                    `${legacyCinemaLineCount} lines use the old cinema format ("Title [Film] (2014) - Genre • IMDb"). Keep only the title?`,
-                  )}
-                </Text>
-                <Pressable onPress={simplifyLegacyLines} disabled={spinning} accessibilityRole="button" style={({ pressed }) => [styles.smallButton, pressed && styles.pressed]}>
-                  <Text style={styles.smallButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sadece başlık', 'Title only')}</Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            {segment(
-              [{ value: 'list', label: tx('Liste', 'List') }, { value: 'weights', label: tx('Ağırlıklar ve şans', 'Weights & odds') }],
-              entriesView,
-              setEntriesView,
-              true,
-              tx('Liste görünümü', 'List view'),
-            )}
-
-            {entriesView === 'list' ? (
-              <>
-                <TextInput
-                  style={[styles.textArea, spinning && styles.textAreaLocked]}
-                  placeholder={tx('Her satıra bir isim\nAli\nAyşe x2\nMehmet | 3', 'One name per line\nAli\nAyşe x2\nMehmet | 3')}
-                  placeholderTextColor={ckColors.textMuted}
-                  multiline
-                  editable={!spinning && loaded}
-                  autoCorrect={false}
-                  autoCapitalize="words"
-                  value={state.entries}
-                  onChangeText={(entries) => { if (!runRef.current) setState((prev) => ({ ...prev, entries })); }}
-                  onBlur={flushSave}
-                  accessibilityLabel={tx('Katılımcı listesi, her satıra bir isim', 'Entry list, one name per line')}
-                  maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
-                />
-                <View style={styles.metaRow}>
-                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{parsedLines.length}</Text><Text style={styles.metaChipText}>{tx('satır', 'lines')}</Text></View>
-                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{candidates.length}</Text><Text style={styles.metaChipText}>{tx('kişi', 'people')}</Text></View>
-                  {duplicateLineCount > 0 ? (
-                    <View style={[styles.metaChip, styles.metaChipWarn]}><Text style={styles.metaChipStrong}>{duplicateLineCount}</Text><Text style={styles.metaChipText}>{tx('tekrar', 'repeats')}</Text></View>
-                  ) : null}
-                  {hasCustomWeights ? <View style={styles.metaChip}><Text style={styles.metaChipText}>{tx('özel ağırlık var', 'custom weights')}</Text></View> : null}
-                </View>
-                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-                  {duplicateHelp} {tx('Ağırlık için', 'For weights use')} <Text style={styles.code}>Ali x3</Text> {tx('veya', 'or')} <Text style={styles.code}>Ali | 3</Text>.
-                </Text>
-              </>
-            ) : (
-              <View style={styles.weightList}>
-                {candidates.length === 0 ? <Text style={styles.emptyText}>{tx('Listede isim yok.', 'No names in the list.')}</Text> : null}
-                {candidates.map((candidate) => {
-                  const percent = totalWeight ? (candidate.weight / totalWeight) * 100 : 0;
-                  return (
-                    <View key={candidate.key} style={styles.weightRow}>
-                      <View style={styles.weightName}>
-                        <Text style={styles.weightNameText} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidate.name}</Text>
-                        {candidate.lineCount > 1 ? <Text style={styles.weightSub}>{tx(`${candidate.lineCount} satır`, `${candidate.lineCount} lines`)}</Text> : null}
-                        <View style={styles.weightBarTrack}><View style={[styles.weightBarFill, { width: `${Math.max(2, Math.min(100, percent))}%` }]} /></View>
-                      </View>
-                      <Text style={styles.weightPercent} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>%{formatChancePercent(candidate.weight, totalWeight, dateLocale)}</Text>
-                      {stepper(candidate.weight, 1, CEKILIS_MAX_WEIGHT, (value) => setWeight(candidate.key, value), tx(`${candidate.name} ağırlığı`, `${candidate.name} weight`))}
-                    </View>
-                  );
-                })}
-                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-                  {tx('Yüzde, tek çekimde kazanma şansıdır. Ağırlığı değiştirmek o ismin tekrar satırlarını tek satırda birleştirir.', 'The percentage is the chance to win a single pick. Changing a weight merges that name’s repeated lines into one.')}
-                </Text>
-              </View>
-            )}
-          </View>
+          <AppHeader title={tx('Çekiliş', 'Raffle')} icon="aperture-outline" subtitle={tx('Çark ve normal çekiliş', 'Wheel and random draw')} />
 
           {/* ------------------------------------------------------------- Çekiliş */}
           <View style={styles.card}>
@@ -917,15 +849,15 @@ export default function CekilisScreen() {
             </View>
 
             {segment(
-              [{ value: 'normal', label: tx('Normal çekiliş', 'Random draw') }, { value: 'wheel', label: tx('Çark', 'Wheel') }],
+              [{ value: 'wheel', label: tx('Çark', 'Wheel') }, { value: 'normal', label: tx('Normal çekiliş', 'Random draw') }],
               state.drawMode,
               (mode) => setState((prev) => ({ ...prev, drawMode: mode })),
               false,
               tx('Çekiliş modu', 'Draw mode'),
             )}
 
+            {state.drawMode === 'normal' ? (
             <View style={styles.panel}>
-              {state.drawMode === 'normal' ? (
                 <View style={styles.countsRow}>
                   <View style={styles.countItem}>
                     <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Asıl', 'Winners')}</Text>
@@ -936,25 +868,13 @@ export default function CekilisScreen() {
                     {stepper(backupCount, 0, 99, (value) => setCount('backupCount', value), tx('Yedek sayısı', 'Backup count'))}
                   </View>
                 </View>
-              ) : (
-                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-                  {tx('Çark tek kazanan seçer; dilim boyu kazanma şansıyla orantılıdır. "Çıkar ve tekrar çevir" ile sıradakini seç.', 'The wheel picks one winner; slice size matches the odds. Use "Remove & spin again" for the next one.')}
-                </Text>
-              )}
-              <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Tekrarlanan isimler', 'Repeated names')}</Text>
-              {segment(
-                [{ value: 'weighted', label: tx('Ekstra hak', 'Extra chance') }, { value: 'unique', label: tx('Tek kişi say', 'Count once') }],
-                duplicateMode,
-                (mode) => setState((prev) => ({ ...prev, duplicateMode: mode })),
-                true,
-                tx('Tekrarlanan isimler', 'Repeated names'),
-              )}
               {normalShortage ? (
                 <Text style={styles.warning} accessibilityRole="alert" maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
                   {tx(`${requestedTotal} kişi seçmek için en az ${requestedTotal} farklı isim gerekli; listede ${candidates.length} var.`, `Picking ${requestedTotal} needs at least ${requestedTotal} different names; the list has ${candidates.length}.`)}
                 </Text>
               ) : null}
             </View>
+            ) : null}
 
             {state.drawMode === 'wheel' ? (
               <View style={styles.stage}>
@@ -1048,6 +968,121 @@ export default function CekilisScreen() {
             </View>
           </View>
 
+          {/* ------------------------------------------------------------- Katılımcılar */}
+          <View style={styles.card}>
+            <View style={styles.cardHead}>
+              <View style={styles.titleRow}>
+                <Text style={styles.cardTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Katılımcılar', 'Entries')}</Text>
+                <Text style={styles.countBadge} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidates.length}</Text>
+              </View>
+              <View style={styles.headActions}>
+                {roundButton('share-outline', tx('Listeyi dışa aktar', 'Export list'), exportList, !parsedLines.length)}
+                {roundButton('trash-outline', tx('Listeyi temizle', 'Clear list'), clearList, spinning || !state.entries.trim(), false, true)}
+              </View>
+            </View>
+
+            {/* The most used source (same as the web): one big entry point instead of a small icon. */}
+            <Pressable
+              onPress={() => setCinemaVisible(true)}
+              disabled={spinning}
+              accessibilityRole="button"
+              accessibilityLabel={tx('Sinemadan aktar', 'Import from cinema')}
+              style={({ pressed }) => [styles.importCta, spinning && styles.disabled, pressed && styles.pressed]}
+            >
+              <View style={styles.importCtaIcon}>
+                <Ionicons name="film-outline" size={20} color={uiGroupColors.medya} />
+              </View>
+              <View style={styles.importCtaCopy}>
+                <Text style={styles.importCtaTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sinemadan aktar', 'Import from cinema')}</Text>
+                <Text style={styles.importCtaText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx('İzleyeceğim listenden film ya da dizi ekle; türe ve süreye göre süz.', 'Add movies or series from your watchlist; filter by genre and length.')}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={ckColors.textMuted} />
+            </Pressable>
+
+            {legacyCinemaLineCount > 0 ? (
+              <View style={styles.notice}>
+                <Text style={styles.noticeText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx(
+                    `${legacyCinemaLineCount} satır eski sinema biçiminde ("Başlık [Film] (2014) - Tür • IMDb"). Çarkta sadece başlık görünsün mü?`,
+                    `${legacyCinemaLineCount} lines use the old cinema format ("Title [Film] (2014) - Genre • IMDb"). Keep only the title?`,
+                  )}
+                </Text>
+                <Pressable onPress={simplifyLegacyLines} disabled={spinning} accessibilityRole="button" style={({ pressed }) => [styles.smallButton, pressed && styles.pressed]}>
+                  <Text style={styles.smallButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sadece başlık', 'Title only')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {segment(
+              [{ value: 'list', label: tx('Liste', 'List') }, { value: 'weights', label: tx('Ağırlıklar ve şans', 'Weights & odds') }],
+              entriesView,
+              setEntriesView,
+              true,
+              tx('Liste görünümü', 'List view'),
+            )}
+
+            {entriesView === 'list' ? (
+              <>
+                <TextInput
+                  style={[styles.textArea, spinning && styles.textAreaLocked]}
+                  placeholder={tx('Her satıra bir isim\nAli\nAyşe x2\nMehmet | 3', 'One name per line\nAli\nAyşe x2\nMehmet | 3')}
+                  placeholderTextColor={ckColors.textMuted}
+                  multiline
+                  editable={!spinning && loaded}
+                  autoCorrect={false}
+                  autoCapitalize="words"
+                  value={state.entries}
+                  onChangeText={(entries) => { if (!runRef.current) setState((prev) => ({ ...prev, entries })); }}
+                  onBlur={flushSave}
+                  accessibilityLabel={tx('Katılımcı listesi, her satıra bir isim', 'Entry list, one name per line')}
+                  maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+                />
+                <View style={styles.metaRow}>
+                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{parsedLines.length}</Text><Text style={styles.metaChipText}>{tx('satır', 'lines')}</Text></View>
+                  <View style={styles.metaChip}><Text style={styles.metaChipStrong}>{candidates.length}</Text><Text style={styles.metaChipText}>{tx('kişi', 'people')}</Text></View>
+                  {duplicateLineCount > 0 ? (
+                    <View style={[styles.metaChip, styles.metaChipWarn]}><Text style={styles.metaChipStrong}>{duplicateLineCount}</Text><Text style={styles.metaChipText}>{tx('tekrar', 'repeats')}</Text></View>
+                  ) : null}
+                  {hasCustomWeights ? <View style={styles.metaChip}><Text style={styles.metaChipText}>{tx('özel ağırlık var', 'custom weights')}</Text></View> : null}
+                </View>
+                <Text style={styles.fieldLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Tekrarlanan isimler', 'Repeated names')}</Text>
+                {segment(
+                  [{ value: 'weighted', label: tx('Ekstra hak', 'Extra chance') }, { value: 'unique', label: tx('Tek kişi say', 'Count once') }],
+                  duplicateMode,
+                  (mode) => setState((prev) => ({ ...prev, duplicateMode: mode })),
+                  true,
+                  tx('Tekrarlanan isimler', 'Repeated names'),
+                )}
+                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {duplicateHelp} {tx('Ağırlık için', 'For weights use')} <Text style={styles.code}>Ali x3</Text> {tx('veya', 'or')} <Text style={styles.code}>Ali | 3</Text>.
+                </Text>
+              </>
+            ) : (
+              <View style={styles.weightList}>
+                {candidates.length === 0 ? <Text style={styles.emptyText}>{tx('Listede isim yok.', 'No names in the list.')}</Text> : null}
+                {candidates.map((candidate) => {
+                  const percent = totalWeight ? (candidate.weight / totalWeight) * 100 : 0;
+                  return (
+                    <View key={candidate.key} style={styles.weightRow}>
+                      <View style={styles.weightName}>
+                        <Text style={styles.weightNameText} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{candidate.name}</Text>
+                        {candidate.lineCount > 1 ? <Text style={styles.weightSub}>{tx(`${candidate.lineCount} satır`, `${candidate.lineCount} lines`)}</Text> : null}
+                        <View style={styles.weightBarTrack}><View style={[styles.weightBarFill, { width: `${Math.max(2, Math.min(100, percent))}%` }]} /></View>
+                      </View>
+                      <Text style={styles.weightPercent} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>%{formatChancePercent(candidate.weight, totalWeight, dateLocale)}</Text>
+                      {stepper(candidate.weight, 1, CEKILIS_MAX_WEIGHT, (value) => setWeight(candidate.key, value), tx(`${candidate.name} ağırlığı`, `${candidate.name} weight`))}
+                    </View>
+                  );
+                })}
+                <Text style={styles.hint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                  {tx('Yüzde, tek çekimde kazanma şansıdır. Ağırlığı değiştirmek o ismin tekrar satırlarını tek satırda birleştirir.', 'The percentage is the chance to win a single pick. Changing a weight merges that name’s repeated lines into one.')}
+                </Text>
+              </View>
+            )}
+          </View>
+
           {/* ------------------------------------------------------------- Geçmiş */}
           <View style={styles.card}>
             <View style={styles.cardHead}>
@@ -1127,7 +1162,14 @@ export default function CekilisScreen() {
         </View>
       </ScrollView>
 
-      <CekilisCinemaImportModal visible={cinemaVisible} existingKeys={existingKeys} onClose={() => setCinemaVisible(false)} onImport={importCinema} />
+      <CekilisCinemaImportModal
+        visible={cinemaVisible}
+        existingKeys={existingKeys}
+        hasEntries={parsedLines.length > 0}
+        onClose={() => setCinemaVisible(false)}
+        onImport={importCinema}
+        onReplace={replaceWithCinema}
+      />
 
       <Modal visible={renameTarget !== null} transparent animationType="fade" onRequestClose={() => setRenameTarget(null)}>
         <View style={styles.modalOverlay}>

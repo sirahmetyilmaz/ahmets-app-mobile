@@ -32,6 +32,7 @@ import {
   upsertMedicine,
   waterHistory,
   waterReminderTimes,
+  isOvernightWindow,
   waterTotal,
   weekdayOf,
   type DoseItem,
@@ -97,7 +98,9 @@ export default function HatirlaticilarScreen() {
 
   // Keep the 'reminder-' notifications in line with the data (also after cloud reloads and day changes).
   // Never asks for permission here; that only happens when the user turns a reminder on.
-  const syncKey = useMemo(() => JSON.stringify([state.medicines, state.water, lang, today]), [state.medicines, state.water, lang, today]);
+  // Today's dose log is included: "Aldım" / "Atla" drops that dose's one-time notification right away.
+  const todayDoseLog = state.doseLog[today];
+  const syncKey = useMemo(() => JSON.stringify([state.medicines, state.water, todayDoseLog, lang, today]), [state.medicines, state.water, todayDoseLog, lang, today]);
   const stateRef = useRef(state);
   stateRef.current = state;
   useEffect(() => {
@@ -432,7 +435,16 @@ function WaterFormModal({ initial, tx, onClose, onSave }: { initial: WaterSettin
   const goalError = !Number.isInteger(goalValue) || goalValue < 250 || goalValue > 10000 ? tx('250–10.000 ml arası gir.', 'Enter 250–10,000 ml.') : undefined;
   const startTime = parseTimeInput(start);
   const endTime = parseTimeInput(end);
-  const timeError = !startTime || !endTime ? tx('SS:DD biçiminde gir (örn. 09:00).', 'Use HH:MM (e.g. 09:00).') : endTime <= startTime ? tx('Bitiş başlangıçtan sonra olmalı.', 'End must be after start.') : undefined;
+  // An end earlier than the start is fine: the window crosses midnight (e.g. 15:00 → 07:00).
+  const timeError = !startTime || !endTime
+    ? tx('SS:DD biçiminde gir (örn. 09:00).', 'Use HH:MM (e.g. 09:00).')
+    : endTime === startTime ? tx('Başlangıç ve bitiş aynı olamaz.', 'Start and end cannot be the same.') : undefined;
+  const previewTimes = timeError || !startTime || !endTime
+    ? []
+    : waterReminderTimes({ ...initial, reminder: { ...initial.reminder, everyHours, start: startTime, end: endTime } });
+  const timeHint = timeError || !startTime || !endTime
+    ? undefined
+    : `${isOvernightWindow(startTime, endTime) ? tx('Gece yarısını geçer · ', 'Crosses midnight · ') : ''}${previewTimes.join(', ')}`;
 
   const submit = () => {
     setSubmitted(true);
@@ -482,7 +494,7 @@ function WaterFormModal({ initial, tx, onClose, onSave }: { initial: WaterSettin
                 <Field label={tx('Başlangıç', 'From')} value={start} onChangeText={setStart} keyboardType="numbers-and-punctuation" placeholder="09:00" maxLength={5} error={submitted ? timeError : undefined} />
               </View>
               <View style={fStyles.colFlex}>
-                <Field label={tx('Bitiş', 'To')} value={end} onChangeText={setEnd} keyboardType="numbers-and-punctuation" placeholder="21:00" maxLength={5} />
+                <Field label={tx('Bitiş', 'To')} value={end} onChangeText={setEnd} keyboardType="numbers-and-punctuation" placeholder="21:00" maxLength={5} hint={timeHint} />
               </View>
             </View>
             <FText style={fStyles.mutedText}>{tx('Açtığında bildirim izni istenir.', 'Notification permission is asked when you turn it on.')}</FText>
