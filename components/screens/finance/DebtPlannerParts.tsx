@@ -41,6 +41,9 @@ import {
   SmallButton,
 } from '@/components/screens/finance/FinanceUi';
 import { homeColors } from '@/components/screens/home/homeTheme';
+import { CsvImportModal } from '@/components/screens/money/CsvImportModal';
+import { CategoryChips } from '@/components/screens/money/MoneyUi';
+import { categoryName, withSubscriptionCharges, type MoneyCategory, type MoneySubscription } from '@/components/screens/money/moneyCore';
 import { AppButton } from '@/components/ui/AppButton';
 import { uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
@@ -169,7 +172,7 @@ export function CardFormModal({ visible, initial, people, defaultPersonId, onClo
           <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={localStyles.modalContent}>
             <FText style={localStyles.modalTitle} accessibilityRole="header">{initial ? tx('Kartı düzenle', 'Edit card') : tx('Kart ekle', 'Add card')}</FText>
             <Field label={tx('Kart adı', 'Card name')} error={submitted ? nameError : undefined} value={name} maxLength={80} onChangeText={setName} placeholder={tx('Örn: Bonus', 'Ex: Bonus')} />
-            <Field label={tx('Kart limiti (TL)', 'Card limit (TL)')} error={submitted || limit ? limitError : undefined} value={limit} onChangeText={setLimit} keyboardType="decimal-pad" placeholder={tx('Örn: 85.000', 'Ex: 85000')} />
+            <Field label={tx('Kart limiti (TL)', 'Card limit (TL)')} error={submitted || limit ? limitError : undefined} value={limit} onChangeText={setLimit} amountDecimals={2} keyboardType="decimal-pad" placeholder={tx('Örn: 85.000', 'Ex: 85000')} />
             <View style={fStyles.twoCol}>
               <View style={fStyles.colFlex}>
                 <Field label={tx('Hesap kesim günü', 'Statement day')} hint={tx('Opsiyonel', 'Optional')} error={statementValue.error} value={statementDay} onChangeText={setStatementDay} keyboardType="number-pad" placeholder="15" />
@@ -184,7 +187,7 @@ export function CardFormModal({ visible, initial, people, defaultPersonId, onClo
               error={carriedValue.error}
               value={carried}
               onChangeText={setCarried}
-              keyboardType="decimal-pad"
+              amountDecimals={2} keyboardType="decimal-pad"
               placeholder={tx('Örn: 2.500', 'Ex: 2500')}
             />
             {people.length > 1 ? (
@@ -210,31 +213,45 @@ type CardSectionProps = {
   card: DebtCard;
   info: CardRateInfo;
   today: string;
-  isFirst: boolean;
-  isLast: boolean;
-  onMove: (direction: -1 | 1) => void;
   onEdit: () => void;
   onDelete: () => void;
   onChange: (producer: (card: DebtCard) => DebtCard) => void;
   onDeletedExpense: (expense: DebtExpense, restore: () => void) => void;
   onDeletedPayment: (payment: DebtPayment, restore: () => void) => void;
+  /** Para subscriptions (card-paid ones show as read-only charges) and shared categories. */
+  subscriptions: MoneySubscription[];
+  categories: MoneyCategory[];
+  onImported: (count: number, restore: () => void) => void;
+  onOpenPara: () => void;
 };
 
 type OpenForm = { kind: 'expense'; item: DebtExpense | null } | { kind: 'payment'; item: DebtPayment | null } | null;
 
 // Same layout and numbers as the web app's DebtCardPanel (DebtPlannerPage.tsx).
-export function DebtCardSection({ card, info, today, isFirst, isLast, onMove, onEdit, onDelete, onChange, onDeletedExpense, onDeletedPayment }: CardSectionProps) {
+export function DebtCardSection({ card, info, today, onEdit, onDelete, onChange, onDeletedExpense, onDeletedPayment, subscriptions, categories, onImported, onOpenPara }: CardSectionProps) {
   const { tx } = useLanguage();
   const currentIndex = currentStatementMonthIndex(card, today);
   const [offset, setOffset] = useState(0);
   const monthIndex = currentIndex + offset;
   const ctx = chainContext(info, today);
-  const period = calcCardPeriod(card, monthIndex, currentIndex, undefined, ctx);
-  const previous = calcCardPeriod(card, monthIndex - 1, currentIndex, 0, ctx);
+  // Para subscriptions paid with this card: read-only virtual charges, computed on the fly (never stored).
+  const viewCard = withSubscriptionCharges(card, subscriptions, Math.max(monthIndex, currentIndex));
+  const period = calcCardPeriod(viewCard, monthIndex, currentIndex, undefined, ctx);
+  const previous = calcCardPeriod(viewCard, monthIndex - 1, currentIndex, 0, ctx);
+  const [importOpen, setImportOpen] = useState(false);
+  const expenseCategory = (expense: DebtExpense) => (expense.categoryId ? categoryName(categories, expense.categoryId) : '');
+
+  const importExpenses = (added: DebtExpense[]) => {
+    const ids = new Set(added.map((expense) => expense.id));
+    onChange((current) => ({ ...current, expenses: [...current.expenses, ...added] }));
+    setImportOpen(false);
+    onImported(added.length, () => onChange((current) => ({ ...current, expenses: current.expenses.filter((expense) => !ids.has(expense.id)) })));
+  };
   const minimum = calcMinimumPayment(period.statementDebt, card.limit, info.minPaymentRule);
   const minimumLeft = Math.max(0, minimum.amount - period.paidTotal);
   const tier = pickRateTier(info.tiers, period.statementDebt);
   const [openForm, setOpenForm] = useState<OpenForm>(null);
+  const [listTab, setListTab] = useState<'expenses' | 'payments'>('expenses');
   const usagePercent = card.limit > 0 ? (period.usedLimit / card.limit) * 100 : null;
   const carry = period.carryOut;
   const prevMonth = formatMonthIndexTr(monthIndex - 1);
@@ -300,8 +317,6 @@ export function DebtCardSection({ card, info, today, isFirst, isLast, onMove, on
       icon="card-outline"
       actions={
         <>
-          <SmallButton icon="arrow-up" onPress={() => onMove(-1)} disabled={isFirst} accessibilityLabel={tx('Yukarı taşı', 'Move up')} />
-          <SmallButton icon="arrow-down" onPress={() => onMove(1)} disabled={isLast} accessibilityLabel={tx('Aşağı taşı', 'Move down')} />
           <SmallButton icon="create-outline" onPress={onEdit} accessibilityLabel={tx('Kartı düzenle', 'Edit card')} />
           <SmallButton icon="trash-outline" danger onPress={onDelete} accessibilityLabel={tx('Kartı sil', 'Delete card')} />
         </>
@@ -328,6 +343,34 @@ export function DebtCardSection({ card, info, today, isFirst, isLast, onMove, on
       </View>
       {offset !== 0 ? <SmallButton icon="return-up-back" label={tx('Bu aya dön', 'Back to this month')} onPress={() => changeMonth(0)} /> : null}
 
+      <View style={localStyles.hero}>
+        <View style={[localStyles.heroTile, period.remaining > 0 ? localStyles.tileBad : period.statementDebt > 0 ? localStyles.tileGood : null]}>
+          <FText style={localStyles.heroLabel}>{tx('Kalan borç', 'Remaining')}</FText>
+          <FText style={[localStyles.heroValue, period.remaining > 0 ? { color: homeColors.danger } : period.statementDebt > 0 ? { color: homeColors.success } : null]}>{formatTry(period.remaining)}</FText>
+          <FText style={fStyles.mutedText}>{tx(`Ekstre ${formatTry(period.statementDebt)} · ödenen ${formatTry(period.paidTotal)}`, `Statement ${formatTry(period.statementDebt)} · paid ${formatTry(period.paidTotal)}`)}</FText>
+        </View>
+        <View style={[localStyles.heroTile, minimumLeft > 0 ? localStyles.tileWarn : period.statementDebt > 0 ? localStyles.tileGood : null]}>
+          <FText style={localStyles.heroLabel}>{tx('Asgari ödeme', 'Minimum payment')}</FText>
+          <FText style={[localStyles.heroValue, minimumLeft > 0 ? { color: homeColors.warning } : period.statementDebt > 0 ? { color: homeColors.success } : null]}>{formatTry(period.paidTotal > 0 ? minimumLeft : minimum.amount)}</FText>
+          <FText style={fStyles.mutedText}>
+            {period.paidTotal > 0 ? (minimumLeft > 0 ? tx(`Kalan asgari (toplam ${formatTry(minimum.amount)})`, `Minimum left (of ${formatTry(minimum.amount)})`) : tx('Asgari ödendi ✓', 'Minimum paid ✓')) : tx(`%${formatNumberTr(minimum.ratePercent)} asgari`, `${formatNumberTr(minimum.ratePercent)}% minimum`)}
+            {period.dueDate ? tx(` · son ödeme ${formatIsoDateTr(period.dueDate)}`, ` · due ${formatIsoDateTr(period.dueDate)}`) : ''}
+          </FText>
+        </View>
+        <View style={[localStyles.heroTile, period.remaining > 0 && carry ? localStyles.tileBad : period.overpaid > 0 ? localStyles.tileGood : null]}>
+          <FText style={localStyles.heroLabel}>{period.overpaid > 0 && period.remaining === 0 ? tx('Sonraki aya alacak', 'Credit to next month') : tx('Sonraki aya devreden', 'Carries to next month')}</FText>
+          <FText style={[localStyles.heroValue, period.remaining > 0 && carry ? { color: homeColors.danger } : period.overpaid > 0 ? { color: homeColors.success } : null]}>{formatTry(period.remaining > 0 && carry ? carry.nextBalance : period.overpaid)}</FText>
+          {period.remaining > 0 && carry ? (
+            <FText style={fStyles.mutedText}>
+              {tx('Faiz + vergi ', 'Interest + tax ')}<FText style={{ color: homeColors.danger, fontWeight: '800' }}>{formatTry(carry.interest + carry.kkdf + carry.bsmv)}</FText>
+              {period.duePassed ? '' : tx(' (ödenmezse)', ' (if unpaid)')}
+            </FText>
+          ) : (
+            <FText style={fStyles.mutedText}>{period.statementDebt > 0 ? tx('Bu ekstre tamamen ödendi', 'Fully paid') : tx('Bu ayın borcu yok', 'No debt this month')}</FText>
+          )}
+        </View>
+      </View>
+
       <View style={localStyles.summary}>
         {period.carriedIn > 0 ? (
           <ResultRow
@@ -340,88 +383,100 @@ export function DebtCardSection({ card, info, today, isFirst, isLast, onMove, on
         {period.creditIn > 0 ? <ResultRow label={tx('Önceki aydan alacak', 'Credit from last month')} value={`−${formatTry(period.creditIn)}`} /> : null}
         {period.carried > 0 ? <ResultRow label={tx('Başlangıç devreden borcu', 'Opening balance')} value={formatTry(period.carried)} /> : null}
         <ResultRow label={tx('Bu ayın harcamaları', "This month's spending")} value={formatTry(period.expenseTotal)} />
-        <ResultRow label={tx('Ekstre borcu', 'Statement balance')} value={formatTry(period.statementDebt)} total />
-        <ResultRow label={tx('Ödenen', 'Paid')} value={formatTry(period.paidTotal)} />
         {period.remaining > 0 && carry ? (
-          <ResultRow
-            label={tx('Sonraki aya devreden', 'Carries to next month')}
-            hint={tx(
-              `Kalan ${formatTry(period.remaining)} + faiz ${formatTry(carry.interest)} + KKDF/BSMV ${formatTry(carry.kkdf + carry.bsmv)}`,
-              `Remaining ${formatTry(period.remaining)} + interest ${formatTry(carry.interest)} + tax ${formatTry(carry.kkdf + carry.bsmv)}`,
-            )}
-            value={formatTry(carry.nextBalance)}
-            total
-            tone="bad"
-          />
-        ) : period.overpaid > 0 ? (
-          <ResultRow label={tx('Sonraki aya alacak', 'Credit to next month')} value={formatTry(period.overpaid)} total />
-        ) : period.statementDebt > 0 ? (
-          <ResultRow label={tx('Sonraki aya devreden', 'Carries to next month')} hint={tx('Bu ekstre tamamen ödendi', 'Fully paid')} value={formatTry(0)} total />
-        ) : null}
-        {period.statementDebt > 0 ? (
-          <FText style={fStyles.mutedText}>
-            {tx(`Asgari ${formatTry(minimum.amount)}`, `Minimum ${formatTry(minimum.amount)}`)}
-            {period.paidTotal > 0 ? (minimumLeft > 0 ? tx(` (kalan ${formatTry(minimumLeft)})`, ` (left ${formatTry(minimumLeft)})`) : tx(' (ödendi)', ' (paid)')) : ''}
-            {period.dueDate ? tx(` · son ödeme ${formatIsoDateTr(period.dueDate)}`, ` · due ${formatIsoDateTr(period.dueDate)}`) : ''}
-          </FText>
+          <ResultRow label={tx('Faiz + KKDF/BSMV', 'Interest + tax')} hint={tx(`Faiz ${formatTry(carry.interest)} · vergi ${formatTry(carry.kkdf + carry.bsmv)}`, `Interest ${formatTry(carry.interest)} · tax ${formatTry(carry.kkdf + carry.bsmv)}`)} value={formatTry(carry.interest + carry.kkdf + carry.bsmv)} tone="bad" />
         ) : null}
         {carry && carry.unpaidMinimum > 0 && period.paidTotal > 0 ? (
           <Note tone="warn">{tx(`Asgarinin ${formatTry(carry.unpaidMinimum)} kadarı ödenmezse o kısma gecikme faizi işler.`, `If ${formatTry(carry.unpaidMinimum)} of the minimum stays unpaid, late interest applies.`)}</Note>
         ) : null}
       </View>
 
-      <View style={localStyles.listHead}>
-        <FText style={fStyles.subtitle}>{tx('Harcamalar', 'Expenses')}</FText>
-        <SmallButton icon="add" label={tx('Ekle', 'Add')} onPress={() => setOpenForm({ kind: 'expense', item: null })} />
-      </View>
-      {openForm?.kind === 'expense' ? (
-        <ExpenseForm key={openForm.item?.id || `new-${monthIndex}`} initial={openForm.item} defaultDate={defaultDateForPeriod(card, monthIndex, today, currentIndex)} onSave={saveExpense} onCancel={() => setOpenForm(null)} />
-      ) : null}
-      {period.lines.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu aya düşen harcama yok.', 'No expenses this month.')}</FText> : null}
-      {period.lines.map((line) => (
-        <View key={line.expense.id} style={localStyles.lineRow}>
-          <View style={localStyles.lineMain}>
-            <FText style={localStyles.lineTitle} numberOfLines={2}>{line.expense.title}</FText>
-            <FText style={fStyles.mutedText}>
-              {formatIsoDateTr(line.expense.date)}
-              {line.installmentCount > 1 ? tx(` · ${line.installmentNo}/${line.installmentCount}. taksit`, ` · ${line.installmentNo}/${line.installmentCount}`) : ''}
-            </FText>
-          </View>
-          <FText style={localStyles.lineAmount}>{formatTry(line.share)}</FText>
-          <SmallButton icon="create-outline" onPress={() => setOpenForm({ kind: 'expense', item: line.expense })} accessibilityLabel={tx('Düzenle', 'Edit')} />
-          <SmallButton icon="trash-outline" danger onPress={() => deleteExpense(line.expense)} accessibilityLabel={tx('Sil', 'Delete')} />
-        </View>
-      ))}
+      <ChipRow>
+        <Chip label={tx(`Harcamalar (${period.lines.length})`, `Expenses (${period.lines.length})`)} active={listTab === 'expenses'} onPress={() => setListTab('expenses')} />
+        <Chip label={tx(`Ödemeler (${sortedPayments.length})`, `Payments (${sortedPayments.length})`)} active={listTab === 'payments'} onPress={() => setListTab('payments')} />
+      </ChipRow>
+      <AppButton
+        title={listTab === 'expenses' ? tx('Harcama ekle', 'Add expense') : tx('Ödeme ekle', 'Add payment')}
+        size="sm"
+        onPress={() => setOpenForm({ kind: listTab === 'expenses' ? 'expense' : 'payment', item: null })}
+        leftIcon={<Ionicons name="add" size={18} color="#FFFFFF" />}
+      />
 
-      <View style={localStyles.listHead}>
-        <FText style={fStyles.subtitle}>{tx('Ödemeler', 'Payments')}</FText>
-        <SmallButton icon="add" label={tx('Ekle', 'Add')} onPress={() => setOpenForm({ kind: 'payment', item: null })} />
-      </View>
-      {openForm?.kind === 'payment' ? (
-        <PaymentForm
-          key={openForm.item?.id || `new-${monthIndex}`}
-          initial={openForm.item}
-          monthIndex={monthIndex}
-          today={today}
-          defaultDate={period.dueDate && period.dueDate > today ? period.dueDate : today}
-          minimumLeft={minimumLeft}
-          remaining={period.remaining}
-          onSave={savePayment}
-          onCancel={() => setOpenForm(null)}
-        />
-      ) : null}
-      {sortedPayments.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu aya ödeme girilmedi.', 'No payments this month.')}</FText> : null}
-      {sortedPayments.map((payment) => (
-        <View key={payment.id} style={localStyles.lineRow}>
-          <View style={localStyles.lineMain}>
-            <FText style={localStyles.lineTitle} numberOfLines={2}>{payment.note || tx('Ödeme', 'Payment')}</FText>
-            <FText style={fStyles.mutedText}>{formatIsoDateTr(payment.date)}{payment.date > today ? tx(' · planlanan', ' · planned') : ''}</FText>
+      {listTab === 'expenses' ? (
+        <>
+          {period.lines.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu aya düşen harcama yok.', 'No expenses this month.')}</FText> : null}
+          {period.lines.map((line) => (
+            <View key={line.expense.id} style={localStyles.lineRow}>
+              <View style={localStyles.lineMain}>
+                <FText style={localStyles.lineTitle} numberOfLines={2}>{line.expense.title}</FText>
+                <FText style={fStyles.mutedText}>
+                  {formatIsoDateTr(line.expense.date)}
+                  {line.installmentCount > 1 ? tx(` · ${line.installmentNo}/${line.installmentCount}. taksit`, ` · ${line.installmentNo}/${line.installmentCount}`) : ''}
+                  {expenseCategory(line.expense) ? ` · ${expenseCategory(line.expense)}` : ''}
+                  {line.expense.virtual ? tx(' · Abonelik (Para)', ' · Subscription (Para)') : line.expense.source?.kind === 'bill' ? tx(' · Fatura', ' · Bill') : ''}
+                </FText>
+              </View>
+              <FText style={localStyles.lineAmount}>{formatTry(line.share)}</FText>
+              {line.expense.virtual ? (
+                <SmallButton icon="open-outline" onPress={onOpenPara} accessibilityLabel={tx('Para’da düzenle', 'Edit in Para')} />
+              ) : (
+                <>
+                  <SmallButton icon="create-outline" onPress={() => setOpenForm({ kind: 'expense', item: line.expense })} accessibilityLabel={tx('Düzenle', 'Edit')} />
+                  <SmallButton icon="trash-outline" danger onPress={() => deleteExpense(line.expense)} accessibilityLabel={tx('Sil', 'Delete')} />
+                </>
+              )}
+            </View>
+          ))}
+        </>
+      ) : (
+        <>
+          {sortedPayments.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu aya ödeme girilmedi.', 'No payments this month.')}</FText> : null}
+          {sortedPayments.map((payment) => (
+            <View key={payment.id} style={localStyles.lineRow}>
+              <View style={localStyles.lineMain}>
+                <FText style={localStyles.lineTitle} numberOfLines={2}>{payment.note || tx('Ödeme', 'Payment')}</FText>
+                <FText style={fStyles.mutedText}>{formatIsoDateTr(payment.date)}{payment.date > today ? tx(' · planlanan', ' · planned') : ''}</FText>
+              </View>
+              <FText style={localStyles.lineAmount}>{formatTry(payment.amount)}</FText>
+              <SmallButton icon="create-outline" onPress={() => setOpenForm({ kind: 'payment', item: payment })} accessibilityLabel={tx('Düzenle', 'Edit')} />
+              <SmallButton icon="trash-outline" danger onPress={() => deletePayment(payment)} accessibilityLabel={tx('Sil', 'Delete')} />
+            </View>
+          ))}
+        </>
+      )}
+
+      <Modal visible={openForm !== null} animationType="fade" transparent onRequestClose={() => setOpenForm(null)}>
+        <KeyboardAvoidingView style={localStyles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <View style={localStyles.modalCard}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={localStyles.modalContent}>
+              <FText style={localStyles.modalTitle} accessibilityRole="header">
+                {openForm?.kind === 'payment'
+                  ? (openForm.item ? tx('Ödemeyi düzenle', 'Edit payment') : tx(`Ödeme ekle · ${formatMonthIndexTr(monthIndex)}`, `Add payment · ${formatMonthIndexTr(monthIndex)}`))
+                  : (openForm?.item ? tx('Harcamayı düzenle', 'Edit expense') : tx(`Harcama ekle · ${formatMonthIndexTr(monthIndex)}`, `Add expense · ${formatMonthIndexTr(monthIndex)}`))}
+              </FText>
+              {openForm?.kind === 'expense' ? (
+                <ExpenseForm key={openForm.item?.id || `new-${monthIndex}`} initial={openForm.item} categories={categories} monthIndex={monthIndex} defaultDate={defaultDateForPeriod(card, monthIndex, today, currentIndex)} onSave={saveExpense} onCancel={() => setOpenForm(null)} />
+              ) : null}
+              {openForm?.kind === 'payment' ? (
+                <PaymentForm
+                  key={openForm.item?.id || `new-${monthIndex}`}
+                  initial={openForm.item}
+                  monthIndex={monthIndex}
+                  today={today}
+                  defaultDate={period.dueDate && period.dueDate > today ? period.dueDate : today}
+                  minimumLeft={minimumLeft}
+                  remaining={period.remaining}
+                  onSave={savePayment}
+                  onCancel={() => setOpenForm(null)}
+                />
+              ) : null}
+            </ScrollView>
           </View>
-          <FText style={localStyles.lineAmount}>{formatTry(payment.amount)}</FText>
-          <SmallButton icon="create-outline" onPress={() => setOpenForm({ kind: 'payment', item: payment })} accessibilityLabel={tx('Düzenle', 'Edit')} />
-          <SmallButton icon="trash-outline" danger onPress={() => deletePayment(payment)} accessibilityLabel={tx('Sil', 'Delete')} />
-        </View>
-      ))}
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <SmallButton icon="document-text-outline" label={tx('Ekstreden içe aktar', 'Import statement')} onPress={() => setImportOpen(true)} />
+      {importOpen ? <CsvImportModal card={card} categories={categories} currentMonthIndex={currentIndex} onClose={() => setImportOpen(false)} onImport={importExpenses} /> : null}
 
       <Disclosure title={tx(`Tüm harcamalar (${card.expenses.length})`, `All expenses (${card.expenses.length})`)}>
         {card.expenses.length === 0 ? <FText style={fStyles.emptyText}>{tx('Harcama yok.', 'No expenses.')}</FText> : null}
@@ -429,7 +484,7 @@ export function DebtCardSection({ card, info, today, isFirst, isLast, onMove, on
           <View key={expense.id} style={localStyles.lineRow}>
             <View style={localStyles.lineMain}>
               <FText style={localStyles.lineTitle} numberOfLines={2}>{expense.title}</FText>
-              <FText style={fStyles.mutedText}>{`${formatIsoDateTr(expense.date)} · ${expense.installments ? tx(`${expense.installments} taksit`, `${expense.installments} installments`) : tx('Tek çekim', 'Single payment')}`}</FText>
+              <FText style={fStyles.mutedText}>{`${formatIsoDateTr(expense.date)} · ${expense.installments ? tx(`${expense.installments} taksit`, `${expense.installments} installments`) : tx('Tek çekim', 'Single payment')}${expenseCategory(expense) ? ` · ${expenseCategory(expense)}` : ''}`}</FText>
             </View>
             <FText style={localStyles.lineAmount}>{formatTry(expense.amount)}</FText>
             <SmallButton icon="create-outline" onPress={() => setOpenForm({ kind: 'expense', item: expense })} accessibilityLabel={tx('Düzenle', 'Edit')} />
@@ -479,12 +534,15 @@ function DateField({ label, hint, value, onChange }: { label: string; hint?: str
   );
 }
 
-function ExpenseForm({ initial, defaultDate, onSave, onCancel }: { initial: DebtExpense | null; defaultDate: string; onSave: (expense: DebtExpense) => void; onCancel: () => void }) {
+function ExpenseForm({ initial, categories, monthIndex, defaultDate, onSave, onCancel }: { initial: DebtExpense | null; categories: MoneyCategory[]; monthIndex: number; defaultDate: string; onSave: (expense: DebtExpense) => void; onCancel: () => void }) {
   const { tx } = useLanguage();
+  // New expenses go to the month being viewed (same as the web app); older ones keep their date-based statement.
+  const forMonth = initial ? initial.forMonth : monthIndex;
   const [title, setTitle] = useState(initial?.title || '');
   const [amount, setAmount] = useState(amountText(initial?.amount));
   const [date, setDate] = useState(initial?.date || defaultDate);
   const [installments, setInstallments] = useState(initial?.installments ? String(initial.installments) : '');
+  const [categoryId, setCategoryId] = useState(initial?.categoryId || '');
   const [submitted, setSubmitted] = useState(false);
 
   const amountValue = readAmount(amount, tx);
@@ -504,14 +562,18 @@ function ExpenseForm({ initial, defaultDate, onSave, onCancel }: { initial: Debt
     };
     if (installmentValue > 1) expense.installments = installmentValue;
     else delete expense.installments;
+    if (categoryId) expense.categoryId = categories.some((category) => category.id === categoryId && category.kind === 'expense') ? categoryId : 'diger';
+    else delete expense.categoryId;
+    if (forMonth !== undefined) expense.forMonth = forMonth;
     onSave(expense);
   };
 
   return (
     <View style={fStyles.panel}>
+      {forMonth !== undefined ? <FText style={fStyles.mutedText}>{tx(`${formatMonthIndexTr(forMonth)} ekstresine yazılır.`, `Goes on the ${formatMonthIndexTr(forMonth)} statement.`)}</FText> : null}
       <View style={fStyles.twoCol}>
         <View style={fStyles.colFlex}>
-          <Field label={tx('Tutar (TL)', 'Amount (TL)')} error={submitted || amount ? amountError : undefined} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder={tx('Örn: 1.250', 'Ex: 1250')} />
+          <Field label={tx('Tutar (TL)', 'Amount (TL)')} error={submitted || amount ? amountError : undefined} value={amount} onChangeText={setAmount} amountDecimals={2} keyboardType="decimal-pad" placeholder={tx('Örn: 1.250', 'Ex: 1250')} />
         </View>
         <DateField label={tx('Tarih', 'Date')} value={date} onChange={setDate} />
       </View>
@@ -523,6 +585,15 @@ function ExpenseForm({ initial, defaultDate, onSave, onCancel }: { initial: Debt
           <Field label={tx('Taksit', 'Installments')} error={installments ? installmentError : undefined} value={installments} onChangeText={setInstallments} keyboardType="number-pad" placeholder={tx('Tek çekim', 'Single')} />
         </View>
       </View>
+      <CategoryChips
+        categories={categories}
+        kind="expense"
+        value={categoryId}
+        onChange={setCategoryId}
+        label={tx('Kategori (opsiyonel)', 'Category (optional)')}
+        allowNone
+        noneLabel={tx('Kategorisiz', 'None')}
+      />
       {amountValue.value !== null && installmentValue > 1 && !installmentError ? (
         <FText style={fStyles.mutedText}>{tx(`Aylık pay ≈ ${formatTry(amountValue.value / installmentValue)} × ${installmentValue} ay`, `≈ ${formatTry(amountValue.value / installmentValue)} × ${installmentValue} months`)}</FText>
       ) : null}
@@ -567,7 +638,7 @@ function PaymentForm({ initial, monthIndex, today, defaultDate, minimumLeft, rem
     <View style={fStyles.panel}>
       <View style={fStyles.twoCol}>
         <View style={fStyles.colFlex}>
-          <Field label={tx('Tutar (TL)', 'Amount (TL)')} error={submitted || amount ? amountError : undefined} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder={tx('Örn: 5.000', 'Ex: 5000')} />
+          <Field label={tx('Tutar (TL)', 'Amount (TL)')} error={submitted || amount ? amountError : undefined} value={amount} onChangeText={setAmount} amountDecimals={2} keyboardType="decimal-pad" placeholder={tx('Örn: 5.000', 'Ex: 5000')} />
         </View>
         <DateField label={tx('Ödeme tarihi', 'Payment date')} hint={date > today ? tx('İleri tarih: planlanan ödeme', 'Future date: planned') : undefined} value={date} onChange={setDate} />
       </View>
@@ -590,6 +661,13 @@ const localStyles = StyleSheet.create({
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
   modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  hero: { gap: 8 },
+  heroTile: { gap: 2, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
+  heroLabel: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+  heroValue: { color: homeColors.textPrimary, fontSize: 24, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  tileBad: { backgroundColor: homeColors.dangerSoft, borderColor: homeColors.overdueBorder },
+  tileWarn: { backgroundColor: homeColors.warningSoft, borderColor: '#7A5A1A' },
+  tileGood: { backgroundColor: homeColors.successSoft, borderColor: '#1F7A3D' },
   summary: { gap: 2, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   listHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 },
   usageBar: { height: 8, borderRadius: 999, backgroundColor: homeColors.surfaceSecondary, overflow: 'hidden' },

@@ -8,18 +8,29 @@ import { AppInput } from '@/components/ui/AppInput';
 import { useLanguage } from '@/context/LanguageContext';
 
 import {
+  CINEMA_PROGRESS_MAX_EPISODE,
+  CINEMA_PROGRESS_MAX_SEASON,
   CinemaServiceError,
   fetchTmdbDetails,
   formatCinemaDate,
+  formatCinemaProgress,
   formatCinemaRating,
   formatTmdbLength,
   isDisplayableCover,
+  advanceEpisodeProgress,
+  hasNextCinemaSeason,
+  knownSeasonEpisodes,
+  nextSeasonProgress,
+  seasonEpisodesFromDetails,
   normalizeCinemaRating,
   normalizeDurationByCategory,
+  normalizeProgressNumber,
+  readCinemaProgress,
   searchTmdb,
   statusEnglish,
   translateGenreText,
   type CinemaItem,
+  type CinemaProgress,
   type CinemaProvider,
   type CinemaTmdbDetails,
   type TmdbSearchResult,
@@ -28,6 +39,9 @@ import { CinemaSheet, FieldLabel, SText, StatusPill } from './SinemaUi';
 import { sinemaColors, styles } from './sinemaStyles';
 
 const NOTE_AUTOSAVE_DELAY_MS = 1200;
+
+/** Only https links from TMDb data are opened (no other URL schemes / deep links). */
+const safeHttpsUrl = (value?: string) => (typeof value === 'string' && /^https:\/\//i.test(value.trim()) ? value.trim() : undefined);
 
 type DetailsState =
   | { phase: 'idle' }
@@ -52,15 +66,31 @@ function ProviderGroup({ label, providers }: { label: string; providers: CinemaP
   );
 }
 
-export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStatus }: {
+export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStatus, onSetProgress }: {
   item: CinemaItem | null;
   onClose: () => void;
   onPatch: (id: string, patch: Partial<CinemaItem>, message?: string) => void;
   onEdit: (item: CinemaItem) => void;
   onCycleStatus: (id: string) => void;
+  /** Series episode progress (undefined clears it). */
+  onSetProgress: (id: string, progress: CinemaProgress | undefined, message?: string) => void;
 }) {
   const { tx, language } = useLanguage();
   const [state, setState] = useState<DetailsState>({ phase: 'idle' });
+  const [seasonDraft, setSeasonDraft] = useState('');
+  const [episodeDraft, setEpisodeDraft] = useState('');
+  const [progressError, setProgressError] = useState('');
+  const storedProgress = item && item.category === 'Dizi' ? readCinemaProgress(item) : undefined;
+  const storedProgressKey = storedProgress ? `${storedProgress.season}|${storedProgress.episode}` : '';
+  const progressItemId = item?.id;
+
+  // The drafts follow the stored progress (quick buttons, another device, opening another item).
+  useEffect(() => {
+    const [season, episode] = storedProgressKey ? storedProgressKey.split('|') : ['', ''];
+    setSeasonDraft(season);
+    setEpisodeDraft(episode);
+    setProgressError('');
+  }, [progressItemId, storedProgressKey]);
   const [ratingDraft, setRatingDraft] = useState('');
   const ratingDraftRef = useRef(ratingDraft);
   ratingDraftRef.current = ratingDraft;
@@ -225,6 +255,52 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
     item.finishedAt ? `${tx('Bitti', 'Finished')}: ${formatCinemaDate(item.finishedAt)}` : '',
   ].filter(Boolean).join(' · ');
   const showMatchToggle = Boolean(details || item.tmdbId || (state.phase === 'error' && state.kind !== 'not-deployed'));
+  const providerLink = safeHttpsUrl(details?.providers.link);
+
+  const tvTotals = (): Partial<CinemaProgress> => {
+    if (!details || details.tmdbType !== 'tv') return {};
+    const totalSeasons = normalizeProgressNumber(details.seasons, CINEMA_PROGRESS_MAX_SEASON);
+    const totalEpisodes = normalizeProgressNumber(details.episodes, CINEMA_PROGRESS_MAX_EPISODE);
+    const seasonEpisodes = seasonEpisodesFromDetails(details);
+    return { ...(totalSeasons ? { totalSeasons } : {}), ...(totalEpisodes ? { totalEpisodes } : {}), ...(seasonEpisodes ? { seasonEpisodes } : {}) };
+  };
+  const effectiveProgress = (): CinemaProgress | undefined => (storedProgress ? { ...storedProgress, ...tvTotals() } : undefined);
+  const episodeLetter = tx('B', 'E');
+  const saveProgress = (next: CinemaProgress | null, message: string) => {
+    if (!next) {
+      setProgressError(tx('Bu değer üst sınırı aşıyor.', 'This value is over the limit.'));
+      return;
+    }
+    setProgressError('');
+    onSetProgress(item.id, { ...next, ...tvTotals() }, message);
+  };
+  const commitProgressDraft = () => {
+    const season = normalizeProgressNumber(seasonDraft, CINEMA_PROGRESS_MAX_SEASON);
+    const episode = normalizeProgressNumber(episodeDraft, CINEMA_PROGRESS_MAX_EPISODE);
+    if (!season || !episode) {
+      setProgressError(tx(
+        `Sezon 1–${CINEMA_PROGRESS_MAX_SEASON}, bölüm 1–${CINEMA_PROGRESS_MAX_EPISODE} arasında tam sayı olmalı.`,
+        `Season must be 1–${CINEMA_PROGRESS_MAX_SEASON} and episode 1–${CINEMA_PROGRESS_MAX_EPISODE} (whole numbers).`,
+      ));
+      return;
+    }
+    const known = knownSeasonEpisodes({ season, episode, ...tvTotals() }, season) ?? knownSeasonEpisodes(storedProgress, season);
+    if (known && episode > known) {
+      setProgressError(tx(`${season}. sezon ${known} bölüm.`, `Season ${season} has ${known} episodes.`));
+      return;
+    }
+    if (storedProgress && storedProgress.season === season && storedProgress.episode === episode) {
+      setProgressError('');
+      return;
+    }
+    const label = formatCinemaProgress({ season, episode }, episodeLetter);
+    saveProgress({ season, episode }, tx(`İlerleme kaydedildi: ${label}.`, `Progress saved: ${label}.`));
+  };
+  const totalsForHint = { ...storedProgress, ...tvTotals() };
+  const totalsHint = [
+    totalsForHint.totalSeasons ? tx(`${totalsForHint.totalSeasons} sezon`, `${totalsForHint.totalSeasons} seasons`) : '',
+    totalsForHint.totalEpisodes ? tx(`${totalsForHint.totalEpisodes} bölüm`, `${totalsForHint.totalEpisodes} episodes`) : '',
+  ].filter(Boolean).join(' · ');
 
   return (
     <CinemaSheet
@@ -286,6 +362,98 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
           onBlur={commitNote}
         />
       </View>
+
+      {item.category === 'Dizi' ? (
+        <View style={styles.detailsSection}>
+          <View style={styles.sectionHeaderRow}>
+            <SText style={[styles.sectionTitle, styles.flex1]}>{tx('İzleme ilerlemesi', 'Watch progress')}</SText>
+            {storedProgress ? (
+              <View style={styles.progressBadge}>
+                <SText style={styles.progressBadgeText}>{formatCinemaProgress(storedProgress, episodeLetter)}</SText>
+              </View>
+            ) : <SText style={styles.cardDim}>{tx('Henüz yok', 'None yet')}</SText>}
+          </View>
+          <View style={styles.progressInputsRow}>
+            <View>
+              <FieldLabel>{tx('Sezon', 'Season')}</FieldLabel>
+              <AppInput
+                style={[styles.input, styles.progressInput]}
+                value={seasonDraft}
+                onChangeText={(value) => setSeasonDraft(value.replace(/\D/g, ''))}
+                onSubmitEditing={commitProgressDraft}
+                keyboardType="number-pad"
+                returnKeyType="done"
+                maxLength={2}
+                placeholder="1"
+                accessibilityLabel={tx('Sezon', 'Season')}
+              />
+            </View>
+            <View>
+              <FieldLabel>{tx('Bölüm', 'Episode')}</FieldLabel>
+              <AppInput
+                style={[styles.input, styles.progressInput]}
+                value={episodeDraft}
+                onChangeText={(value) => setEpisodeDraft(value.replace(/\D/g, ''))}
+                onSubmitEditing={commitProgressDraft}
+                keyboardType="number-pad"
+                returnKeyType="done"
+                maxLength={4}
+                placeholder="1"
+                accessibilityLabel={tx('Bölüm', 'Episode')}
+              />
+            </View>
+            <AppButton title={tx('Kaydet', 'Save')} size="sm" variant="secondary" onPress={commitProgressDraft} />
+          </View>
+          {progressError ? <SText style={styles.errorText}>{progressError}</SText> : null}
+          <View style={styles.chipWrapRow}>
+            <AppButton
+              title={tx('+1 bölüm', '+1 episode')}
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                const effective = effectiveProgress();
+                const result = advanceEpisodeProgress(effective);
+                if (result.kind === 'finished') {
+                  setProgressError(tx('Dizinin son bölümünü izledin.', 'You watched the last episode of the series.'));
+                  return;
+                }
+                const next = result.kind === 'next' ? { ...result.progress, ...(effective ? {} : tvTotals()) } : null;
+                const label = next ? formatCinemaProgress(next, episodeLetter) : '';
+                saveProgress(next, tx(`${label} izlendi.`, `${label} watched.`));
+              }}
+            />
+            {storedProgress ? (
+              <AppButton
+                title={tx('Sonraki sezon', 'Next season')}
+                size="sm"
+                variant="secondary"
+                disabled={!hasNextCinemaSeason(effectiveProgress())}
+                onPress={() => {
+                  const next = nextSeasonProgress(effectiveProgress());
+                  const label = next ? formatCinemaProgress(next, episodeLetter) : '';
+                  saveProgress(next, tx(`Sonraki sezon: ${label}.`, `Next season: ${label}.`));
+                }}
+              />
+            ) : null}
+            {storedProgress ? (
+              <AppButton
+                title={tx('İlerlemeyi sil', 'Clear progress')}
+                size="sm"
+                variant="secondary"
+                onPress={() => onSetProgress(item.id, undefined, tx('Bölüm ilerlemesi silindi.', 'Episode progress cleared.'))}
+              />
+            ) : null}
+          </View>
+          <SText style={styles.hint}>
+            {tx('İzlediğin son bölümü gir.', 'Enter the last episode you watched.')}
+            {totalsHint ? ` ${tx('Toplam', 'Total')}: ${totalsHint}.` : ''}
+            {storedProgress && knownSeasonEpisodes(totalsForHint as CinemaProgress, storedProgress.season)
+              ? ` ${tx('Bu sezon', 'This season')}: ${storedProgress.episode}/${knownSeasonEpisodes(totalsForHint as CinemaProgress, storedProgress.season)}.`
+              : ''}
+            {item.status === 'İzleyeceğim' ? tx(' Kaydedince durum “İzliyorum” olur.', ' Saving sets the status to “Watching”.') : ''}
+          </SText>
+        </View>
+      ) : null}
 
       <View style={styles.detailsSection}>
         <View style={styles.sectionHeaderRow}>
@@ -373,8 +541,8 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
                   <ProviderGroup label={tx('Satın al', 'Buy')} providers={details.providers.buy} />
                 </>
               ) : <SText style={styles.muted}>{tx('Türkiye için yayın bilgisi yok.', 'No streaming info for Türkiye.')}</SText>}
-              {details.providers.link ? (
-                <Pressable onPress={() => { void Linking.openURL(details.providers.link as string).catch(() => undefined); }} accessibilityRole="link" hitSlop={6}>
+              {providerLink ? (
+                <Pressable onPress={() => { void Linking.openURL(providerLink).catch(() => undefined); }} accessibilityRole="link" hitSlop={6}>
                   <SText style={styles.link}>{tx('TMDb izleme sayfası ↗', 'TMDb watch page ↗')}</SText>
                 </Pressable>
               ) : null}

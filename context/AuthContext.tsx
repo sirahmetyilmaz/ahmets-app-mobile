@@ -10,6 +10,7 @@ import { SYNC_STORAGE_KEYS } from '@/constants/syncStorageKeys';
 import { auth, firebaseEnabled, firebaseReady, firestoreDB } from '@/firebaseConfig';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import { syncCalendarEventReminderNotifications } from '@/utils/calendar/notificationSync';
+import { syncReminderNotificationsFromStorage } from '@/components/screens/reminders/reminderNotifications';
 import {
   backupSnapshotToAppMeta,
   buildSyncDecisionEntries,
@@ -469,6 +470,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void syncCalendarEventReminderNotifications().catch((error) => {
         console.error('Takvim etkinlik bildirimleri yenilenemedi.', error);
       });
+      // Su & İlaç: re-plan only our own 'reminder-' notifications (no permission prompt).
+      void syncReminderNotificationsFromStorage().catch((error) => {
+        console.error('Su/ilaç hatırlatmaları yenilenemedi.', error);
+      });
     }, CALENDAR_NOTIFICATION_REFRESH_DEBOUNCE_MS);
   }, [clearCalendarNotificationRefresh]);
 
@@ -686,7 +691,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .then(() => readPendingSyncKeys())
         .then((keys) => setPendingSyncCount(keys.size));
       scheduleManagedSync('storage-change');
-      if (key === '@TakvimScreen:customEvents') {
+      if (key === '@TakvimScreen:customEvents' || key === '@Reminders:state') {
         scheduleCalendarNotificationRefresh();
       }
     });

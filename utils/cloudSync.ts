@@ -104,6 +104,14 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
   { key: '@OrtalamaApp:agno', collectionId: 'average', docId: 'agno' },
   { key: '@TtsScreen:library', collectionId: 'tts', docId: 'library' },
   { key: '@Wallet:holdings', collectionId: 'finance', docId: 'wallet' },
+  { key: '@Money:state', collectionId: 'money', docId: 'state' },
+  { key: '@Habits:state', collectionId: 'habits', docId: 'state' },
+  { key: '@Recipes:items', collectionId: 'recipes', docId: 'items' },
+  { key: '@Shopping:lists', collectionId: 'shopping', docId: 'lists' },
+  { key: '@Reminders:state', collectionId: 'reminders', docId: 'state' },
+  { key: '@Travel:trips', collectionId: 'travel', docId: 'trips' },
+  { key: '@Gifts:state', collectionId: 'gifts', docId: 'state' },
+  { key: '@Settings:quickAccess', collectionId: 'settings', docId: 'quickAccess' },
 ];
 
 const DESCRIPTOR_BY_KEY = new Map<SyncStorageKey, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [descriptor.key, descriptor]));
@@ -164,6 +172,14 @@ const STORAGE_KEY_LABELS: Partial<Record<SyncStorageKey, string>> = {
   '@OrtalamaApp:agno': 'AGNO dersleri',
   '@TtsScreen:library': 'Kayıtlı okuma metinleri',
   '@Wallet:holdings': 'Altın & döviz cüzdanı',
+  '@Money:state': 'Bütçe, abonelik ve faturalar',
+  '@Habits:state': 'Alışkanlıklar',
+  '@Recipes:items': 'Tarifler',
+  '@Shopping:lists': 'Alışveriş listeleri',
+  '@Reminders:state': 'Su ve ilaç hatırlatıcıları',
+  '@Travel:trips': 'Seyahatler',
+  '@Gifts:state': 'Hediye fikirleri',
+  '@Settings:quickAccess': 'Hızlı erişim',
 };
 
 const keyToDocId = (key: string) => `${KEY_DOC_ID_PREFIX}${encodeURIComponent(key).replace(/\./g, '%2E')}`;

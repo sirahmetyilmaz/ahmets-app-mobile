@@ -16,8 +16,18 @@ import {
   CINEMA_STATUSES,
   CINEMA_STORAGE_KEY,
   DEFAULT_CINEMA_UI_PREFS,
+  applyCinemaProgress,
   applyCinemaStatusChange,
   buildCinemaJsonExport,
+  formatCinemaProgress,
+  CINEMA_PROGRESS_MAX_EPISODE,
+  CINEMA_PROGRESS_MAX_SEASON,
+  advanceEpisodeProgress,
+  fetchTmdbDetails,
+  normalizeProgressNumber,
+  readCinemaProgress,
+  seasonEpisodesFromDetails,
+  type CinemaProgress,
   buildCinemaTextExport,
   cinemaDatesDropped,
   isSameDay,
@@ -328,6 +338,67 @@ export default function SinemaScreen() {
     }
   }, [restoreFields, saveItems, showSnackbar, tx]);
 
+  /** Series episode progress (undefined clears it). "İzleyeceğim" → "İzliyorum" when progress starts. */
+  const setProgressFor = useCallback((id: string, progress: CinemaProgress | undefined, message?: string) => {
+    const current = itemsRef.current.find((item) => item.id === id);
+    if (!current) return;
+    const next = applyCinemaProgress(current, progress);
+    if (next === current) return;
+    if (!saveItems(itemsRef.current.map((item) => (item.id === id ? next : item)))) return;
+    haptic('selection');
+    const statusNote = next.status !== current.status ? tx(` Durum: ${next.status}.`, ` Status: ${statusEnglish(next.status)}.`) : '';
+    showSnackbar({
+      message: `${message || tx('Bölüm ilerlemesi kaydedildi.', 'Episode progress saved.')}${statusNote}`,
+      action: { label: tx('Geri al', 'Undo'), onAction: () => restoreFields(current, ['progress', 'status', 'startedAt', 'finishedAt']) },
+    });
+  }, [restoreFields, saveItems, showSnackbar, tx]);
+
+  const advancingRef = useRef(false);
+  const advanceEpisode = useCallback(async (id: string) => {
+    if (advancingRef.current) return;
+    const current = itemsRef.current.find((item) => item.id === id);
+    if (!current) return;
+    let fetched: Partial<CinemaProgress> = {};
+    const hasTmdb = Boolean((current.tmdbId && current.tmdbType) || (current.imdbId && /^tt\d{5,12}$/.test(current.imdbId)));
+    if (!readCinemaProgress(current)?.seasonEpisodes && current.category === 'Dizi' && current.tmdbType !== 'movie' && hasTmdb) {
+      advancingRef.current = true;
+      try {
+        const details = await fetchTmdbDetails({ tmdbId: current.tmdbId, tmdbType: current.tmdbType, imdbId: current.imdbId }, tx);
+        if (details.tmdbType === 'tv') {
+          const totalSeasons = normalizeProgressNumber(details.seasons, CINEMA_PROGRESS_MAX_SEASON);
+          const totalEpisodes = normalizeProgressNumber(details.episodes, CINEMA_PROGRESS_MAX_EPISODE);
+          const seasonEpisodes = seasonEpisodesFromDetails(details);
+          fetched = {
+            ...(totalSeasons ? { totalSeasons } : {}),
+            ...(totalEpisodes ? { totalEpisodes } : {}),
+            ...(seasonEpisodes ? { seasonEpisodes } : {}),
+          };
+        }
+      } catch {
+        // Counts are optional; fall back to a plain +1.
+      } finally {
+        advancingRef.current = false;
+      }
+    }
+    const latest = itemsRef.current.find((item) => item.id === id);
+    if (!latest) return;
+    const stored = readCinemaProgress(latest);
+    const result = advanceEpisodeProgress(stored ? { ...stored, ...fetched } : undefined);
+    if (result.kind === 'limit') {
+      showSnackbar({ message: tx('Bölüm numarası üst sınıra ulaştı.', 'Episode number is at its limit.'), tone: 'error' });
+      return;
+    }
+    if (result.kind === 'finished') {
+      showSnackbar({
+        message: tx('Dizinin son bölümünü izledin.', 'You watched the last episode of the series.'),
+        action: { label: tx('İzledim yap', 'Mark watched'), onAction: () => setStatusFor(id, 'İzledim') },
+      });
+      return;
+    }
+    const next = stored ? result.progress : { ...result.progress, ...fetched };
+    setProgressFor(id, next, tx(`“${latest.title}”: ${formatCinemaProgress(next)} izlendi.`, `“${latest.title}”: ${formatCinemaProgress(next, 'E')} watched.`));
+  }, [setProgressFor, setStatusFor, showSnackbar, tx]);
+
   const clearDates = useCallback((id: string) => {
     const current = itemsRef.current.find((item) => item.id === id);
     if (!current || (!current.startedAt && !current.finishedAt)) return;
@@ -541,10 +612,11 @@ export default function SinemaScreen() {
   };
 
   // Stable handlers for the memoized cards.
-  const handlersRef = useRef({ setStatusFor });
-  handlersRef.current = { setStatusFor };
+  const handlersRef = useRef({ setStatusFor, advanceEpisode });
+  handlersRef.current = { setStatusFor, advanceEpisode };
   const cardHandlers = useMemo<CinemaCardHandlers>(() => ({
     onOpen: (id) => setDetailsId(id),
+    onAdvanceEpisode: (id) => handlersRef.current.advanceEpisode(id),
     onMenu: (id) => {
       haptic('light');
       setMenuItemId(id);
@@ -770,6 +842,7 @@ export default function SinemaScreen() {
           const current = itemsRef.current.find((item) => item.id === id);
           if (current) setStatusFor(id, nextCinemaStatus(current.status));
         }}
+        onSetProgress={setProgressFor}
       />
 
       <TonightPickerSheet

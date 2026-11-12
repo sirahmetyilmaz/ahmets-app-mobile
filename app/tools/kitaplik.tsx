@@ -5,13 +5,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, InteractionManager, Modal, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import DateTimePickerModal from 'react-native-modal-datetime-picker';
 
-import { BookActionSheet, BookCard, type BookMenuAction } from '@/components/screens/kitaplik/BookCard';
+import { BookActionSheet, BookCard, BookPageSheet, type BookMenuAction } from '@/components/screens/kitaplik/BookCard';
 import { BookFormSheet, type BookFormTarget, type BookFormValues } from '@/components/screens/kitaplik/BookFormSheet';
 import { BulkImportSheet } from '@/components/screens/kitaplik/BulkImportSheet';
 import { DiscoverSheet } from '@/components/screens/kitaplik/DiscoverSheet';
 import {
   BOOKS_PAGE_SIZE, BOOKS_STORAGE_KEY, BOOK_CATEGORY_PRESETS, BOOK_GOAL_STORAGE_KEY, BOOK_UI_PREFS_KEY, SORT_MODES,
-  STATUS_FILTERS, STORAGE_WRITE_DELAY_MS, applyBookStatus, bookDatesDropped, bookIdentityKey, bookMatchesCategory, bookMatchesSearch,
+  STATUS_FILTERS, STORAGE_WRITE_DELAY_MS, addBookPages, applyBookCurrentPage, applyBookStatus, bookDatesDropped, getBookReadingProgress, readBookCurrentPage, bookIdentityKey, bookMatchesCategory, bookMatchesSearch,
   buildBooksJsonExport, clearBookDate, computeBookStats, formatBooksAsText, getBookCategoryKeys, getBookStatusLabel, getGoalForYear,
   getNextStatus, getSortLabel, mergeImportedBooks, normalizeBook, normalizeBookList, normalizeBookPageCount, normalizePersonalRating,
   parseBookGoalState, parseBooksJson, parseBulkBookText, parseUiPrefs, setBookDate, sortBooks, withGoalForYear,
@@ -116,6 +116,7 @@ export default function KitaplikScreen() {
   const formSessionRef = useRef(0);
   const [formTarget, setFormTarget] = useState<BookFormTarget | null>(null);
   const [menuBookId, setMenuBookId] = useState<string | null>(null);
+  const [pageBookId, setPageBookId] = useState<string | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [discoverOpen, setDiscoverOpen] = useState(false);
@@ -391,6 +392,43 @@ export default function KitaplikScreen() {
     changeBook(bookId, (book) => applyBookStatus(book, getNextStatus(book.status)));
   }, [changeBook]);
 
+  /** Saves a new current page; offers (never forces) "Okudum" when the last page is reached. */
+  const updateCurrentPage = useCallback((id: string, transform: (book: BookItem) => BookItem) => {
+    if (!loadedRef.current) return;
+    const current = booksRef.current.find((book) => book.id === id);
+    if (!current) return;
+    const next = normalizeBook(transform(current)) || current;
+    if (readBookCurrentPage(next) === readBookCurrentPage(current) && next.status === current.status) return;
+    saveBooks(booksRef.current.map((book) => (book.id === id ? next : book)));
+    const before = getBookReadingProgress(current);
+    const after = getBookReadingProgress(next);
+    if (after.reachedEnd && !before.reachedEnd && next.status !== 'Okudum') {
+      showSnackbar({
+        message: tx(`“${next.title}”: son sayfaya geldin. “Okudum” olarak işaretlensin mi?`, `“${next.title}”: last page reached. Mark it as read?`),
+        action: {
+          label: tx('Okudum yap', 'Mark read'),
+          onAction: () => mutateBooks((list) => list.map((book) => (book.id === id ? normalizeBook(applyBookStatus(book, 'Okudum')) || book : book))),
+        },
+      });
+    } else if (next.status !== current.status) {
+      showSnackbar({
+        message: tx(`“${next.title}”: durum ${next.status}.`, `“${next.title}”: status ${getBookStatusLabel(next.status, tx)}.`),
+        action: { label: tx('Geri al', 'Undo'), onAction: () => restoreSnapshot(current) },
+      });
+    }
+  }, [mutateBooks, restoreSnapshot, saveBooks, showSnackbar, tx]);
+
+  const handleAddPages = useCallback((bookId: string, delta: number) => {
+    updateCurrentPage(bookId, (book) => addBookPages(book, delta));
+  }, [updateCurrentPage]);
+
+  const handleFinishBook = useCallback((bookId: string) => {
+    haptic('selection');
+    changeBook(bookId, (book) => applyBookStatus(book, 'Okudum'), (before, after) => (
+      before.status !== after.status ? tx(`“${after.title}” okundu olarak işaretlendi.`, `“${after.title}” marked as read.`) : null
+    ));
+  }, [changeBook, tx]);
+
   const confirmDelete = (book: BookItem) => {
     Alert.alert(tx('Kitabı sil', 'Delete book'), tx(`“${book.title}” silinsin mi? (Arşive taşınır, geri alınabilir.)`, `Delete “${book.title}”? (Moved to the archive, can be undone.)`), [
       { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
@@ -409,7 +447,8 @@ export default function KitaplikScreen() {
       });
     } else if (action.type === 'toggle') {
       changeBook(book.id, (item) => (action.field === 'isFavorite' ? { ...item, isFavorite: !item.isFavorite } : { ...item, wouldRevisit: !item.wouldRevisit }));
-    } else if (action.type === 'delete') afterSheetClose(() => confirmDelete(book));
+    } else if (action.type === 'page') afterSheetClose(() => setPageBookId(book.id));
+    else if (action.type === 'delete') afterSheetClose(() => confirmDelete(book));
   };
 
   const datePickerBook = datePicker ? books.find((book) => book.id === datePicker.bookId) : undefined;
@@ -787,11 +826,21 @@ export default function KitaplikScreen() {
             onPress={handleCardPress}
             onCycleStatus={handleCycleStatus}
             onOpenMenu={handleOpenMenu}
+            onAddPages={handleAddPages}
+            onFinish={handleFinishBook}
           />
         )}
       />
 
       <BookActionSheet book={menuBook} onClose={() => setMenuBookId(null)} onAction={handleMenuAction} />
+      <BookPageSheet
+        book={pageBookId ? books.find((book) => book.id === pageBookId) || null : null}
+        onClose={() => setPageBookId(null)}
+        onSave={(bookId, page) => {
+          setPageBookId(null);
+          updateCurrentPage(bookId, (book) => applyBookCurrentPage(book, page));
+        }}
+      />
 
       <Modal animationType="fade" transparent visible={moreOpen} onRequestClose={() => setMoreOpen(false)} statusBarTranslucent>
         <View style={styles.sheetOverlay}>

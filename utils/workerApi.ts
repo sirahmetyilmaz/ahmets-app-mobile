@@ -71,7 +71,18 @@ export const isWorkerAuthRequiredError = (error: unknown): error is WorkerAuthRe
   error instanceof WorkerAuthRequiredError || (error as { name?: string } | null)?.name === 'WorkerAuthRequiredError';
 
 export const fetchWithWorkerAuth = async (input: string, init?: RequestInit) => {
-  const isWorker = Boolean(WORKER_BASE_URL && input.startsWith(WORKER_BASE_URL) && firebaseEnabled);
+  // The ID token is only ever attached for the Worker's exact origin (a prefix match would also
+  // accept e.g. "https://worker.dev.evil.com" or "https://worker.dev@evil.com").
+  const isWorkerOrigin = (() => {
+    if (!WORKER_BASE_URL) return false;
+    try {
+      const inputOrigin = new URL(input).origin;
+      return Boolean(inputOrigin) && inputOrigin === new URL(WORKER_BASE_URL).origin;
+    } catch {
+      return false;
+    }
+  })();
+  const isWorker = Boolean(isWorkerOrigin && firebaseEnabled);
   const currentUser = isWorker ? await waitForCurrentUser() : null;
   if (isWorker && !currentUser) {
     throw new WorkerAuthRequiredError();

@@ -1,14 +1,28 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
-import React from 'react';
-import { Modal, Pressable, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, Text, View } from 'react-native';
 
-import { getBookStatusLabel, formatDateShort, type BookItem, type BookStatus, BOOK_STATUSES } from '@/components/screens/kitaplik/KitaplikScreenModel';
+import {
+  BOOK_MAX_PAGE,
+  BOOK_QUICK_PAGE_STEP,
+  getBookReadingProgress,
+  getBookStatusLabel,
+  formatDateShort,
+  normalizeBookCurrentPage,
+  readBookCurrentPage,
+  type BookItem,
+  type BookStatus,
+  BOOK_STATUSES,
+} from '@/components/screens/kitaplik/KitaplikScreenModel';
 import { kitaplikColors, statusColors, styles } from '@/components/screens/kitaplik/KitaplikScreenStyles';
-import { SheetButton, StatusSegment } from '@/components/screens/kitaplik/KitaplikUi';
+import { FieldLabel, SheetButton, StatusSegment } from '@/components/screens/kitaplik/KitaplikUi';
+import { AppButton } from '@/components/ui/AppButton';
 import { AppIconButton } from '@/components/ui/AppIconButton';
+import { AppInput } from '@/components/ui/AppInput';
 import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
+import { haptic } from '@/utils/haptics';
 
 type BookCardProps = {
   book: BookItem;
@@ -17,13 +31,25 @@ type BookCardProps = {
   onPress: (book: BookItem) => void;
   onCycleStatus: (bookId: string) => void;
   onOpenMenu: (bookId: string) => void;
+  /** "+10 sayfa". */
+  onAddPages: (bookId: string, delta: number) => void;
+  /** "Okudum yap" once the last page is reached (asked, never automatic). */
+  onFinish: (bookId: string) => void;
 };
 
-export const BookCard = React.memo(function BookCard({ book, hasCoverError, onCoverError, onPress, onCycleStatus, onOpenMenu }: BookCardProps) {
+const formatPace = (pagesPerDay: number, locale: string) => pagesPerDay.toLocaleString(locale, { maximumFractionDigits: pagesPerDay < 10 ? 1 : 0 });
+const formatFinishDate = (value: number, locale: string) => new Date(value).toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' });
+
+export const BookCard = React.memo(function BookCard({ book, hasCoverError, onCoverError, onPress, onCycleStatus, onOpenMenu, onAddPages, onFinish }: BookCardProps) {
   const { tx } = useLanguage();
   const canRate = book.status !== 'Okuyacağım';
   const colors = statusColors(book.status);
   const statusLabel = getBookStatusLabel(book.status, tx);
+  const progress = getBookReadingProgress(book);
+  const showProgress = book.status === 'Okuyorum';
+  const progressText = progress.currentPage
+    ? `${progress.currentPage}${progress.pageCount ? ` / ${progress.pageCount}` : ''} ${tx('sayfa', 'pages')}${progress.percent !== undefined ? ` · %${progress.percent}` : ''}`
+    : progress.pageCount ? tx(`${progress.pageCount} sayfa · henüz sayfa girilmedi`, `${progress.pageCount} pages · no page yet`) : tx('Kaldığın sayfa: ⋯ menüsünden gir', 'Set your page from the ⋯ menu');
   return (
     <Pressable
       onPress={() => onPress(book)}
@@ -78,6 +104,50 @@ export const BookCard = React.memo(function BookCard({ book, hasCoverError, onCo
             </View>
           ) : null}
         </View>
+        {showProgress ? (
+          <View style={styles.progressBlock}>
+            {progress.percent !== undefined ? (
+              <View
+                style={styles.readingTrack}
+                accessibilityRole="progressbar"
+                accessibilityLabel={tx('Okuma ilerlemesi', 'Reading progress')}
+                accessibilityValue={{ min: 0, max: 100, now: progress.percent }}
+              >
+                <View style={[styles.readingFill, { width: `${progress.percent}%` }]} />
+              </View>
+            ) : null}
+            <View style={styles.progressRow}>
+              <Text style={styles.progressText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{progressText}</Text>
+              {!progress.reachedEnd ? (
+                <Pressable
+                  onPress={() => {
+                    haptic('light');
+                    onAddPages(book.id, BOOK_QUICK_PAGE_STEP);
+                  }}
+                  hitSlop={6}
+                  style={({ pressed }) => [styles.pageButton, pressed ? styles.pressed : null]}
+                  accessibilityRole="button"
+                  accessibilityLabel={tx(`${book.title}: ${BOOK_QUICK_PAGE_STEP} sayfa ekle`, `${book.title}: add ${BOOK_QUICK_PAGE_STEP} pages`)}
+                >
+                  <Text style={styles.pageButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx(`+${BOOK_QUICK_PAGE_STEP} sayfa`, `+${BOOK_QUICK_PAGE_STEP} pages`)}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {progress.reachedEnd ? (
+              <View style={styles.progressRow}>
+                <Text style={styles.progressDoneText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Son sayfaya geldin.', 'You reached the last page.')}</Text>
+                <Pressable
+                  onPress={() => onFinish(book.id)}
+                  hitSlop={6}
+                  style={({ pressed }) => [styles.pageButton, styles.pageButtonDone, pressed ? styles.pressed : null]}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.pageButtonText, styles.pageButtonDoneText]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('“Okudum” yap', 'Mark as read')}</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
         {book.note ? <Text style={styles.cardNote} numberOfLines={2} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{book.note}</Text> : null}
       </View>
       <AppIconButton
@@ -95,7 +165,95 @@ export type BookMenuAction =
   | { type: 'date'; field: 'startedAt' | 'finishedAt' }
   | { type: 'clearDate'; field: 'startedAt' | 'finishedAt' }
   | { type: 'toggle'; field: 'isFavorite' | 'wouldRevisit' }
+  | { type: 'page' }
   | { type: 'delete' };
+
+/**
+ * "Kaldığım sayfa" sheet: set / clear the current page, with pace and estimated finish.
+ * `onSave(undefined)` clears the page. Validation: whole number 1–100000 and ≤ page count.
+ */
+export function BookPageSheet({ book, onClose, onSave }: { book: BookItem | null; onClose: () => void; onSave: (bookId: string, page: number | undefined) => void }) {
+  const { tx, language } = useLanguage();
+  const locale = language === 'en' ? 'en-US' : 'tr-TR';
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState('');
+  const bookId = book?.id;
+  const storedPage = book ? readBookCurrentPage(book) : undefined;
+  useEffect(() => {
+    setDraft(storedPage ? String(storedPage) : '');
+    setError('');
+  }, [bookId, storedPage]);
+
+  const progress = book ? getBookReadingProgress(book) : null;
+  const save = () => {
+    if (!book) return;
+    const text = draft.trim();
+    if (!text) {
+      onSave(book.id, undefined);
+      return;
+    }
+    const page = normalizeBookCurrentPage(text);
+    if (!page) {
+      setError(tx(`Sayfa 1 ile ${BOOK_MAX_PAGE} arasında bir tam sayı olmalı.`, `The page must be a whole number between 1 and ${BOOK_MAX_PAGE}.`));
+      return;
+    }
+    if (book.pageCount && page > book.pageCount) {
+      setError(tx(`Bu kitap ${book.pageCount} sayfa; en fazla ${book.pageCount} girilebilir.`, `This book has ${book.pageCount} pages; enter at most ${book.pageCount}.`));
+      return;
+    }
+    onSave(book.id, page);
+  };
+
+  return (
+    <Modal animationType="fade" transparent visible={book !== null} onRequestClose={onClose}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.sheetOverlay}>
+          <Pressable style={styles.modalBackdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={tx('Kapat', 'Close')} />
+          {book && progress ? (
+            <View style={styles.sheetCard}>
+              <Text style={styles.sheetTitle} numberOfLines={2} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{book.title}</Text>
+              <View style={styles.pageSheetBody}>
+                <FieldLabel>{book.pageCount ? tx(`Kaldığım sayfa (1–${book.pageCount})`, `Current page (1–${book.pageCount})`) : tx('Kaldığım sayfa', 'Current page')}</FieldLabel>
+                <AppInput
+                  style={styles.input}
+                  value={draft}
+                  onChangeText={(value) => {
+                    setDraft(value.replace(/\D/g, ''));
+                    setError('');
+                  }}
+                  onSubmitEditing={save}
+                  keyboardType="number-pad"
+                  returnKeyType="done"
+                  maxLength={6}
+                  placeholder={tx('ör. 120', 'e.g. 120')}
+                  accessibilityLabel={tx('Kaldığım sayfa', 'Current page')}
+                />
+                {error ? <Text style={styles.errorText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{error}</Text> : null}
+                {progress.pagesPerDay ? (
+                  <Text style={styles.pageSheetHint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                    {tx(`Günde ~${formatPace(progress.pagesPerDay, locale)} sayfa`, `~${formatPace(progress.pagesPerDay, locale)} pages/day`)}
+                    {progress.estimatedFinishAt ? tx(` · tahmini bitiş ${formatFinishDate(progress.estimatedFinishAt, locale)}`, ` · estimated finish ${formatFinishDate(progress.estimatedFinishAt, locale)}`) : ''}
+                  </Text>
+                ) : null}
+                {!book.pageCount ? (
+                  <Text style={styles.pageSheetHint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Sayfa sayısını “Düzenle”den eklersen yüzde ve tahmini bitiş görünür.', 'Add the page count via “Edit” to see the percentage and estimated finish.')}</Text>
+                ) : null}
+                {book.status === 'Okuyacağım' ? (
+                  <Text style={styles.pageSheetHint} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Kaydedince durum “Okuyorum” olur.', 'Saving sets the status to “Reading”.')}</Text>
+                ) : null}
+                <View style={styles.pageSheetActions}>
+                  <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" size="sm" onPress={onClose} />
+                  {storedPage ? <AppButton title={tx('Sayfayı sil', 'Clear page')} variant="secondary" size="sm" onPress={() => onSave(book.id, undefined)} /> : null}
+                  <AppButton title={tx('Kaydet', 'Save')} size="sm" onPress={save} />
+                </View>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
 
 /** The card's "⋯" menu as a bottom sheet (same pattern as the Home checklist sheet). */
 export function BookActionSheet({ book, onClose, onAction }: { book: BookItem | null; onClose: () => void; onAction: (book: BookItem, action: BookMenuAction) => void }) {
@@ -122,6 +280,14 @@ export function BookActionSheet({ book, onClose, onAction }: { book: BookItem | 
               />
             </View>
             <SheetButton icon="create-outline" label={tx('Düzenle (not, puan, bilgiler)', 'Edit (note, rating, details)')} onPress={() => run({ type: 'edit' })} />
+            {book.status !== 'Okudum' || readBookCurrentPage(book) ? (
+              <SheetButton
+                icon="bookmark-outline"
+                label={tx('Kaldığım sayfa', 'Current page')}
+                meta={readBookCurrentPage(book) ? `${readBookCurrentPage(book)}${book.pageCount ? ` / ${book.pageCount}` : ''}` : tx('Gir', 'Set')}
+                onPress={() => run({ type: 'page' })}
+              />
+            ) : null}
             <SheetButton
               icon="play-outline"
               label={tx('Başlama tarihi', 'Start date')}

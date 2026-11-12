@@ -1709,6 +1709,18 @@ export default function TakvimScreen() {
       const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
       if (result.canceled || !result.assets?.[0]) return;
       const asset = result.assets[0];
+      // Guard memory: the whole file is read into a JS string. Real .ics exports are far smaller.
+      const MAX_ICS_IMPORT_BYTES = 5 * 1024 * 1024;
+      if (typeof asset.size === 'number' && asset.size > MAX_ICS_IMPORT_BYTES) {
+        Alert.alert(
+          tx('Dosya çok büyük', 'File too large'),
+          tx(
+            `Seçilen dosya ${(asset.size / 1048576).toFixed(1)} MB. Takvim (.ics) dosyası en fazla 5 MB olabilir.`,
+            `The selected file is ${(asset.size / 1048576).toFixed(1)} MB. A calendar (.ics) file can be at most 5 MB.`,
+          ),
+        );
+        return;
+      }
       const text = await FileSystem.readAsStringAsync(asset.uri);
       if (!/BEGIN:VCALENDAR/i.test(text)) {
         Alert.alert(tx('Geçersiz dosya', 'Invalid file'), tx('Seçilen dosya bir .ics takvim dosyası değil.', 'The selected file is not an .ics calendar file.'));

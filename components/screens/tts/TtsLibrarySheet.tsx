@@ -7,7 +7,7 @@ import { homeColors } from '@/components/screens/home/homeTheme';
 import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 
 import {
-  TTS_LIBRARY_MAX_BYTES, TTS_LIBRARY_WARN_BYTES, countWords, formatKilobytes, getProgressPercent,
+  TTS_LIBRARY_MAX_BYTES, TTS_LIBRARY_WARN_BYTES, countWords, formatKilobytes, formatSpeed, getProgressPercent, normalizeSpeed,
   type TtsBookmark, type TtsLibraryItem,
 } from './ttsCore';
 
@@ -28,6 +28,10 @@ type TtsLibrarySheetProps = {
   onSaveCurrent: () => void;
   onSaveAsNew: () => void;
   onOpen: (id: string) => void;
+  /** Opens the item (if needed) from the very beginning and forgets its saved position. */
+  onRestartItem: (id: string) => void;
+  /** Live reading position of the open, linked text. */
+  livePosition?: number;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
   onJumpBookmark: (position: number) => void;
@@ -44,7 +48,7 @@ const formatDate = (timestamp: number) => {
 export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
   const {
     visible, onClose, items, writable, sizeBytes, activeId, saveState, bookmarks, undoLabel, onUndo,
-    onSaveCurrent, onSaveAsNew, onOpen, onRename, onDelete, onJumpBookmark, onDeleteBookmark, tx,
+    onSaveCurrent, onSaveAsNew, onOpen, onRestartItem, livePosition, onRename, onDelete, onJumpBookmark, onDeleteBookmark, tx,
   } = props;
   const insets = useSafeAreaInsets();
   const [renameId, setRenameId] = useState<string | null>(null);
@@ -114,7 +118,11 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
 
             {sortedItems.length ? sortedItems.map((item) => {
               const isActive = item.id === activeId;
-              const percent = getProgressPercent(item.lastPosition || 0, item.text.length);
+              // The open text's live position is newer than the stored one (stored on pause/stop/switch).
+              const itemPosition = isActive && saveState === 'linked' && livePosition !== undefined ? livePosition : (item.lastPosition || 0);
+              const percent = getProgressPercent(itemPosition, item.text.length);
+              const hasResume = itemPosition > 0 && itemPosition < item.text.length;
+              const itemSpeed = typeof item.speed === 'number' && Number.isFinite(item.speed) ? formatSpeed(normalizeSpeed(item.speed)) : '';
               if (renameId === item.id) {
                 return (
                   <View key={item.id} style={[styles.item, styles.itemActive]}>
@@ -150,8 +158,11 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                     accessibilityLabel={tx(`${item.title} metnini aç`, `Open ${item.title}`)}
                   >
                     <Text style={styles.itemTitle} numberOfLines={1}>{item.title}</Text>
+                    {hasResume ? (
+                      <Text style={styles.resumeChip} numberOfLines={1}>%{percent} · {tx('kaldığın yer', 'where you left off')}</Text>
+                    ) : null}
                     <Text style={styles.itemMeta}>
-                      {countWords(item.text)} {tx('kelime', 'words')} · %{percent} · {formatDate(item.updatedAt)}
+                      {countWords(item.text)} {tx('kelime', 'words')}{hasResume ? '' : ` · %${percent}`}{itemSpeed ? ` · ${itemSpeed}` : ''} · {formatDate(item.updatedAt)}
                       {isActive ? ` · ${tx('açık', 'open')}` : ''}
                     </Text>
                     <View style={styles.miniTrack}><View style={[styles.miniFill, { width: `${percent}%` }]} /></View>
@@ -181,6 +192,18 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                       <Ionicons name="trash-outline" size={18} color={homeColors.dangerText} />
                     </Pressable>
                   </View>
+                  {hasResume ? (
+                    <View style={styles.itemActions}>
+                      <Pressable
+                        onPress={() => onRestartItem(item.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={tx(`${item.title} baştan başla`,`Start ${item.title} from the beginning`)}
+                        style={({ pressed }) => [styles.pill, pressed ? styles.pressed : null]}
+                      >
+                        <Text style={styles.pillText}>{tx('Baştan başla', 'Start over')}</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </View>
               );
             }) : (
@@ -296,6 +319,18 @@ const styles = StyleSheet.create({
   itemMain: { flex: 1, gap: 4 },
   itemTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
   itemMeta: { color: homeColors.textSecondary, fontSize: 12 },
+  resumeChip: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+    backgroundColor: homeColors.chipActive,
+    color: homeColors.accent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   miniTrack: { height: 4, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },
   miniFill: { height: '100%', backgroundColor: homeColors.primary },
   iconActions: { flexDirection: 'row', gap: 4 },

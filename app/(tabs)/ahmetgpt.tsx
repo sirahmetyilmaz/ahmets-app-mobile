@@ -10,6 +10,7 @@ import {
     Image,
     ImageStyle,
     KeyboardAvoidingView,
+    Linking,
     Modal,
     Platform, // useWindowDimensions eklendi
     StyleSheet,
@@ -149,6 +150,28 @@ const readLocalCurrentChatId = async (): Promise<string | null> => {
 
 export default function AhmetGptScreen() {
   const { tx } = useLanguage();
+
+  // Links in AI replies: only http(s), and only after the user saw the full address and confirmed.
+  // Returning false stops react-native-markdown-display from opening the URL itself.
+  const handleMarkdownLinkPress = (url: string) => {
+    const target = String(url || '').trim();
+    if (!/^https?:\/\//i.test(target)) {
+      Alert.alert(tx('Bağlantı açılamadı', 'Cannot open link'), tx('Yalnızca http/https bağlantıları açılabilir.', 'Only http/https links can be opened.'));
+      return false;
+    }
+    Alert.alert(tx('Bağlantı açılsın mı?', 'Open link?'), target, [
+      { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
+      {
+        text: tx('Aç', 'Open'),
+        onPress: () => {
+          Linking.openURL(target).catch(() => {
+            Alert.alert(tx('Bağlantı açılamadı', 'Cannot open link'), target);
+          });
+        },
+      },
+    ]);
+    return false;
+  };
   const [inputText, setInputText] = useState('');
   const [chats, setChats] = useState<Record<string, ChatSession>>({});
   const [currentChatId, setCurrentChatId] = useState<string | null>(null);
@@ -597,7 +620,7 @@ export default function AhmetGptScreen() {
                   {item.text}
                 </Text>
               ) : (
-                <Markdown rules={customMarkdownRules} style={markdownStylesWithImage}>{item.text}</Markdown>
+                <Markdown rules={customMarkdownRules} style={markdownStylesWithImage} onLinkPress={handleMarkdownLinkPress}>{item.text}</Markdown>
               )}
               <Text style={[styles.messageTimestamp, isUser ? styles.messageTimestampUser : null]}>
                 {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -1314,19 +1337,73 @@ const customMarkdownRules = {
     // node.key, react-native-markdown-display tarafından sağlanan ve React'in beklediği anahtardır.
     // ruleStyles.image, markdownStyles içinden veya kütüphane varsayılanlarından gelen stildir.
 
-    if (typeof src !== 'string' || !src) {
-      console.warn('Markdown image rule: src attribute is missing or not a string.', node.attributes);
-      return null; // src yoksa veya string değilse, resim render etme
+    // Images in AI replies never auto-load (no tracking pixels / surprise downloads): only https
+    // sources are allowed and they load after an explicit tap.
+    if (typeof src !== 'string' || !/^https:\/\//i.test(src.trim())) {
+      return null;
     }
 
     return (
-      <Image
-        key={node.key} // Anahtarı doğrudan iletiyoruz
-        // @ts-ignore ruleStyles.image potansiyel olarak tanımsız olabilir, ancak kütüphane bunu yönetmeli
-        style={[markdownStylesWithImage.image, ruleStyles.image, { resizeMode: 'contain' }]} // markdownStylesWithImage.image kullanıldı
-        source={{ uri: src }}
-        accessibilityLabel={alt || title || 'markdown image'}
+      <TapToLoadImage
+        key={node.key}
+        uri={src.trim()}
+        // ruleStyles.image may be undefined; the base image style always applies.
+        imageStyle={[markdownStylesWithImage.image, ruleStyles?.image, { resizeMode: 'contain' }]}
+        label={alt || title || ''}
       />
     );
   },
 };
+
+function TapToLoadImage({ uri, imageStyle, label }: { uri: string; imageStyle: any; label: string }) {
+  const { tx } = useLanguage();
+  const [visible, setVisible] = useState(false);
+  if (visible) {
+    return <Image style={imageStyle} source={{ uri }} accessibilityLabel={label || tx('Yapay zekâ yanıtındaki resim', 'Image in AI reply')} />;
+  }
+  let host = '';
+  try {
+    host = new URL(uri).host;
+  } catch {
+    host = '';
+  }
+  return (
+    <TouchableOpacity
+      onPress={() => setVisible(true)}
+      style={markdownImagePlaceholderStyles.button}
+      accessibilityRole="button"
+      accessibilityLabel={tx('Resmi göster', 'Show image')}
+    >
+      <Ionicons name="image-outline" size={18} color={langColors.accent} />
+      <View style={markdownImagePlaceholderStyles.textWrap}>
+        <Text style={markdownImagePlaceholderStyles.title} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+          {tx('Resmi göster', 'Show image')}
+        </Text>
+        {label || host ? (
+          <Text style={markdownImagePlaceholderStyles.sub} numberOfLines={1} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            {[label, host].filter(Boolean).join(' · ')}
+          </Text>
+        ) : null}
+      </View>
+    </TouchableOpacity>
+  );
+}
+
+const markdownImagePlaceholderStyles = StyleSheet.create({
+  button: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: uiColors.border,
+    borderRadius: uiRadius.sm,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginVertical: 6,
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+  },
+  textWrap: { flexShrink: 1 },
+  title: { color: langColors.accent, fontWeight: '600', fontSize: 14 },
+  sub: { color: uiColors.textMuted, fontSize: 12 },
+});

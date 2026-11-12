@@ -3,8 +3,12 @@
  *   web:    ahmet-web/src/pages/wallet/walletCore.ts
  *   mobile: recto/components/screens/wallet/walletCore.ts
  *
- * Synced storage key '@Wallet:holdings': { lots: WalletLot[], ...unknown fields kept }.
+ * Synced storage key '@Wallet:holdings':
+ *   { lots: WalletLot[], sales?: WalletSale[], history?: WalletHistoryPoint[], ...unknown fields kept }.
  * A lot is one purchase: { id, asset, amount, unitCost?, date?, note?, createdAt, ...unknown kept }.
+ * A sale (bozdurma) is { id, asset, amount, unitPrice?, date?, note?, createdAt, ...unknown kept };
+ * the amount held = bought lots − sales. Profit uses the moving average cost (see summarizeHolding).
+ * history = one compact snapshot per day { date, value, cost? } for the value chart (max 730).
  * Prices come from the worker ('/market-rates'), in TL: `buying` = what a dealer pays you (used for
  * the value of what you hold), `selling` = what you pay when buying.
  */
@@ -129,7 +133,29 @@ export type WalletLot = {
   createdAt: number;
 };
 
-export type WalletState = { lots: WalletLot[] };
+/** One sale (bozdurma) of part of a holding. */
+export type WalletSale = {
+  id: string;
+  asset: string;
+  amount: number;
+  /** TL received per unit; without it the realized profit is not calculated. */
+  unitPrice?: number;
+  /** Sale date, YYYY-MM-DD. */
+  date?: string;
+  note?: string;
+  createdAt: number;
+};
+
+/** Daily value snapshot for the chart. */
+export type WalletHistoryPoint = {
+  date: string;
+  /** Total value (TL, buy-back prices) that day. */
+  value: number;
+  /** Remaining cost basis that day (when known). */
+  cost?: number;
+};
+
+export type WalletState = { lots: WalletLot[]; sales: WalletSale[]; history: WalletHistoryPoint[] };
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_AMOUNT = 1e9;
@@ -162,29 +188,144 @@ export const normalizeWalletLot = (raw: unknown, index: number): WalletLot | nul
   return lot;
 };
 
+export const createSaleId = () => `sale-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+/** One stored sale, unknown fields kept; null when it has no asset or no positive amount. */
+export const normalizeWalletSale = (raw: unknown, index: number): WalletSale | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  const asset = typeof item.asset === 'string' ? item.asset.trim() : '';
+  const amount = positive(item.amount);
+  if (!asset || amount === null || amount > MAX_AMOUNT) return null;
+  const sale: WalletSale & Record<string, unknown> = {
+    ...item,
+    id: typeof item.id === 'string' && item.id ? item.id : `sale-legacy-${index}-${asset}`,
+    asset,
+    amount,
+    createdAt: positive(item.createdAt) ?? 0,
+  };
+  const unitPrice = positive(item.unitPrice);
+  if (unitPrice !== null && unitPrice <= MAX_UNIT_COST) sale.unitPrice = unitPrice;
+  else delete sale.unitPrice;
+  if (typeof item.date === 'string' && ISO_DATE.test(item.date)) sale.date = item.date;
+  else delete sale.date;
+  const note = typeof item.note === 'string' ? item.note.trim().slice(0, 200) : '';
+  if (note) sale.note = note;
+  else delete sale.note;
+  return sale;
+};
+
+/** Max snapshots kept in '@Wallet:holdings'.history (about two years). */
+export const WALLET_HISTORY_MAX = 730;
+
+const finiteNonNegative = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+
+/** One snapshot, unknown fields kept; null without a valid date and value. */
+export const normalizeHistoryPoint = (raw: unknown): WalletHistoryPoint | null => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const item = raw as Record<string, unknown>;
+  const value = finiteNonNegative(item.value);
+  if (typeof item.date !== 'string' || !ISO_DATE.test(item.date) || value === null) return null;
+  const point: WalletHistoryPoint & Record<string, unknown> = { ...item, date: item.date, value };
+  const cost = finiteNonNegative(item.cost);
+  if (cost !== null) point.cost = cost;
+  else delete point.cost;
+  return point;
+};
+
+/** Union by date, oldest first; on the same date the `incoming` point wins. */
+export const mergeWalletHistory = (base: WalletHistoryPoint[], incoming: WalletHistoryPoint[]): WalletHistoryPoint[] => {
+  const byDate = new Map<string, WalletHistoryPoint>();
+  base.forEach((point) => byDate.set(point.date, point));
+  incoming.forEach((point) => byDate.set(point.date, point));
+  return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+};
+
 /** Defensive parse of '@Wallet:holdings'; unknown top-level fields are kept. */
 export const normalizeWallet = (raw: unknown): WalletState => {
   const base = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const rawLots = Array.isArray(base.lots) ? base.lots : [];
   const lots = rawLots.map((lot, index) => normalizeWalletLot(lot, index)).filter((lot): lot is WalletLot => lot !== null);
-  return { ...base, lots } as WalletState;
+  const rawSales = Array.isArray(base.sales) ? base.sales : [];
+  const sales = rawSales.map((sale, index) => normalizeWalletSale(sale, index)).filter((sale): sale is WalletSale => sale !== null);
+  const rawHistory = Array.isArray(base.history) ? base.history : [];
+  const points = rawHistory.map(normalizeHistoryPoint).filter((point): point is WalletHistoryPoint => point !== null);
+  return { ...base, lots, sales, history: mergeWalletHistory([], points) } as WalletState;
+};
+
+/* ---------------- Balances / sales validation ---------------- */
+
+/** Tolerance for float sums of amounts (amounts have at most 3 decimals). */
+const AMOUNT_EPSILON = 1e-6;
+
+/** Bought − sold per asset (may be negative only for inconsistent synced data). */
+export const assetBalances = (state: WalletState): Map<string, number> => {
+  const balances = new Map<string, number>();
+  state.lots.forEach((lot) => balances.set(lot.asset, (balances.get(lot.asset) || 0) + lot.amount));
+  state.sales.forEach((sale) => balances.set(sale.asset, (balances.get(sale.asset) || 0) - sale.amount));
+  return balances;
+};
+
+/** Amount of an asset currently held (never below 0). */
+export const heldAmount = (state: WalletState, asset: string) => Math.max(0, assetBalances(state).get(asset) || 0);
+
+/** Assets whose sales exceed their purchases. */
+export const oversoldAssets = (state: WalletState): string[] =>
+  Array.from(assetBalances(state).entries()).filter(([, balance]) => balance < -AMOUNT_EPSILON).map(([asset]) => asset);
+
+/**
+ * True when `next` sells more of some asset than it holds while `current` did not (a change that
+ * would make an amount negative). Pre-existing inconsistencies never block unrelated edits.
+ */
+export const wouldOversell = (current: WalletState, next: WalletState) => {
+  const before = assetBalances(current);
+  return Array.from(assetBalances(next).entries()).some(
+    ([asset, balance]) => balance < -AMOUNT_EPSILON && balance < (before.get(asset) || 0) - AMOUNT_EPSILON,
+  );
 };
 
 /* ---------------- Summaries ---------------- */
 
+/** A sale with its realized result (moving average cost at the time of the sale). */
+export type SaleResult = {
+  sale: WalletSale;
+  /** amount × unitPrice; null without a unit price. */
+  proceeds: number | null;
+  /** Average unit cost of the costed amount held right before the sale; null when nothing was costed. */
+  avgCost: number | null;
+  /** Cost basis removed by this sale (costed part only). */
+  costBasis: number;
+  /** Realized profit of the costed part; null without a unit price or without any cost. */
+  profit: number | null;
+  profitPercent: number | null;
+  /** Part of the sale had no purchase cost (or no matching purchase): profit covers only the rest. */
+  partial: boolean;
+};
+
 export type HoldingSummary = {
   asset: WalletAsset;
+  /** Amount held now: bought − sold (never below 0). */
   amount: number;
+  boughtAmount: number;
+  soldAmount: number;
   lots: WalletLot[];
+  sales: WalletSale[];
+  /** Same order as the sales were applied (oldest first). */
+  saleResults: SaleResult[];
   price: MarketPrice | null;
   /** amount × buying price; null without a price. */
   value: number | null;
-  /** Total paid for the lots that have a unit cost. */
+  /** Remaining cost basis of the amount held (costed part). */
   cost: number;
-  /** Amount covered by lots with a unit cost. */
+  /** Held amount covered by a purchase cost. */
   costedAmount: number;
+  /** Average unit cost of the costed amount held; null when none. */
+  avgCost: number | null;
+  /** Unrealized profit of the costed amount held. */
   profit: number | null;
   profitPercent: number | null;
+  /** Sum of the realized sale profits; null when no sale has one. */
+  realizedProfit: number | null;
   /** Value change since the previous close (from the feed's daily %). */
   dayChange: number | null;
 };
@@ -192,66 +333,159 @@ export type HoldingSummary = {
 const dayChangeOf = (value: number | null, changePercent: number | null) =>
   value === null || changePercent === null || changePercent <= -100 ? null : value - value / (1 + changePercent / 100);
 
-export const summarizeHolding = (asset: WalletAsset, lots: WalletLot[], price: MarketPrice | null): HoldingSummary => {
-  const amount = lots.reduce((sum, lot) => sum + lot.amount, 0);
-  const costed = lots.filter((lot) => lot.unitCost !== undefined);
-  const costedAmount = costed.reduce((sum, lot) => sum + lot.amount, 0);
-  const cost = costed.reduce((sum, lot) => sum + lot.amount * (lot.unitCost as number), 0);
+const clampTiny = (value: number) => (Math.abs(value) < AMOUNT_EPSILON ? 0 : value);
+
+type CostPool = { costedQty: number; costedCost: number; uncostedQty: number };
+
+/**
+ * Moving average cost. Purchases are applied in date order (undated first); a sale is applied after
+ * every purchase dated on or before it (undated sales last). When a (back-dated) sale needs more
+ * than is held at that point, the next purchases are pulled in first. A sale takes the costed and
+ * uncosted amounts proportionally and removes `amount × average cost` from the cost basis.
+ */
+export const applyWalletLedger = (lots: WalletLot[], sales: WalletSale[]) => {
+  const buys = [...lots].sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.createdAt - b.createdAt);
+  const sells = [...sales].sort((a, b) => (a.date || '￿').localeCompare(b.date || '￿') || a.createdAt - b.createdAt);
+  const pool: CostPool = { costedQty: 0, costedCost: 0, uncostedQty: 0 };
+  let next = 0;
+  const addBuy = (lot: WalletLot) => {
+    if (lot.unitCost !== undefined) {
+      pool.costedQty += lot.amount;
+      pool.costedCost += lot.amount * lot.unitCost;
+    } else {
+      pool.uncostedQty += lot.amount;
+    }
+  };
+  const results: SaleResult[] = sells.map((sale) => {
+    const saleDate = sale.date || '￿';
+    while (next < buys.length && (buys[next].date || '') <= saleDate) addBuy(buys[next++]);
+    while (next < buys.length && pool.costedQty + pool.uncostedQty < sale.amount - AMOUNT_EPSILON) addBuy(buys[next++]);
+    const available = pool.costedQty + pool.uncostedQty;
+    const matched = Math.min(sale.amount, Math.max(0, available));
+    const fromCosted = available > 0 ? matched * (pool.costedQty / available) : 0;
+    const avgCost = pool.costedQty > AMOUNT_EPSILON ? pool.costedCost / pool.costedQty : null;
+    const costBasis = avgCost !== null ? fromCosted * avgCost : 0;
+    const profit = sale.unitPrice !== undefined && avgCost !== null && fromCosted > AMOUNT_EPSILON ? fromCosted * sale.unitPrice - costBasis : null;
+    pool.costedQty = clampTiny(pool.costedQty - fromCosted);
+    pool.costedCost = pool.costedQty === 0 ? 0 : Math.max(0, pool.costedCost - costBasis);
+    pool.uncostedQty = clampTiny(pool.uncostedQty - (matched - fromCosted));
+    return {
+      sale,
+      proceeds: sale.unitPrice !== undefined ? sale.amount * sale.unitPrice : null,
+      avgCost,
+      costBasis,
+      profit,
+      profitPercent: profit !== null && costBasis > 0 ? (profit / costBasis) * 100 : null,
+      partial: profit !== null && fromCosted < sale.amount - AMOUNT_EPSILON,
+    };
+  });
+  while (next < buys.length) addBuy(buys[next++]);
+  return { results, costedQty: pool.costedQty, costedCost: pool.costedCost, uncostedQty: pool.uncostedQty };
+};
+
+export const summarizeHolding = (asset: WalletAsset, lots: WalletLot[], price: MarketPrice | null, sales: WalletSale[] = []): HoldingSummary => {
+  const boughtAmount = lots.reduce((sum, lot) => sum + lot.amount, 0);
+  const soldAmount = sales.reduce((sum, sale) => sum + sale.amount, 0);
+  const amount = Math.max(0, clampTiny(boughtAmount - soldAmount));
+  const ledger = applyWalletLedger(lots, sales);
+  const costedAmount = Math.min(ledger.costedQty, amount);
+  const cost = costedAmount > 0 ? ledger.costedCost * (costedAmount / ledger.costedQty) : 0;
   const value = price ? amount * price.buying : null;
-  const profit = price && costed.length ? costedAmount * price.buying - cost : null;
+  const profit = price && costedAmount > 0 ? costedAmount * price.buying - cost : null;
+  const realized = ledger.results.filter((result) => result.profit !== null);
   return {
     asset,
     amount,
+    boughtAmount,
+    soldAmount,
     lots,
+    sales,
+    saleResults: ledger.results,
     price,
     value,
     cost,
     costedAmount,
+    avgCost: costedAmount > 0 ? cost / costedAmount : null,
     profit,
     profitPercent: profit !== null && cost > 0 ? (profit / cost) * 100 : null,
+    realizedProfit: realized.length ? realized.reduce((sum, result) => sum + (result.profit as number), 0) : null,
     dayChange: dayChangeOf(value, price?.change ?? null),
   };
+};
+
+/**
+ * Expected realized profit of selling `amount` now at `unitPrice` (current average cost, costed
+ * share only); null when the holding has no cost.
+ */
+export const previewSaleProfit = (holding: HoldingSummary, amount: number, unitPrice: number) => {
+  if (holding.avgCost === null || holding.amount <= 0 || !(amount > 0) || !(unitPrice > 0)) return null;
+  const costedPart = Math.min(amount, holding.amount) * (holding.costedAmount / holding.amount);
+  return costedPart * (unitPrice - holding.avgCost);
 };
 
 export type WalletSummary = {
   holdings: HoldingSummary[];
   totalValue: number;
-  /** Holdings without a current price (not in totalValue). */
+  /** Holdings with an amount but without a current price (not in totalValue). */
   unpricedCount: number;
+  /** Holdings with an amount left. */
+  heldCount: number;
   totalCost: number;
+  /** Unrealized profit (amounts held). */
   totalProfit: number | null;
   profitPercent: number | null;
+  /** Realized profit of all sales with a price and a cost. */
+  realizedProfit: number | null;
+  salesCount: number;
   dayChange: number | null;
   valueByGroup: Record<WalletAssetGroup, number>;
 };
 
 export const summarizeWallet = (state: WalletState, rates: MarketRates | null): WalletSummary => {
-  const byAsset = new Map<string, WalletLot[]>();
-  state.lots.forEach((lot) => {
-    const list = byAsset.get(lot.asset);
-    if (list) list.push(lot);
-    else byAsset.set(lot.asset, [lot]);
-  });
-  const holdings = Array.from(byAsset.entries()).map(([code, lots]) =>
-    summarizeHolding(getWalletAsset(code), lots, rates?.rates[code] ?? null),
+  const byAsset = new Map<string, { lots: WalletLot[]; sales: WalletSale[] }>();
+  const entry = (code: string) => {
+    let found = byAsset.get(code);
+    if (!found) {
+      found = { lots: [], sales: [] };
+      byAsset.set(code, found);
+    }
+    return found;
+  };
+  state.lots.forEach((lot) => entry(lot.asset).lots.push(lot));
+  (state.sales || []).forEach((sale) => entry(sale.asset).sales.push(sale));
+  const holdings = Array.from(byAsset.entries()).map(([code, group]) =>
+    summarizeHolding(getWalletAsset(code), group.lots, rates?.rates[code] ?? null, group.sales),
   );
   // Biggest value first; unpriced holdings keep the catalog order at the end.
   const order = (code: string) => {
     const index = WALLET_ASSETS.findIndex((asset) => asset.code === code);
     return index < 0 ? WALLET_ASSETS.length : index;
   };
-  holdings.sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || order(a.asset.code) - order(b.asset.code));
+  // Sold-out holdings (kept for their sales list) go last.
+  holdings.sort((a, b) =>
+    Number(b.amount > 0) - Number(a.amount > 0) || (b.value ?? -1) - (a.value ?? -1) || order(a.asset.code) - order(b.asset.code));
 
   const valueByGroup: Record<WalletAssetGroup, number> = { gold: 0, currency: 0, other: 0 };
   let totalValue = 0;
   let unpricedCount = 0;
+  let heldCount = 0;
   let totalCost = 0;
   let profitSum = 0;
   let profitCost = 0;
   let hasProfit = false;
+  let realizedSum = 0;
+  let hasRealized = false;
+  let salesCount = 0;
   let dayChange = 0;
   let hasDayChange = false;
   holdings.forEach((holding) => {
+    salesCount += holding.sales.length;
+    if (holding.realizedProfit !== null) {
+      hasRealized = true;
+      realizedSum += holding.realizedProfit;
+    }
+    if (holding.amount <= 0) return;
+    heldCount += 1;
     if (holding.value === null) {
       unpricedCount += 1;
     } else {
@@ -273,12 +507,120 @@ export const summarizeWallet = (state: WalletState, rates: MarketRates | null): 
     holdings,
     totalValue,
     unpricedCount,
+    heldCount,
     totalCost,
     totalProfit: hasProfit ? profitSum : null,
     profitPercent: hasProfit && profitCost > 0 ? (profitSum / profitCost) * 100 : null,
+    realizedProfit: hasRealized ? realizedSum : null,
+    salesCount,
     dayChange: hasDayChange ? dayChange : null,
     valueByGroup,
   };
+};
+
+/* ---------------- Value history (chart) ---------------- */
+
+/** A snapshot is recorded only from prices fetched within this window (and not served stale). */
+export const SNAPSHOT_MAX_RATE_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * The snapshot to record today, or null when none should be written: already recorded today,
+ * prices missing / stale / older than an hour, nothing held, or some holding has no price (a
+ * partial total would show a false dip).
+ */
+export const snapshotForToday = (state: WalletState, rates: MarketRates | null, now: Date): WalletHistoryPoint | null => {
+  if (!rates || rates.stale) return null;
+  const fetched = Date.parse(rates.fetchedAt);
+  const age = now.getTime() - fetched;
+  if (!Number.isFinite(fetched) || age < -5 * 60 * 1000 || age >= SNAPSHOT_MAX_RATE_AGE_MS) return null;
+  const date = todayIso(now);
+  if ((state.history || []).some((point) => point.date === date)) return null;
+  const summary = summarizeWallet(state, rates);
+  if (summary.heldCount === 0 || summary.unpricedCount > 0 || !(summary.totalValue > 0)) return null;
+  const point: WalletHistoryPoint = { date, value: Math.round(summary.totalValue * 100) / 100 };
+  if (summary.totalCost > 0) point.cost = Math.round(summary.totalCost * 100) / 100;
+  return point;
+};
+
+/** State with today's snapshot merged in (same object when nothing is recorded). Keeps the newest 730. */
+export const recordWalletSnapshot = (state: WalletState, rates: MarketRates | null, now: Date): WalletState => {
+  const point = snapshotForToday(state, rates, now);
+  if (!point) return state;
+  const history = mergeWalletHistory(state.history || [], [point]);
+  return { ...state, history: history.length > WALLET_HISTORY_MAX ? history.slice(history.length - WALLET_HISTORY_MAX) : history };
+};
+
+export type HistoryRange = '1M' | '3M' | '1Y' | 'ALL';
+
+export const HISTORY_RANGES: { key: HistoryRange; label: string; months: number | null }[] = [
+  { key: '1M', label: '1A', months: 1 },
+  { key: '3M', label: '3A', months: 3 },
+  { key: '1Y', label: '1Y', months: 12 },
+  { key: 'ALL', label: 'Tümü', months: null },
+];
+
+/** YYYY-MM-DD `months` before `iso` (day clamped to the month's length). */
+export const shiftIsoMonths = (iso: string, months: number) => {
+  const [year, month, day] = iso.split('-').map(Number);
+  const total = year * 12 + (month - 1) - months;
+  const y = Math.floor(total / 12);
+  const m = total - y * 12 + 1;
+  const lastDay = new Date(y, m, 0).getDate();
+  return `${y}-${String(m).padStart(2, '0')}-${String(Math.min(day, lastDay)).padStart(2, '0')}`;
+};
+
+/** Points of the range ending `today`, oldest first. */
+export const historyInRange = (history: WalletHistoryPoint[], range: HistoryRange, today: string) => {
+  const def = HISTORY_RANGES.find((item) => item.key === range);
+  const from = def && def.months !== null ? shiftIsoMonths(today, def.months) : '';
+  return history.filter((point) => point.date >= from && point.date <= today);
+};
+
+export type HistoryStats = { first: WalletHistoryPoint; last: WalletHistoryPoint; min: WalletHistoryPoint; max: WalletHistoryPoint; change: number; changePercent: number | null };
+
+export const historyStats = (points: WalletHistoryPoint[]): HistoryStats | null => {
+  if (!points.length) return null;
+  let min = points[0];
+  let max = points[0];
+  points.forEach((point) => {
+    if (point.value < min.value) min = point;
+    if (point.value > max.value) max = point;
+  });
+  const first = points[0];
+  const last = points[points.length - 1];
+  const change = last.value - first.value;
+  return { first, last, min, max, change, changePercent: first.value > 0 ? (change / first.value) * 100 : null };
+};
+
+export type ChartGeometry = { line: string; area: string; xs: number[]; ys: number[] };
+
+/** SVG paths for a value line/area chart in a `width × height` box (`pad` keeps the stroke inside). */
+export const historyChartGeometry = (points: WalletHistoryPoint[], width: number, height: number, pad = 4): ChartGeometry => {
+  if (!points.length || width <= 0 || height <= 0) return { line: '', area: '', xs: [], ys: [] };
+  const values = points.map((point) => point.value);
+  let low = Math.min(...values);
+  let high = Math.max(...values);
+  if (high - low < 1e-9) {
+    // Flat line in the middle.
+    low -= 1;
+    high += 1;
+  }
+  const innerH = height - pad * 2;
+  const xs = points.map((_, index) => (points.length === 1 ? width / 2 : (index / (points.length - 1)) * width));
+  const ys = values.map((value) => pad + innerH - ((value - low) / (high - low)) * innerH);
+  const r = (value: number) => Math.round(value * 100) / 100;
+  const line = xs.map((x, index) => `${index ? 'L' : 'M'}${r(x)},${r(ys[index])}`).join(' ');
+  const area = `${line} L${r(xs[xs.length - 1])},${height} L${r(xs[0])},${height} Z`;
+  return { line, area, xs, ys };
+};
+
+/** Index of the point closest to `x` (chart coordinates). */
+export const nearestPointIndex = (xs: number[], x: number) => {
+  let best = 0;
+  xs.forEach((value, index) => {
+    if (Math.abs(value - x) < Math.abs(xs[best] - x)) best = index;
+  });
+  return best;
 };
 
 /* ---------------- Converter ---------------- */

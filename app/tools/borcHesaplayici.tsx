@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import React, { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView } from 'react-native';
 
 import { applyCardValues, CardFormModal, chainContext, DebtCardSection, PersonFormModal } from '@/components/screens/finance/DebtPlannerParts';
@@ -20,6 +21,7 @@ import {
 } from '@/components/screens/finance/financeMath';
 import { Chip, ChipRow, Disclaimer, Disclosure, FinanceSection, FText, fStyles, Kpi, KpiRow, RateInfoPanel, SmallButton } from '@/components/screens/finance/FinanceUi';
 import { useCardRateInfo, usePersistentJson } from '@/components/screens/finance/useFinanceData';
+import { MONEY_KEY, normalizeMoney, withSubscriptionCharges } from '@/components/screens/money/moneyCore';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
@@ -35,11 +37,25 @@ import { formatNumberTr, formatTry } from '@/utils/numberFormat';
 const DEBT_PLANNER_KEY = '@Finance:debtPlanner';
 /** Device-local choice of the profile being viewed (not synced: switching never writes data). */
 const SELECTED_PERSON_KEY = 'recto:debtPerson';
+const SELECTED_CARD_KEY = 'recto:debtCard';
 
 export default function BorcHesaplayiciScreen() {
   const { tx } = useLanguage();
   const { showSnackbar } = useSnackbar();
   const planner = usePersistentJson(DEBT_PLANNER_KEY, normalizeDebtPlanner);
+  // Para data, read-only here (never updated from this screen): categories + card-paid subscriptions.
+  const money = usePersistentJson(MONEY_KEY, normalizeMoney);
+  const router = useRouter();
+  const reloadPlanner = planner.reload;
+  const reloadMoney = money.reload;
+  // The Para screen may have changed both keys (bill paid with a card): re-read on focus so this
+  // screen never edits a stale copy.
+  useFocusEffect(
+    useCallback(() => {
+      void reloadPlanner();
+      void reloadMoney();
+    }, [reloadPlanner, reloadMoney]),
+  );
   const rates = useCardRateInfo();
   const [dialog, setDialog] = useState<{ mode: 'add' } | { mode: 'edit'; card: DebtCard } | null>(null);
   const [personDialog, setPersonDialog] = useState<{ mode: 'add' } | { mode: 'rename'; person: DebtPerson } | null>(null);
@@ -58,6 +74,20 @@ export default function BorcHesaplayiciScreen() {
   const people = plannerPeople(state);
   const selectedPerson = people.find((person) => person.id === selectedPersonId) || people[0];
   const personCards = state.cards.filter((card) => cardPersonId(card) === selectedPerson.id);
+  // One card at a time: a quick switch instead of scrolling past every card's lists.
+  const [selectedCardId, setSelectedCardId] = useState('');
+  useEffect(() => {
+    AsyncStorage.getItem(SELECTED_CARD_KEY)
+      .then((stored) => {
+        if (stored) setSelectedCardId(stored);
+      })
+      .catch(() => undefined);
+  }, []);
+  const activeCard = personCards.find((card) => card.id === selectedCardId) || personCards[0] || null;
+  const selectCard = (id: string) => {
+    setSelectedCardId(id);
+    AsyncStorage.setItem(SELECTED_CARD_KEY, id).catch(() => undefined);
+  };
 
   const selectPerson = (id: string) => {
     setSelectedPersonId(id);
@@ -108,20 +138,6 @@ export default function BorcHesaplayiciScreen() {
   const updateCard = (cardId: string, producer: (card: DebtCard) => DebtCard) =>
     planner.update((current) => ({ ...current, cards: current.cards.map((card) => (card.id === cardId ? producer(card) : card)) }));
 
-  const moveCard = (cardId: string, direction: -1 | 1) =>
-    planner.update((current) => {
-      const index = current.cards.findIndex((card) => card.id === cardId);
-      if (index < 0) return current;
-      // Swap with the nearest card of the same person (other people's cards are hidden).
-      const owner = cardPersonId(current.cards[index]);
-      let target = index + direction;
-      while (target >= 0 && target < current.cards.length && cardPersonId(current.cards[target]) !== owner) target += direction;
-      if (target < 0 || target >= current.cards.length) return current;
-      const cards = [...current.cards];
-      [cards[index], cards[target]] = [cards[target], cards[index]];
-      return { ...current, cards };
-    });
-
   const removeCard = (card: DebtCard) => {
     const index = state.cards.findIndex((item) => item.id === card.id);
     planner.update((current) => ({ ...current, cards: current.cards.filter((item) => item.id !== card.id) }));
@@ -159,7 +175,7 @@ export default function BorcHesaplayiciScreen() {
   const summary = summarizePlanner(
     personCards.map((card) => {
       const currentIndex = currentStatementMonthIndex(card, today);
-      const period = calcCardPeriod(card, currentIndex, currentIndex, undefined, ctx);
+      const period = calcCardPeriod(withSubscriptionCharges(card, money.value.subscriptions, currentIndex), currentIndex, currentIndex, undefined, ctx);
       return { card, period, minimum: calcMinimumPayment(period.statementDebt, card.limit, rates.info.minPaymentRule).amount };
     }),
   );
@@ -220,15 +236,26 @@ export default function BorcHesaplayiciScreen() {
           ) : null}
         </FinanceSection>
 
-        {personCards.map((card, index) => (
+        {personCards.length > 1 ? (
+          <ChipRow>
+            {personCards.map((card) => (
+              <Chip key={card.id} label={card.name} active={card.id === activeCard?.id} onPress={() => selectCard(card.id)} />
+            ))}
+          </ChipRow>
+        ) : null}
+
+        {activeCard ? [activeCard].map((card) => (
           <DebtCardSection
             key={card.id}
             card={card}
             info={rates.info}
             today={today}
-            isFirst={index === 0}
-            isLast={index === personCards.length - 1}
-            onMove={(direction) => moveCard(card.id, direction)}
+            subscriptions={money.value.subscriptions}
+            categories={money.value.categories}
+            onOpenPara={() => router.push('/tools/para' as Href)}
+            onImported={(count, restore) =>
+              showSnackbar({ message: tx(`${count} harcama içe aktarıldı.`, `${count} expenses imported.`), tone: 'success', action: { label: tx('Geri al', 'Undo'), onAction: restore } })
+            }
             onEdit={() => setDialog({ mode: 'edit', card })}
             onDelete={() => confirmDelete(card)}
             onChange={(producer) => updateCard(card.id, producer)}
@@ -239,7 +266,7 @@ export default function BorcHesaplayiciScreen() {
               showSnackbar({ message: tx(`${formatTry(payment.amount)} ödeme silindi.`, `${formatTry(payment.amount)} payment deleted.`), action: { label: tx('Geri al', 'Undo'), onAction: restore } })
             }
           />
-        ))}
+        )) : null}
 
         <Disclaimer />
       </ScrollView>
@@ -259,7 +286,9 @@ export default function BorcHesaplayiciScreen() {
                 showSnackbar({ message: tx(`“${values.name}” kartı ${owner?.name || 'diğer kişi'} kişisine taşındı.`, `“${values.name}” moved to ${owner?.name || 'another person'}.`), tone: 'success' });
               }
             } else {
-              planner.update((current) => ({ ...current, cards: [...current.cards, applyCardValues({ id: createId('card'), name: '', limit: 0, expenses: [] }, values, today)] }));
+              const newId = createId('card');
+              planner.update((current) => ({ ...current, cards: [...current.cards, applyCardValues({ id: newId, name: '', limit: 0, expenses: [] }, values, today)] }));
+              selectCard(newId);
             }
             setDialog(null);
           }}

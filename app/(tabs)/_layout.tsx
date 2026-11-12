@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Tabs } from 'expo-router';
-import React from 'react';
+import { Tabs, usePathname } from 'expo-router';
+import React, { useEffect } from 'react';
 
+import { QuickTabBar } from '@/components/quickAccess/QuickTabBar';
 import { uiColors } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
+import { recordRecentPathname } from '@/utils/quickAccess';
 
 type IoniconName = keyof typeof Ionicons.glyphMap;
 
@@ -16,9 +18,16 @@ const renderTabIcon = (filled: IoniconName, outline: IoniconName) => {
 
 export default function TabLayout() {
   const { tx } = useLanguage();
+  const pathname = usePathname();
+
+  // Recently used (device-local): tab screens opened from the bar, notifications or links.
+  useEffect(() => {
+    void recordRecentPathname(pathname);
+  }, [pathname]);
 
   return (
     <Tabs
+      tabBar={(props) => <QuickTabBar {...props} />}
       screenOptions={{
         lazy: true,
         freezeOnBlur: true,

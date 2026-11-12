@@ -27,7 +27,7 @@ import {
   buildTextBlocks, clampPosition, countWords, createEmptyLibrary, deriveTitle, detectTextLanguage, estimateListenMinutes,
   findItemByText, findNextSentenceStart, findPreviousSentenceStart, formatKilobytes, formatSpeed, getActiveItem,
   getBookmarkOwnerId, getFallbackSpeechLang, getLanguageLabel, getProgressPercent, getSentenceStarts, getUtf8ByteLength,
-  getVoicePreviewText, getWordRangeAt, langBase, makeSnippet, makeTtsId, parseTtsLibrary, parseTtsSettings,
+  getVoicePreviewText, getWordRangeAt, langBase, makeSnippet, makeTtsId, normalizeSpeed, parseTtsLibrary, parseTtsSettings,
   resolveBookmarkPosition, resolveVoice, serializeTtsLibrary, type TextLanguage, type TtsBookmark, type TtsLibrary, type TtsLibraryItem,
   type TtsSettings, type VoiceOption,
 } from '@/components/screens/tts/ttsCore';
@@ -73,7 +73,21 @@ const getLinkedItem = (library: TtsLibrary, text: string) => {
   return findItemByText(library, text);
 };
 
-const moveCurrentBookmarks = (bookmarks: TtsBookmark[], text: string, toId: string) =>
+/**
+ * Per-item progress: `lastPosition` (core field) plus an optional `speed` (extra field, kept by
+ * parseTtsLibrary like any unknown field). Items without them start at 0 / use the global speed.
+ */
+const getItemSpeed = (item: TtsLibraryItem) =>
+  (typeof item.speed === 'number' && Number.isFinite(item.speed) && item.speed > 0 ? normalizeSpeed(item.speed) : undefined);
+
+/** A speed difference alone triggers a write only after the user changed the speed (`speedChanged`). */
+const itemNeedsUpdate = (item: TtsLibraryItem, position: number, speed: number, speedChanged: boolean) =>
+  (item.lastPosition || 0) !== position || (speedChanged && getItemSpeed(item) !== speed);
+
+const withItemProgress = (item: TtsLibraryItem, position: number, speed: number): TtsLibraryItem =>
+  ({ ...item, lastPosition: position, speed });
+
+const moveCurrentBookmarks =(bookmarks: TtsBookmark[], text: string, toId: string) =>
   bookmarks.map((bookmark) =>
     bookmark.itemId === TTS_CURRENT_TEXT_ID && resolveBookmarkPosition(text, bookmark) !== null ? { ...bookmark, itemId: toId } : bookmark);
 
@@ -103,6 +117,8 @@ export default function TtsScreen() {
   const positionRef = useRef(0);
   const positionDirtyRef = useRef(false);
   const itemPositionDirtyRef = useRef(false);
+  /** The user changed the speed since the linked item was last written. */
+  const itemSpeedDirtyRef = useRef(false);
   const persistedAtRef = useRef(Date.now());
   const textDirtyRef = useRef(false);
   const textSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -204,11 +220,13 @@ export default function TtsScreen() {
     if (!loadedRef.current || !libraryRef.current.ok) return;
     const library = libraryRef.current.library;
     const linked = getLinkedItem(library, textRef.current);
+    const speedChanged = itemSpeedDirtyRef.current;
     itemPositionDirtyRef.current = false;
-    if (!linked || linked.lastPosition === positionRef.current) return;
+    itemSpeedDirtyRef.current = false;
+    if (!linked || !itemNeedsUpdate(linked, positionRef.current, settingsRef.current.speed, speedChanged)) return;
     commitLibrary({
       ...library,
-      items: library.items.map((item) => (item.id === linked.id ? { ...item, lastPosition: positionRef.current } : item)),
+      items: library.items.map((item) => (item.id === linked.id ? withItemProgress(item, positionRef.current, settingsRef.current.speed) : item)),
     }, { quiet: true });
   };
 
@@ -367,14 +385,16 @@ export default function TtsScreen() {
     }
     if (itemPositionDirtyRef.current) {
       const finalText = textRef.current;
+      const finalSpeed = settingsRef.current.speed;
+      const speedChanged = itemSpeedDirtyRef.current;
       void enqueueWrite(async () => {
         const stored = parseTtsLibrary(await getStorageItem(TTS_LIBRARY_KEY));
         if (!stored.ok) return;
         const linked = getLinkedItem(stored.library, finalText);
-        if (!linked || linked.lastPosition === finalPosition) return;
+        if (!linked || !itemNeedsUpdate(linked, finalPosition, finalSpeed, speedChanged)) return;
         await setStorageItem(TTS_LIBRARY_KEY, serializeTtsLibrary({
           ...stored.library,
-          items: stored.library.items.map((item) => (item.id === linked.id ? { ...item, lastPosition: finalPosition } : item)),
+          items: stored.library.items.map((item) => (item.id === linked.id ? withItemProgress(item, finalPosition, finalSpeed) : item)),
         }));
       });
     }
@@ -416,6 +436,7 @@ export default function TtsScreen() {
       positionRef.current = next;
       positionDirtyRef.current = false;
       itemPositionDirtyRef.current = false;
+      itemSpeedDirtyRef.current = false;
       setPositionState(next);
     });
   };
@@ -529,6 +550,9 @@ export default function TtsScreen() {
     if (speed === settingsRef.current.speed) return;
     haptic('selection');
     persistSettings({ speed });
+    // Remembered per saved text; written with the position on pause/stop/switch/background.
+    itemPositionDirtyRef.current = true;
+    itemSpeedDirtyRef.current = true;
     engine.restartIfActive();
   };
 
@@ -613,6 +637,9 @@ export default function TtsScreen() {
     setStatusText('');
     setText(newText, true);
     movePosition(clampPosition(options.position ?? 0, newText.length), 'now');
+    // Opening a text is not progress: the opened item's stored position must not be rewritten on mere open.
+    itemPositionDirtyRef.current = false;
+    itemSpeedDirtyRef.current = false;
     const canUndo = Boolean(previousText.trim()) && !savedPrevious;
     showSnackbar({
       message: savedPrevious ? `${options.message} ${tx('Önceki metin kütüphaneye kaydedildi.', 'The previous text was saved to the library.')}` : options.message,
@@ -747,7 +774,7 @@ export default function TtsScreen() {
     if (!value.trim()) return;
     const now = Date.now();
     const id = makeTtsId();
-    const item: TtsLibraryItem = { id, title: deriveTitle(value), text: value, lastPosition: positionRef.current, createdAt: now, updatedAt: now };
+    const item: TtsLibraryItem = { id, title: deriveTitle(value), text: value, lastPosition: positionRef.current, speed: settingsRef.current.speed, createdAt: now, updatedAt: now };
     const next: TtsLibrary = { ...current, items: [item, ...current.items], bookmarks: moveCurrentBookmarks(current.bookmarks, value, id), activeId: id };
     if (commitLibrary(next)) {
       haptic('success');
@@ -790,6 +817,42 @@ export default function TtsScreen() {
       autoSavePrevious: true,
       message: tx(`“${item.title}” açıldı.`, `Opened “${item.title}”.`),
     });
+    applyItemSpeed(item);
+  };
+
+  /** Resumes the text at its own speed (items saved before per-item speed keep the global speed). */
+  const applyItemSpeed = (item: TtsLibraryItem) => {
+    const itemSpeed = getItemSpeed(item);
+    if (textRef.current !== item.text || itemSpeed === undefined || itemSpeed === settingsRef.current.speed) return;
+    persistSettings({ speed: itemSpeed });
+  };
+
+  /** "Baştan başla": opens the item at 0 and stores 0 as its position (explicit user action). */
+  const restartItem = (id: string) => {
+    const item = libraryRef.current.library.items.find((entry) => entry.id === id);
+    if (!item) return;
+    setLibrarySheetOpen(false);
+    if (getLinkedItem(libraryRef.current.library, textRef.current)?.id === id) {
+      if (isActive) startFrom(0);
+      else {
+        engine.stop();
+        movePosition(0, 'now');
+      }
+      itemPositionDirtyRef.current = true;
+      syncItemPosition();
+      setStatusText(tx('Başa dönüldü.', 'Back to the start.'));
+      return;
+    }
+    replaceTextRef.current(item.text, {
+      position: 0,
+      activeId: item.id,
+      autoSavePrevious: true,
+      message: tx(`“${item.title}” baştan açıldı.`, `Opened “${item.title}” from the start.`),
+    });
+    if (textRef.current !== item.text) return;
+    applyItemSpeed(item);
+    itemPositionDirtyRef.current = true;
+    syncItemPosition();
   };
 
   const renameItem = (id: string, title: string) => {
@@ -1074,6 +1137,8 @@ export default function TtsScreen() {
         onSaveCurrent={saveChanges}
         onSaveAsNew={saveAsNew}
         onOpen={openItem}
+        onRestartItem={restartItem}
+        livePosition={position}
         onRename={renameItem}
         onDelete={deleteItem}
         onJumpBookmark={(target) => {

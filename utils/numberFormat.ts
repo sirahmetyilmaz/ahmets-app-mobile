@@ -124,3 +124,21 @@ export function formatTry(amount: number): string {
   }
   return `${n < 0 ? '-' : ''}₺${formatNumberTr(Math.abs(n), 2)}`;
 }
+
+/**
+ * Live formatting of a typed amount (Turkish): "1250000" → "1.250.000", "1250,5" → "1.250,5".
+ * A dot typed at the end (English keypad) starts the decimals. Idempotent on its own output, and
+ * parseLocaleNumber reads every result. KEEP IDENTICAL in web and mobile numberFormat.ts.
+ */
+export function formatAmountInput(raw: string, maxDecimals = 2): string {
+  let text = String(raw ?? '').replace(/[^\d.,]/g, '');
+  if (!text) return '';
+  if (maxDecimals > 0 && text.endsWith('.') && !text.includes(',')) text = `${text.slice(0, -1)},`;
+  const commaIndex = maxDecimals > 0 ? text.indexOf(',') : -1;
+  let intPart = (commaIndex >= 0 ? text.slice(0, commaIndex) : text).replace(/\D/g, '');
+  const fracPart = commaIndex >= 0 ? text.slice(commaIndex + 1).replace(/\D/g, '').slice(0, maxDecimals) : '';
+  intPart = intPart.replace(/^0+(?=\d)/, '');
+  if (!intPart && commaIndex >= 0) intPart = '0';
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return commaIndex >= 0 ? `${grouped},${fracPart}` : grouped;
+}

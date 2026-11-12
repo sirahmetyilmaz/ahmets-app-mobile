@@ -34,6 +34,8 @@ export interface BookItem {
   note?: string;
   /** Optional, filled from Google Books / Open Library when available. */
   pageCount?: number;
+  /** Optional last page read; read it only through readBookCurrentPage (validates). */
+  currentPage?: unknown;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -585,6 +587,80 @@ export const getGoalPace = (goal: number, done: number, now = new Date()) => {
   const expected = Math.floor((goal * (now.getTime() - start)) / (end - start));
   return { expected, diff: done - expected, remaining: Math.max(0, goal - done), percent: Math.min(100, Math.round((done / goal) * 100)) };
 };
+
+/* ------------------------------------------------------------------ */
+/* Reading progress — KEEP IDENTICAL to web bookCore.ts                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Optional `currentPage` (the last page read). It is only read through readBookCurrentPage
+ * (whole number 1–100000; anything else counts as "not set" and is left untouched until the user
+ * sets a new value). It is never set automatically, and a status change never clears it.
+ */
+export const BOOK_MAX_PAGE = 100000;
+export const BOOK_QUICK_PAGE_STEP = 10;
+const BOOK_DAY_MS = 24 * 60 * 60 * 1000;
+
+export const normalizeBookCurrentPage = (value: unknown): number | undefined => {
+  const numeric = typeof value === 'number' ? value : typeof value === 'string' && /^\s*\d{1,6}\s*$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(numeric) && numeric >= 1 && numeric <= BOOK_MAX_PAGE ? numeric : undefined;
+};
+
+export const readBookCurrentPage = (book: unknown): number | undefined =>
+  (book && typeof book === 'object' ? normalizeBookCurrentPage((book as { currentPage?: unknown }).currentPage) : undefined);
+
+export type BookReadingProgress = {
+  currentPage?: number;
+  pageCount?: number;
+  /** 0–100, only when the page count is known. */
+  percent?: number;
+  /** Average pace since startedAt (at least one day is counted). */
+  pagesPerDay?: number;
+  /** At the current pace; only with a page count and a start date. */
+  estimatedFinishAt?: number;
+  /** currentPage reached the page count. */
+  reachedEnd: boolean;
+};
+
+export const getBookReadingProgress = (book: BookItem, now = Date.now()): BookReadingProgress => {
+  const currentPage = readBookCurrentPage(book);
+  const pageCount = normalizeBookPageCount(book.pageCount);
+  if (!currentPage) return { pageCount, reachedEnd: false };
+  const percent = pageCount ? Math.min(100, Math.round((currentPage / pageCount) * 100)) : undefined;
+  const reachedEnd = Boolean(pageCount && currentPage >= pageCount);
+  let pagesPerDay: number | undefined;
+  let estimatedFinishAt: number | undefined;
+  if (book.startedAt && book.startedAt <= now) {
+    const days = Math.max(1, (now - book.startedAt) / BOOK_DAY_MS);
+    pagesPerDay = currentPage / days;
+    if (pageCount && !reachedEnd && pagesPerDay > 0) {
+      const remainingDays = Math.ceil((pageCount - currentPage) / pagesPerDay);
+      if (remainingDays <= 3650) estimatedFinishAt = now + remainingDays * BOOK_DAY_MS;
+    }
+  }
+  return { currentPage, pageCount, percent, pagesPerDay, estimatedFinishAt, reachedEnd };
+};
+
+/**
+ * Sets the current page (undefined clears it). The page is capped at the page count. A page on a
+ * to-read book starts it ("Okuyorum", start date today unless set). Other fields are kept.
+ */
+export const applyBookCurrentPage = (book: BookItem, page: number | undefined, now = Date.now()): BookItem => {
+  if (page === undefined) {
+    if ((book as { currentPage?: unknown }).currentPage === undefined) return book;
+    return { ...book, currentPage: undefined } as BookItem;
+  }
+  const valid = normalizeBookCurrentPage(page);
+  if (!valid) return book;
+  const pageCount = normalizeBookPageCount(book.pageCount);
+  const capped = pageCount ? Math.min(valid, pageCount) : valid;
+  const base = book.status === 'Okuyacağım' ? applyBookStatus(book, 'Okuyorum', now) : book;
+  return { ...base, currentPage: capped } as BookItem;
+};
+
+/** "+10 sayfa": adds to the current page (from 0 when not set), capped at the page count. */
+export const addBookPages = (book: BookItem, delta: number, now = Date.now()): BookItem =>
+  applyBookCurrentPage(book, Math.min(BOOK_MAX_PAGE, (readBookCurrentPage(book) || 0) + delta), now);
 
 /* ------------------------------------------------------------------ */
 /* Sorting / search / prefs                                            */

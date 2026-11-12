@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import Svg, { Defs, Line, LinearGradient, Path, Stop } from 'react-native-svg';
 
 import { formatIsoDateTr, parseUserDate } from '@/components/screens/finance/financeMath';
 import { Chip, ChipRow, Field, FinanceSection, FText, fStyles, Kpi, KpiRow, SmallButton } from '@/components/screens/finance/FinanceUi';
@@ -8,29 +9,42 @@ import { usePersistentJson } from '@/components/screens/finance/useFinanceData';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { useMarketRates, type MarketRatesError } from '@/components/screens/wallet/useMarketRates';
 import {
+  HISTORY_RANGES,
   MARKET_WATCH_CODES,
   WALLET_ASSETS,
   WALLET_KEY,
   assetToTry,
   createLotId,
+  createSaleId,
   formatAssetAmount,
   formatChangePercent,
   formatFeedTime,
   formatTrNumber,
   formatUnitPrice,
   getWalletAsset,
+  historyChartGeometry,
+  historyInRange,
+  historyStats,
+  nearestPointIndex,
   normalizeWallet,
+  previewSaleProfit,
+  recordWalletSnapshot,
   roundAssetAmount,
   summarizeWallet,
   todayIso,
   tryToAsset,
   unitLabel,
+  wouldOversell,
+  type HistoryRange,
   type HoldingSummary,
   type MarketPrice,
   type MarketRates,
   type WalletAsset,
   type WalletAssetGroup,
+  type WalletHistoryPoint,
   type WalletLot,
+  type WalletSale,
+  type WalletState,
 } from '@/components/screens/wallet/walletCore';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
@@ -41,10 +55,38 @@ import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import { formatTry, parseLocaleNumber } from '@/utils/numberFormat';
 
-// Synced with the web app ('/altin-doviz'): '@Wallet:holdings' = { lots: [{ id, asset, amount, unitCost?, date?, note?, createdAt }] }.
+// Synced with the web app ('/altin-doviz'): '@Wallet:holdings' = { lots: [...], sales: [...], history: [{ date, value, cost? }] }.
 // Model + formatting live in walletCore.ts (identical on web and mobile).
 
 type Tx = (tr: string, en: string) => string;
+
+const upsertLot = (state: WalletState, lot: WalletLot): WalletState => ({
+  ...state,
+  lots: state.lots.some((item) => item.id === lot.id) ? state.lots.map((item) => (item.id === lot.id ? lot : item)) : [...state.lots, lot],
+});
+
+const withoutEntries = (state: WalletState, lotIds: Set<string>, saleIds: Set<string>): WalletState => ({
+  ...state,
+  lots: state.lots.filter((lot) => !lotIds.has(lot.id)),
+  sales: state.sales.filter((sale) => !saleIds.has(sale.id)),
+});
+
+type Removed<T> = { item: T; index: number }[];
+
+/** Puts deleted lots/sales back at their old positions (skips ids that are already there). */
+const restoreEntries = (state: WalletState, lots: Removed<WalletLot>, sales: Removed<WalletSale>): WalletState => {
+  const lotIds = new Set(state.lots.map((lot) => lot.id));
+  const saleIds = new Set(state.sales.map((sale) => sale.id));
+  const nextLots = [...state.lots];
+  lots.forEach(({ item, index }) => {
+    if (!lotIds.has(item.id)) nextLots.splice(Math.min(index, nextLots.length), 0, item);
+  });
+  const nextSales = [...state.sales];
+  sales.forEach(({ item, index }) => {
+    if (!saleIds.has(item.id)) nextSales.splice(Math.min(index, nextSales.length), 0, item);
+  });
+  return { ...state, lots: nextLots, sales: nextSales };
+};
 
 const GOLD = '#F5C451';
 const GOLD_SOFT = 'rgba(245, 196, 81, 0.14)';
@@ -98,55 +140,120 @@ export default function AltinDovizScreen() {
   const wallet = usePersistentJson(WALLET_KEY, normalizeWallet);
   const market = useMarketRates();
   const [dialog, setDialog] = useState<{ lot: WalletLot | null; asset?: string } | null>(null);
+  const [saleFor, setSaleFor] = useState<string | null>(null);
   const rates = market.rates;
   const summary = useMemo(() => summarizeWallet(wallet.value, rates), [wallet.value, rates]);
   const lots = wallet.value.lots;
+  const saleHolding = saleFor ? summary.holdings.find((holding) => holding.asset.code === saleFor) || null : null;
+  const oversellMessage = tx('Bu değişiklikle satılan miktar elindekini aşar. Önce ilgili satışı sil.', 'This would leave more sold than bought. Delete the related sale first.');
+
+  // The one automatic write: today's value snapshot for the chart, at most once a day, only from
+  // fresh prices (< 1 hour, not stale) while something is held. update() is a no-op until hydrated
+  // and when the producer returns the same state.
+  const { hydrated, update: updateWallet } = wallet;
+  useEffect(() => {
+    if (!hydrated || !rates) return;
+    updateWallet((current) => recordWalletSnapshot(current, rates, new Date()));
+  }, [hydrated, rates, updateWallet, wallet.value]);
 
   const saveLot = (lot: WalletLot, isNew: boolean) => {
-    wallet.update((current) => ({
-      ...current,
-      lots: current.lots.some((item) => item.id === lot.id) ? current.lots.map((item) => (item.id === lot.id ? lot : item)) : [...current.lots, lot],
-    }));
+    let blocked = false;
+    wallet.update((current) => {
+      const next = upsertLot(current, lot);
+      if (wouldOversell(current, next)) {
+        blocked = true;
+        return current;
+      }
+      return next;
+    });
+    if (blocked) {
+      showSnackbar({ message: oversellMessage, tone: 'error' });
+      return;
+    }
     setDialog(null);
     haptic('success');
     const asset = getWalletAsset(lot.asset);
     showSnackbar({ message: isNew ? tx(`${formatAssetAmount(asset, lot.amount)} ${asset.short} eklendi.`, `${formatAssetAmount(asset, lot.amount)} ${asset.short} added.`) : tx('Alım güncellendi.', 'Purchase updated.'), tone: 'success' });
   };
 
-  const deleteLots = (ids: Set<string>, message: string) => {
-    const removed = lots.map((lot, index) => ({ lot, index })).filter(({ lot }) => ids.has(lot.id));
-    if (!removed.length) return;
-    wallet.update((current) => ({ ...current, lots: current.lots.filter((lot) => !ids.has(lot.id)) }));
+  const saveSale = (sale: WalletSale) => {
+    let blocked = false;
+    wallet.update((current) => {
+      const next = { ...current, sales: [...current.sales, sale] };
+      if (wouldOversell(current, next)) {
+        blocked = true;
+        return current;
+      }
+      return next;
+    });
+    if (blocked) {
+      showSnackbar({ message: tx('Elindekinden fazlasını satamazsın.', 'You cannot sell more than you hold.'), tone: 'error' });
+      return;
+    }
+    setSaleFor(null);
+    haptic('success');
+    const asset = getWalletAsset(sale.asset);
+    showSnackbar({ message: tx(`${formatAssetAmount(asset, sale.amount)} ${asset.short} satışı kaydedildi.`, `Sale of ${formatAssetAmount(asset, sale.amount)} ${asset.short} saved.`), tone: 'success' });
+  };
+
+  const deleteEntries = (lotIds: Set<string>, saleIds: Set<string>, message: string) => {
+    let removedLots: Removed<WalletLot> = [];
+    let removedSales: Removed<WalletSale> = [];
+    let blocked = false;
+    wallet.update((current) => {
+      const next = withoutEntries(current, lotIds, saleIds);
+      if (wouldOversell(current, next)) {
+        blocked = true;
+        return current;
+      }
+      removedLots = current.lots.map((item, index) => ({ item, index })).filter(({ item }) => lotIds.has(item.id));
+      removedSales = current.sales.map((item, index) => ({ item, index })).filter(({ item }) => saleIds.has(item.id));
+      return removedLots.length || removedSales.length ? next : current;
+    });
+    if (blocked) {
+      showSnackbar({ message: oversellMessage, tone: 'error' });
+      return;
+    }
+    if (!removedLots.length && !removedSales.length) return;
+    const lotsToRestore = removedLots;
+    const salesToRestore = removedSales;
     showSnackbar({
       message,
       action: {
         label: tx('Geri al', 'Undo'),
-        onAction: () =>
+        onAction: () => {
+          let undoBlocked = false;
           wallet.update((current) => {
-            const existing = new Set(current.lots.map((lot) => lot.id));
-            const next = [...current.lots];
-            removed.forEach(({ lot, index }) => {
-              if (!existing.has(lot.id)) next.splice(Math.min(index, next.length), 0, lot);
-            });
-            return { ...current, lots: next };
-          }),
+            const restored = restoreEntries(current, lotsToRestore, salesToRestore);
+            if (wouldOversell(current, restored)) {
+              undoBlocked = true;
+              return current;
+            }
+            return restored;
+          });
+          if (undoBlocked) showSnackbar({ message: tx('Geri alınamadı: alımlar değiştiği için satılan miktar elindekini aşar.', 'Could not undo: purchases changed and the sale would exceed them.'), tone: 'error' });
+        },
       },
     });
   };
 
+  const deleteLots = (ids: Set<string>, message: string) => deleteEntries(ids, new Set(), message);
+
   const confirmDeleteHolding = (holding: HoldingSummary) => {
-    const ids = new Set(holding.lots.map((lot) => lot.id));
+    const lotIds = new Set(holding.lots.map((lot) => lot.id));
+    const saleIds = new Set(holding.sales.map((sale) => sale.id));
     const message = tx(`${holding.asset.label} silindi.`, `${holding.asset.label} deleted.`);
-    if (holding.lots.length < 2) {
-      deleteLots(ids, message);
+    if (holding.lots.length + holding.sales.length < 2) {
+      deleteEntries(lotIds, saleIds, message);
       return;
     }
+    const salesText = holding.sales.length ? tx(` ve ${holding.sales.length} satış`, ` and ${holding.sales.length} sales`) : '';
     Alert.alert(
       tx('Varlık silinsin mi?', 'Delete holding?'),
-      tx(`${holding.asset.label} için ${holding.lots.length} alım (${formatAssetAmount(holding.asset, holding.amount)}) silinecek.`, `${holding.lots.length} purchases of ${holding.asset.label} will be deleted.`),
+      tx(`${holding.asset.label} için ${holding.lots.length} alım${salesText} silinecek.`, `${holding.lots.length} purchases${salesText} of ${holding.asset.label} will be deleted.`),
       [
         { text: tx('Vazgeç', 'Cancel'), style: 'cancel' },
-        { text: tx('Sil', 'Delete'), style: 'destructive', onPress: () => deleteLots(ids, message) },
+        { text: tx('Sil', 'Delete'), style: 'destructive', onPress: () => deleteEntries(lotIds, saleIds, message) },
       ],
     );
   };
@@ -168,7 +275,7 @@ export default function AltinDovizScreen() {
             value={formatTry(summary.totalValue)}
             tone="accent"
             sub={lots.length
-              ? tx(`${summary.holdings.length} varlık · bozdurma fiyatıyla${summary.unpricedCount ? ` · ${summary.unpricedCount} fiyatsız` : ''}`, `${summary.holdings.length} holdings · at sell-back price`)
+              ? tx(`${summary.heldCount} varlık · bozdurma fiyatıyla${summary.unpricedCount ? ` · ${summary.unpricedCount} fiyatsız` : ''}`, `${summary.heldCount} holdings · at sell-back price`)
               : tx('Henüz varlık eklenmedi', 'Nothing added yet')}
           />
           <Kpi
@@ -178,13 +285,23 @@ export default function AltinDovizScreen() {
             sub={summary.dayChange !== null && dayBase > 0 ? formatChangePercent((summary.dayChange / dayBase) * 100) : tx('Önceki kapanışa göre', 'Since previous close')}
           />
           <Kpi
-            label={tx('Kâr / zarar', 'Profit / loss')}
+            label={summary.salesCount ? tx('Kâr / zarar (eldeki)', 'Unrealized P/L') : tx('Kâr / zarar', 'Profit / loss')}
             value={summary.totalProfit !== null ? signedTry(summary.totalProfit) : '--'}
             tone={toneOf(summary.totalProfit)}
             sub={summary.totalProfit !== null && summary.profitPercent !== null
               ? `${formatChangePercent(summary.profitPercent)} · ${tx('maliyet', 'cost')} ${formatTry(summary.totalCost)}`
               : tx('Alış fiyatı girilen alımlar', 'Purchases with a cost')}
           />
+          {summary.salesCount ? (
+            <Kpi
+              label={tx('Gerçekleşen K/Z', 'Realized P/L')}
+              value={summary.realizedProfit !== null ? signedTry(summary.realizedProfit) : '--'}
+              tone={toneOf(summary.realizedProfit)}
+              sub={summary.realizedProfit !== null
+                ? tx(`${summary.salesCount} satış · ortalama maliyetle`, `${summary.salesCount} sales · average cost`)
+                : tx(`${summary.salesCount} satış · alış fiyatı yok`, `${summary.salesCount} sales · no cost`)}
+            />
+          ) : null}
           <Kpi
             label={tx('Dağılım', 'Mix')}
             value={shares.length ? `%${formatTrNumber(shares[0].percent, 0)} ${groupLabel(shares[0].group, tx)}` : '--'}
@@ -218,12 +335,16 @@ export default function AltinDovizScreen() {
               holding={holding}
               tx={tx}
               onAdd={() => setDialog({ lot: null, asset: holding.asset.code })}
+              onSell={() => setSaleFor(holding.asset.code)}
               onEditLot={(lot) => setDialog({ lot })}
               onDeleteLot={(lot) => deleteLots(new Set([lot.id]), tx(`${formatAssetAmount(holding.asset, lot.amount)} ${holding.asset.short} silindi.`, 'Purchase deleted.'))}
+              onDeleteSale={(sale) => deleteEntries(new Set(), new Set([sale.id]), tx(`${formatAssetAmount(holding.asset, sale.amount)} ${holding.asset.short} satışı silindi.`, 'Sale deleted.'))}
               onDeleteAll={() => confirmDeleteHolding(holding)}
             />
           ))}
         </FinanceSection>
+
+        {wallet.value.history.length || summary.heldCount ? <HistorySection history={wallet.value.history} tx={tx} /> : null}
 
         <MarketSection rates={rates} tx={tx} onAdd={(code) => setDialog({ lot: null, asset: code })} />
         <ConverterSection rates={rates} tx={tx} />
@@ -232,6 +353,8 @@ export default function AltinDovizScreen() {
           {tx('Fiyatlar serbest piyasa verisidir ve birkaç dakika gecikebilir; kuyumcu ve banka fiyatları farklı olabilir. Değer, bozdurma (alış) fiyatıyla hesaplanır. Yatırım tavsiyesi değildir.', 'Prices are free-market data and may be delayed; jeweller and bank prices differ. Values use the buy-back price. Not investment advice.')}
         </FText>
       </ScrollView>
+
+      {saleHolding ? <SaleFormModal holding={saleHolding} tx={tx} onClose={() => setSaleFor(null)} onSave={saveSale} /> : null}
 
       {dialog ? (
         <LotFormModal
@@ -262,15 +385,18 @@ function RateStatus({ rates, loading, error, onRefresh, tx }: { rates: MarketRat
   );
 }
 
-function HoldingCard({ holding, tx, onAdd, onEditLot, onDeleteLot, onDeleteAll }: {
+function HoldingCard({ holding, tx, onAdd, onSell, onEditLot, onDeleteLot, onDeleteSale, onDeleteAll }: {
   holding: HoldingSummary;
   tx: Tx;
   onAdd: () => void;
+  onSell: () => void;
   onEditLot: (lot: WalletLot) => void;
   onDeleteLot: (lot: WalletLot) => void;
+  onDeleteSale: (sale: WalletSale) => void;
   onDeleteAll: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [salesOpen, setSalesOpen] = useState(false);
   const { asset, price } = holding;
   const badge = badgeColors(asset);
   const changeTone = toneOf(price?.change ?? null);
@@ -278,6 +404,7 @@ function HoldingCard({ holding, tx, onAdd, onEditLot, onDeleteLot, onDeleteAll }
     () => [...holding.lots].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt),
     [holding.lots],
   );
+  const sortedSales = useMemo(() => [...holding.saleResults].reverse(), [holding.saleResults]);
   return (
     <View style={styles.holding}>
       <View style={styles.holdingMain}>
@@ -287,7 +414,9 @@ function HoldingCard({ holding, tx, onAdd, onEditLot, onDeleteLot, onDeleteAll }
         <View style={styles.holdingInfo}>
           <FText style={styles.holdingTitle} numberOfLines={1}>{asset.label}</FText>
           <FText style={fStyles.mutedText}>
-            {formatAssetAmount(asset, holding.amount)} · {price ? `${tx('alış', 'buy')} ${formatUnitPrice(price.buying)}` : tx('güncel fiyat yok', 'no price')}
+            {holding.amount > 0 ? formatAssetAmount(asset, holding.amount) : tx('Tamamı satıldı', 'All sold')}
+            {holding.soldAmount > 0 && holding.amount > 0 ? ` (${formatAssetAmount(asset, holding.soldAmount)} ${tx('satıldı', 'sold')})` : ''}
+            {' · '}{price ? `${tx('alış', 'buy')} ${formatUnitPrice(price.buying)}` : tx('güncel fiyat yok', 'no price')}
           </FText>
         </View>
         <View style={styles.holdingValue}>
@@ -304,14 +433,58 @@ function HoldingCard({ holding, tx, onAdd, onEditLot, onDeleteLot, onDeleteAll }
           {tx('Kâr/zarar', 'P/L')}: <FText style={{ color: toneColor(toneOf(holding.profit)), fontWeight: '800' }}>{signedTry(holding.profit)}</FText>
           {holding.profitPercent !== null ? ` (${formatChangePercent(holding.profitPercent)})` : ''}
           {` · ${tx('maliyet', 'cost')} ${formatTry(holding.cost)}`}
-          {holding.costedAmount < holding.amount ? ` · ${formatAssetAmount(asset, holding.costedAmount)} ${tx('için', 'covered')}` : ''}
+          {holding.avgCost !== null ? ` (${tx('ort.', 'avg')} ${formatUnitPrice(holding.avgCost)})` : ''}
+          {holding.costedAmount < holding.amount - 1e-6 ? ` · ${formatAssetAmount(asset, holding.costedAmount)} ${tx('için', 'covered')}` : ''}
+        </FText>
+      ) : null}
+      {holding.realizedProfit !== null ? (
+        <FText style={fStyles.mutedText}>
+          {tx('Gerçekleşen', 'Realized')}: <FText style={{ color: toneColor(toneOf(holding.realizedProfit)), fontWeight: '800' }}>{signedTry(holding.realizedProfit)}</FText>
+          {` · ${holding.sales.length} ${tx('satış', 'sales')}`}
         </FText>
       ) : null}
       <View style={styles.holdingActions}>
         <SmallButton label={open ? tx('Alımları gizle', 'Hide purchases') : `${tx('Alımlar', 'Purchases')} (${holding.lots.length})`} icon={open ? 'chevron-up' : 'chevron-down'} onPress={() => setOpen((value) => !value)} />
+        {holding.sales.length ? (
+          <SmallButton label={salesOpen ? tx('Satışları gizle', 'Hide sales') : `${tx('Satışlar', 'Sales')} (${holding.sales.length})`} icon={salesOpen ? 'chevron-up' : 'chevron-down'} onPress={() => setSalesOpen((value) => !value)} />
+        ) : null}
         <SmallButton label={tx('Alım ekle', 'Add')} icon="add" onPress={onAdd} />
+        <SmallButton label={tx('Sat', 'Sell')} icon="cash-outline" onPress={onSell} disabled={holding.amount <= 0} />
         <SmallButton icon="trash-outline" danger onPress={onDeleteAll} accessibilityLabel={tx(`${asset.label} sil`, `Delete ${asset.label}`)} />
       </View>
+      {salesOpen && sortedSales.length ? (
+        <View style={styles.lots}>
+          {sortedSales.map((result) => {
+            const { sale, profit } = result;
+            return (
+              <View key={sale.id} style={styles.lotRow}>
+                <View style={styles.lotInfo}>
+                  <FText style={styles.lotTitle}>
+                    {`${tx('Satış', 'Sale')} ${formatAssetAmount(asset, sale.amount)} · ${sale.date ? formatIsoDateTr(sale.date) : tx('Tarihsiz', 'No date')}`}
+                  </FText>
+                  <FText style={fStyles.mutedText}>
+                    {sale.unitPrice !== undefined ? `${tx('Fiyat', 'Price')} ${formatUnitPrice(sale.unitPrice)}` : tx('Fiyat yok', 'No price')}
+                    {result.proceeds !== null ? ` · ${formatTry(result.proceeds)}` : ''}
+                  </FText>
+                  {profit !== null ? (
+                    <FText style={[styles.lotProfit, { color: toneColor(toneOf(profit)) }]}>
+                      {signedTry(profit)}
+                      <FText style={fStyles.mutedText}>
+                        {result.avgCost !== null ? ` · ${tx('ort. maliyet', 'avg cost')} ${formatUnitPrice(result.avgCost)}` : ''}
+                        {result.partial ? ` · ${tx('kısmi', 'partial')}` : ''}
+                      </FText>
+                    </FText>
+                  ) : null}
+                  {sale.note ? <FText style={fStyles.mutedText} numberOfLines={2}>{sale.note}</FText> : null}
+                </View>
+                <View style={styles.lotButtons}>
+                  <SmallButton icon="trash-outline" danger onPress={() => onDeleteSale(sale)} accessibilityLabel={tx('Satışı sil', 'Delete sale')} />
+                </View>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
       {open ? (
         <View style={styles.lots}>
           {sortedLots.map((lot) => {
@@ -340,6 +513,225 @@ function HoldingCard({ holding, tx, onAdd, onEditLot, onDeleteLot, onDeleteAll }
         </View>
       ) : null}
     </View>
+  );
+}
+
+const CHART_HEIGHT = 160;
+
+function HistorySection({ history, tx }: { history: WalletHistoryPoint[]; tx: Tx }) {
+  const [range, setRange] = useState<HistoryRange>('3M');
+  const [active, setActive] = useState<number | null>(null);
+  const [width, setWidth] = useState(0);
+  const today = todayIso();
+  const points = useMemo(() => historyInRange(history, range, today), [history, range, today]);
+  const stats = historyStats(points);
+  const geometry = useMemo(() => historyChartGeometry(points, width, CHART_HEIGHT, 10), [points, width]);
+  const activeIndex = active !== null && active < points.length ? active : null;
+  const shown = activeIndex !== null ? points[activeIndex] : stats?.last;
+  const shownChange = shown && stats ? shown.value - stats.first.value : null;
+  const shownPercent = shownChange !== null && stats && stats.first.value > 0 ? (shownChange / stats.first.value) * 100 : null;
+  const markerIndex = activeIndex ?? points.length - 1;
+  const pick = (x: number) => {
+    if (geometry.xs.length) setActive(nearestPointIndex(geometry.xs, x));
+  };
+
+  return (
+    <FinanceSection title={tx('Değer geçmişi', 'Value history')} icon="trending-up-outline">
+      <ChipRow>
+        {HISTORY_RANGES.map((item) => (
+          <Chip
+            key={item.key}
+            label={item.key === 'ALL' ? tx('Tümü', 'All') : item.key === '1Y' ? tx('1Y', '1Y') : tx(item.label, item.label.replace('A', 'M'))}
+            active={range === item.key}
+            onPress={() => {
+              setRange(item.key);
+              setActive(null);
+            }}
+          />
+        ))}
+      </ChipRow>
+      {points.length < 2 || !stats || !shown ? (
+        <FText style={fStyles.mutedText}>
+          {history.length
+            ? tx('Bu aralıkta grafik için yeterli gün yok. Değer her gün güncel fiyatlarla bir kez kaydedilir.', 'Not enough days in this range yet. The value is saved once a day with current prices.')
+            : tx('Toplam değerin her gün güncel fiyatlarla bir kez kaydedilir; birkaç gün sonra grafik burada görünür.', 'Your total value is saved once a day; the chart appears after a few days.')}
+        </FText>
+      ) : (
+        <>
+          <View style={styles.chartReadout} accessibilityLiveRegion="polite">
+            <FText style={styles.chartValue} selectable>{formatTry(shown.value)}</FText>
+            <FText style={fStyles.mutedText}>{formatIsoDateTr(shown.date)}{activeIndex === null ? ` · ${tx('son kayıt', 'latest')}` : ''}</FText>
+            {shownChange !== null ? (
+              <FText style={[styles.changeText, { color: toneColor(toneOf(shownChange)) }]}>
+                {signedTry(shownChange)}{shownPercent !== null ? ` (${formatChangePercent(shownPercent)})` : ''}
+              </FText>
+            ) : null}
+          </View>
+          <View
+            style={styles.chart}
+            onLayout={(event) => setWidth(Math.max(0, Math.floor(event.nativeEvent.layout.width)))}
+            onStartShouldSetResponder={() => true}
+            onResponderGrant={(event) => pick(event.nativeEvent.locationX)}
+            onResponderMove={(event) => pick(event.nativeEvent.locationX)}
+            onResponderTerminationRequest={() => true}
+            accessible
+            accessibilityRole="image"
+            accessibilityLabel={tx(
+              `Toplam değer ${formatIsoDateTr(stats.first.date)} tarihinde ${formatTry(stats.first.value)}, ${formatIsoDateTr(stats.last.date)} tarihinde ${formatTry(stats.last.value)}.`,
+              `Total value ${formatTry(stats.first.value)} on ${formatIsoDateTr(stats.first.date)}, ${formatTry(stats.last.value)} on ${formatIsoDateTr(stats.last.date)}.`,
+            )}
+          >
+            {width > 0 ? (
+              <Svg width={width} height={CHART_HEIGHT}>
+                <Defs>
+                  <LinearGradient id="walletChartFill" x1="0" y1="0" x2="0" y2="1">
+                    <Stop offset="0" stopColor={GOLD} stopOpacity={0.32} />
+                    <Stop offset="1" stopColor={GOLD} stopOpacity={0} />
+                  </LinearGradient>
+                </Defs>
+                <Path d={geometry.area} fill="url(#walletChartFill)" />
+                <Path d={geometry.line} fill="none" stroke={GOLD} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                {activeIndex !== null ? (
+                  <Line x1={geometry.xs[activeIndex]} x2={geometry.xs[activeIndex]} y1={0} y2={CHART_HEIGHT} stroke={homeColors.textSecondary} strokeWidth={1} strokeDasharray="3 3" />
+                ) : null}
+              </Svg>
+            ) : null}
+            {width > 0 && geometry.xs.length ? (
+              <View pointerEvents="none" style={[styles.chartDot, { left: geometry.xs[markerIndex] - 5, top: geometry.ys[markerIndex] - 5 }]} />
+            ) : null}
+          </View>
+          <View style={styles.chartLegend}>
+            <FText style={fStyles.mutedText}>
+              {tx('En düşük', 'Low')} <FText style={styles.chartLegendValue}>{formatTry(stats.min.value)}</FText> · {formatIsoDateTr(stats.min.date)}
+            </FText>
+            <FText style={fStyles.mutedText}>
+              {tx('En yüksek', 'High')} <FText style={styles.chartLegendValue}>{formatTry(stats.max.value)}</FText> · {formatIsoDateTr(stats.max.date)}
+            </FText>
+            <FText style={fStyles.mutedText}>
+              {tx('Aralık başına göre', 'Since range start')}{' '}
+              <FText style={[styles.chartLegendValue, { color: toneColor(toneOf(stats.change)) }]}>
+                {signedTry(stats.change)}{stats.changePercent !== null ? ` (${formatChangePercent(stats.changePercent)})` : ''}
+              </FText>
+            </FText>
+          </View>
+          <FText style={fStyles.mutedText}>{tx('Günlük kayıtlar bozdurma fiyatıyla toplam değerdir; alım ve satışlar da değeri değiştirir.', 'Daily totals at buy-back prices; purchases and sales also change the value.')}</FText>
+        </>
+      )}
+    </FinanceSection>
+  );
+}
+
+function SaleFormModal({ holding, tx, onClose, onSave }: { holding: HoldingSummary; tx: Tx; onClose: () => void; onSave: (sale: WalletSale) => void }) {
+  const { asset, price } = holding;
+  const [amount, setAmount] = useState('');
+  const [unitPrice, setUnitPrice] = useState(price ? formatTrNumber(price.buying, price.buying < 10 ? 4 : 2) : '');
+  const [dateText, setDateText] = useState(formatIsoDateTr(todayIso()));
+  const [note, setNote] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  const amountValue = parseLocaleNumber(amount);
+  const amountError = !amount.trim()
+    ? tx('Miktar gerekli.', 'Amount is required.')
+    : !Number.isFinite(amountValue) || amountValue <= 0
+      ? tx('Geçerli bir miktar gir.', 'Enter a valid amount.')
+      : asset.decimals === 0 && !Number.isInteger(amountValue)
+        ? tx('Adet tam sayı olmalı.', 'Pieces must be a whole number.')
+        : roundAssetAmount(asset, amountValue) > holding.amount + 1e-9
+          ? tx(`Elinde ${formatAssetAmount(asset, holding.amount)} var; daha fazlasını satamazsın.`, `You hold ${formatAssetAmount(asset, holding.amount)}; you cannot sell more.`)
+          : undefined;
+  const priceValue = parseLocaleNumber(unitPrice);
+  const priceError = !unitPrice.trim()
+    ? tx('Satış fiyatı gerekli.', 'Sale price is required.')
+    : !Number.isFinite(priceValue) || priceValue <= 0 || priceValue > 1e9
+      ? tx('Geçerli bir fiyat gir (örn. 10.500).', 'Enter a valid price.')
+      : undefined;
+  const isoDate = dateText.trim() ? parseUserDate(dateText) : null;
+  const dateError = !isoDate
+    ? tx('GG.AA.YYYY biçiminde gir.', 'Use DD.MM.YYYY.')
+    : isoDate > todayIso()
+      ? tx('Gelecek bir tarih olamaz.', 'Cannot be in the future.')
+      : undefined;
+  const preview = !amountError && !priceError ? previewSaleProfit(holding, roundAssetAmount(asset, amountValue), priceValue) : null;
+
+  const submit = () => {
+    setSubmitted(true);
+    if (amountError || priceError || dateError || !isoDate) return;
+    const sale: WalletSale = {
+      id: createSaleId(),
+      asset: asset.code,
+      amount: roundAssetAmount(asset, amountValue),
+      unitPrice: Math.round(priceValue * 10000) / 10000,
+      date: isoDate,
+      createdAt: Date.now(),
+    };
+    const trimmedNote = note.trim().slice(0, 200);
+    if (trimmedNote) sale.note = trimmedNote;
+    onSave(sale);
+  };
+
+  const amountLabel = asset.unit === 'currency' ? `${tx('Tutar', 'Amount')} (${asset.code})` : asset.unit === 'gr' ? tx('Miktar (gram)', 'Amount (grams)') : tx('Adet', 'Pieces');
+
+  return (
+    <Modal visible animationType="fade" transparent onRequestClose={onClose}>
+      <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View style={styles.modalCard}>
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.modalContent}>
+            <FText style={styles.modalTitle} accessibilityRole="header">{tx(`${asset.short} sat (bozdur)`, `Sell ${asset.short}`)}</FText>
+            <View style={fStyles.field}>
+              <Field
+                label={amountLabel}
+                error={submitted || amount ? amountError : undefined}
+                hint={`${tx('Elinde', 'You hold')} ${formatAssetAmount(asset, holding.amount)}`}
+                value={amount}
+                onChangeText={setAmount}
+                amountDecimals={asset.decimals} keyboardType="decimal-pad"
+                placeholder={asset.unit === 'adet' ? tx('Örn: 1', 'Ex: 1') : tx('Örn: 5', 'Ex: 5')}
+              />
+              <ChipRow>
+                <Chip label={tx('Tümü', 'All')} onPress={() => setAmount(formatTrNumber(holding.amount, asset.decimals))} />
+              </ChipRow>
+            </View>
+            <Field
+              label={asset.unit === 'gr' ? tx('Gram satış fiyatı (TL)', 'Price per gram (TL)') : asset.unit === 'adet' ? tx('Adet satış fiyatı (TL)', 'Price per piece (TL)') : tx('Satış kuru (TL)', 'Rate (TL)')}
+              error={submitted || unitPrice ? priceError : undefined}
+              hint={price ? `${tx('Güncel alış (bozdurma) fiyatı', 'Current buy-back price')} ${formatUnitPrice(price.buying)}` : tx('Güncel fiyat yok; aldığın fiyatı yaz.', 'No current price; enter what you got.')}
+              value={unitPrice}
+              onChangeText={setUnitPrice}
+              amountDecimals={4} keyboardType="decimal-pad"
+              placeholder={tx('Örn: 10.500', 'Ex: 10500')}
+            />
+            <View style={fStyles.field}>
+              <Field
+                label={tx('Satış tarihi', 'Sale date')}
+                error={submitted || dateText ? dateError : undefined}
+                value={dateText}
+                onChangeText={setDateText}
+                keyboardType="numbers-and-punctuation"
+                placeholder="GG.AA.YYYY"
+              />
+              <ChipRow>
+                <Chip label={tx('Bugün', 'Today')} onPress={() => setDateText(formatIsoDateTr(todayIso()))} />
+              </ChipRow>
+            </View>
+            {!amountError && !priceError ? (
+              <View style={styles.convertResult} accessibilityLiveRegion="polite">
+                <FText style={styles.convertMain} selectable>{formatTry(roundAssetAmount(asset, amountValue) * priceValue)}</FText>
+                <FText style={fStyles.mutedText}>
+                  {preview !== null && holding.avgCost !== null
+                    ? tx(`Gerçekleşen kâr/zarar ≈ ${signedTry(preview)} (ortalama maliyet ${formatUnitPrice(holding.avgCost)})`, `Realized P/L ≈ ${signedTry(preview)} (average cost ${formatUnitPrice(holding.avgCost)})`)
+                    : tx('Alış fiyatı girilmediği için kâr/zarar hesaplanmaz.', 'No purchase cost, so no profit/loss.')}
+                </FText>
+              </View>
+            ) : null}
+            <Field label={tx('Not (opsiyonel)', 'Note (optional)')} value={note} onChangeText={setNote} maxLength={200} placeholder={tx('Örn: Kuyumcuda bozdurdum', 'Ex: Sold at the jeweller')} />
+            <View style={fStyles.buttonRow}>
+              <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" onPress={onClose} style={fStyles.buttonFlex} />
+              <AppButton title={tx('Satışı kaydet', 'Save sale')} onPress={submit} style={fStyles.buttonFlex} />
+            </View>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 
@@ -459,7 +851,7 @@ function ConverterSection({ rates, tx }: { rates: MarketRates | null; tx: Tx }) 
         error={text && !valid ? tx('Geçerli bir sayı gir.', 'Enter a valid number.') : undefined}
         value={text}
         onChangeText={setText}
-        keyboardType="decimal-pad"
+        amountDecimals={3} keyboardType="decimal-pad"
         placeholder={mode === 'toTry' ? tx('Örn: 3', 'Ex: 3') : tx('Örn: 25.000', 'Ex: 25000')}
       />
       {result ? (
@@ -543,7 +935,7 @@ function LotFormModal({ initial, initialAsset, rates, tx, onClose, onSave }: {
               hint={price && !amountError ? `${tx('Şu an', 'Now')} ≈ ${formatTry(assetToTry(amountValue, price))}` : undefined}
               value={amount}
               onChangeText={setAmount}
-              keyboardType="decimal-pad"
+              amountDecimals={3} keyboardType="decimal-pad"
               placeholder={asset.unit === 'adet' ? tx('Örn: 2', 'Ex: 2') : tx('Örn: 12,5', 'Ex: 12.5')}
             />
             <View style={fStyles.field}>
@@ -567,7 +959,7 @@ function LotFormModal({ initial, initialAsset, rates, tx, onClose, onSave }: {
                 hint={unitCost !== null && costMode === 'total' ? `${tx('Birim fiyat', 'Unit price')} ≈ ${formatUnitPrice(unitCost)}` : tx('Boş bırakırsan kâr/zarar hesaplanmaz.', 'Leave empty to skip profit/loss.')}
                 value={cost}
                 onChangeText={setCost}
-                keyboardType="decimal-pad"
+                amountDecimals={4} keyboardType="decimal-pad"
                 placeholder={costMode === 'total' ? tx('Örn: 21.500', 'Ex: 21500') : tx('Örn: 10.650', 'Ex: 10650')}
               />
             </View>
@@ -620,6 +1012,12 @@ const styles = StyleSheet.create({
   lotTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
   lotProfit: { fontSize: 13, fontWeight: '800' },
   lotButtons: { flexDirection: 'row', gap: 6 },
+  chartReadout: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 10, rowGap: 2 },
+  chartValue: { color: homeColors.textPrimary, fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  chart: { height: CHART_HEIGHT, width: '100%' },
+  chartDot: { position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: GOLD, borderWidth: 2, borderColor: homeColors.surface },
+  chartLegend: { gap: 2 },
+  chartLegendValue: { color: homeColors.textPrimary, fontWeight: '800', fontVariant: ['tabular-nums'] },
   marketRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: homeColors.border },
   marketName: { flex: 1, minWidth: 0, color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
   marketPrices: { alignItems: 'flex-end' },

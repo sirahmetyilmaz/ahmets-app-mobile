@@ -1,7 +1,7 @@
 import { SYNC_STORAGE_KEYS, type SyncStorageKey } from '@/constants/syncStorageKeys';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const EXTRA_STORAGE_KEYS = ['@Auth:activeUserId', '@Auth:guestMode', '@MyApp:updateApplied', '@NotDefteri:lastSavedTick', '@Settings:language', '@Sync:pendingKeys', '@Sync:cloudBaseHashes', '@Sync:lastSuccessfulAt', '@HomeScreen:checklistExpanded', '@TakvimScreen:specialEventsDefaultMergeVersion'] as const;
+const EXTRA_STORAGE_KEYS = ['@Auth:activeUserId', '@Auth:guestMode', '@MyApp:updateApplied', '@NotDefteri:lastSavedTick', '@Settings:language', '@Sync:pendingKeys', '@Sync:cloudBaseHashes', '@Sync:lastSuccessfulAt', '@QuickAccess:recent','@HomeScreen:checklistExpanded', '@TakvimScreen:specialEventsDefaultMergeVersion'] as const;
 
 export type StorageKey = SyncStorageKey | (typeof EXTRA_STORAGE_KEYS)[number];
 export const ALL_STORAGE_KEYS = [...SYNC_STORAGE_KEYS, ...EXTRA_STORAGE_KEYS] as const;

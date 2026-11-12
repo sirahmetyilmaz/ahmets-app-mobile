@@ -601,7 +601,23 @@ export type DebtExpense = {
   amount: number;
   date: string;
   installments?: number;
+  /**
+   * Statement the expense (its first installment) belongs to, chosen by the month it was entered in.
+   * Without it the purchase date and the statement (cut-off) day decide.
+   */
+  forMonth?: number;
+  /** Shared "Para" category id (optional; unknown ids show as "Diğer"). */
+  categoryId?: string;
+  /** Where the expense came from, e.g. { kind: 'bill', billId, period } or { kind: 'import' }. */
+  source?: { kind: string; [key: string]: unknown };
+  /** Computed read-only charge (a Para subscription); never stored. */
+  virtual?: boolean;
 };
+
+/** First statement of an expense: its saved month, otherwise derived from the date and cut-off day. */
+export function expenseStartMonth(expense: DebtExpense, card: Pick<DebtCard, 'statementDay'>): number | null {
+  return typeof expense.forMonth === 'number' ? expense.forMonth : statementMonthIndex(expense.date, card.statementDay);
+}
 
 /** A payment made towards one statement (`forMonth` = that statement's month index). */
 export type DebtPayment = {
@@ -725,7 +741,7 @@ function basePeriod(card: DebtCard, monthIndex: number, currentMonthIndex: numbe
   const futureCharges = new Array<number>(horizon).fill(0);
   let futureTotal = 0;
   for (const expense of card.expenses) {
-    const first = statementMonthIndex(expense.date, card.statementDay);
+    const first = expenseStartMonth(expense, card);
     if (first === null || !(expense.amount > 0)) continue;
     const shares = installmentShares(expense.amount, expense.installments || 1);
     shares.forEach((share, offset) => {
@@ -1072,6 +1088,9 @@ export function normalizeDebtPlanner(value: unknown): DebtPlannerState {
       } as DebtExpense;
       if (Number.isInteger(installments) && installments >= 2 && installments <= MAX_INSTALLMENTS) normalized.installments = installments;
       else delete normalized.installments;
+      const expenseMonth = Number(expense.forMonth);
+      if (Number.isInteger(expenseMonth) && expenseMonth >= MIN_MONTH_INDEX && expenseMonth <= MAX_MONTH_INDEX) normalized.forMonth = expenseMonth;
+      else delete normalized.forMonth;
       expenses.push(normalized);
     });
     const normalizedCard: DebtCard = {

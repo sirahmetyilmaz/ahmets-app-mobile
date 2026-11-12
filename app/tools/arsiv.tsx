@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, RefreshControl, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { NoteActionsMenu, type NoteMenuItem } from '@/components/screens/notes/NoteActionsMenu';
 import { AppCard } from '@/components/ui/AppCard';
@@ -60,6 +60,19 @@ const REASON_FILTERS: ('all' | ArchiveReason)[] = ['all', 'deleted', 'completed'
 const RELOAD_KEYS = [ARCHIVE_ITEMS_KEY, WEEKLY_CHECKLIST_KEY, COUNTDOWNS_ARRAY_KEY, CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, NOTES_TRASH_KEY, KITAPLIK_BOOKS_KEY, SINEMA_LIST_KEY, GOAL_KEY];
 
 const getArchiveSignature = (item: Pick<ArchiveItem, 'source' | 'originalId'>) => `${item.source}:${item.originalId}`;
+
+/**
+ * Turkish-insensitive search key: tr lowercase (İ→i, I→ı), then ı/ş/ğ/ü/ö/ç and other accents folded,
+ * so "isik" finds "Işık" and "İSTANBUL" finds "istanbul".
+ */
+const TR_FOLD: Record<string, string> = { ı: 'i', ş: 's', ğ: 'g', ü: 'u', ö: 'o', ç: 'c', â: 'a', î: 'i', û: 'u' };
+const foldSearchText = (value: string) =>
+  value
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[ışğüöçâîû]/g, (char) => TR_FOLD[char] || char)
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/\s+/g, ' ');
 
 const isRecordWithId = (value: unknown): value is { id?: string } =>
   typeof value === 'object' && value !== null;
@@ -210,11 +223,22 @@ export default function ArsivScreen() {
     return Array.from(new Map(combined.map((item) => [item.id, item])).values());
   }, [dynamicItems, storedItemSignatures, storedItems]);
 
-  const query = searchQuery.trim().toLocaleLowerCase('tr-TR');
+  const query = foldSearchText(searchQuery.trim());
+  // Every word must appear in the title or description (in any order).
   const matchesQuery = useCallback(
-    (item: ArchiveItem) => !query || `${item.title || ''} ${item.description || ''}`.toLocaleLowerCase('tr-TR').includes(query),
+    (item: ArchiveItem) => {
+      if (!query) return true;
+      const haystack = foldSearchText(`${typeof item.title === 'string' ? item.title : ''} ${typeof item.description === 'string' ? item.description : ''}`);
+      return query.split(' ').every((word) => haystack.includes(word));
+    },
     [query],
   );
+
+  const clearFilters = () => {
+    setSearchQuery('');
+    setSourceFilter('all');
+    setReasonFilter('all');
+  };
 
   const sourceCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -499,16 +523,31 @@ export default function ArsivScreen() {
         returnKeyType="search"
         clearButtonMode="while-editing"
       />
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+      <View style={styles.resultRow}>
+        <Text style={styles.resultText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier} accessibilityLiveRegion="polite">
+          {filtersActive
+            ? tx(`${items.length} sonuç (toplam ${allItems.length})`, `${items.length} results (of ${allItems.length})`)
+            : tx(`${allItems.length} kayıt`, `${allItems.length} entries`)}
+        </Text>
+        {filtersActive ? (
+          <TouchableOpacity hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} accessibilityRole="button" onPress={clearFilters}>
+            <Text style={styles.clearText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Filtreleri temizle', 'Clear filters')}</Text>
+          </TouchableOpacity>
+        ) : null}
+      </View>
+      {/* Fixed, short filter sets: wrapped rows so nothing scrolls sideways on phones. */}
+      <Text style={styles.filterLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Kaynak', 'Source')}</Text>
+      <View style={styles.chipsRow}>
         {SOURCE_FILTERS.map((filter) =>
           renderChip(`s-${filter}`, filter === 'all' ? tx('Tümü', 'All') : sourceLabel(filter), sourceCounts.get(filter) || 0, sourceFilter === filter, () => setSourceFilter(filter)),
         )}
-      </ScrollView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipsRow}>
+      </View>
+      <Text style={styles.filterLabel} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Durum', 'Status')}</Text>
+      <View style={styles.chipsRow}>
         {REASON_FILTERS.map((filter) =>
-          renderChip(`r-${filter}`, filter === 'all' ? tx('Tüm durumlar', 'All statuses') : reasonLabel(filter), reasonCounts.get(filter) || 0, reasonFilter === filter, () => setReasonFilter(filter)),
+          renderChip(`r-${filter}`, filter === 'all' ? tx('Tümü', 'All') : reasonLabel(filter), reasonCounts.get(filter) || 0, reasonFilter === filter, () => setReasonFilter(filter)),
         )}
-      </ScrollView>
+      </View>
       <View style={styles.toolsRow}>
         <TouchableOpacity style={styles.toolButton} onPress={changeAutoCleanup} accessibilityRole="button">
           <Ionicons name="time-outline" size={15} color={uiColors.textSecondary} />
@@ -614,9 +653,22 @@ export default function ArsivScreen() {
         )}
         renderItem={renderItem}
         ListEmptyComponent={
-          <Text style={styles.emptyText}>
-            {filtersActive ? tx('Filtrelerle eşleşen kayıt yok.', 'No entries match the filters.') : tx('Arşivde gösterilecek kayıt yok.', 'There are no archive entries to show.')}
-          </Text>
+          <View style={styles.emptyBox}>
+            <Ionicons name={filtersActive ? 'search-outline' : 'archive-outline'} size={28} color={uiColors.textMuted} />
+            <Text style={styles.emptyText}>
+              {filtersActive
+                ? (query
+                  ? tx(`“${searchQuery.trim()}” için eşleşen kayıt yok.`, `No entries match “${searchQuery.trim()}”.`)
+                  : tx('Filtrelerle eşleşen kayıt yok.', 'No entries match the filters.'))
+                : tx('Arşivde gösterilecek kayıt yok. Silinen, tamamlanan ve geçmiş öğeler burada görünür.', 'There are no archive entries to show. Deleted, completed and past items appear here.')}
+            </Text>
+            {filtersActive ? (
+              <TouchableOpacity style={styles.secondaryButton} accessibilityRole="button" onPress={clearFilters}>
+                <Ionicons name="close-circle-outline" size={14} color={uiColors.textPrimary} />
+                <Text style={styles.secondaryButtonText}>{tx('Filtreleri temizle', 'Clear filters')}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
         }
         contentContainerStyle={[styles.content, selectMode ? styles.contentWithBar : null]}
         keyboardShouldPersistTaps="handled"
@@ -695,9 +747,40 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   chipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
     paddingBottom: 8,
-    paddingRight: 8,
+  },
+  filterLabel: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  resultRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 10,
+  },
+  resultText: {
+    flexShrink: 1,
+    color: uiColors.textMuted,
+    fontSize: 12,
+  },
+  clearText: {
+    color: uiColors.primary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  emptyBox: {
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 18,
+    paddingHorizontal: 12,
   },
   chip: {
     flexDirection: 'row',
@@ -902,7 +985,6 @@ const styles = StyleSheet.create({
   emptyText: {
     color: uiColors.textSecondary,
     textAlign: 'center',
-    marginTop: 18,
     fontSize: 14,
   },
   selectionBar: {

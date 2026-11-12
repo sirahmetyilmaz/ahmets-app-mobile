@@ -4,8 +4,9 @@ import React from 'react';
 import { Pressable, View } from 'react-native';
 
 import { useLanguage } from '@/context/LanguageContext';
+import { haptic } from '@/utils/haptics';
 
-import { formatCinemaDate, formatCinemaRating, isDisplayableCover, statusEnglish, translateGenreText, type CinemaItem } from './cinemaModel';
+import { formatCinemaDate, formatCinemaProgress, formatCinemaRating, isDisplayableCover, readCinemaProgress, statusEnglish, translateGenreText, type CinemaItem } from './cinemaModel';
 import { SText, StatusPill } from './SinemaUi';
 import { sinemaColors, styles } from './sinemaStyles';
 
@@ -13,7 +14,26 @@ export type CinemaCardHandlers = {
   onOpen: (id: string) => void;
   onMenu: (id: string) => void;
   onCycleStatus: (id: string) => void;
+  /** "+1 bölüm" on a series card (starts at S1 · B1 when there is no progress yet). */
+  onAdvanceEpisode: (id: string) => void;
 };
+
+function EpisodeButton({ label, accessibilityLabel, onPress }: { label: string; accessibilityLabel: string; onPress: () => void }) {
+  return (
+    <Pressable
+      onPress={() => {
+        haptic('light');
+        onPress();
+      }}
+      hitSlop={6}
+      style={({ pressed }) => [styles.episodeButton, pressed ? styles.pressed : null]}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+    >
+      <SText style={styles.episodeButtonText} numberOfLines={1}>{label}</SText>
+    </Pressable>
+  );
+}
 
 function Poster({ item, style }: { item: CinemaItem; style: object }) {
   if (isDisplayableCover(item.coverUrl)) {
@@ -32,6 +52,22 @@ function CinemaCardBase({ item, view, handlers }: { item: CinemaItem; view: 'lis
   const statusLabel = tx(item.status, statusEnglish(item.status));
   const categoryLabel = tx(item.category, item.category === 'Film' ? 'Movie' : 'Series');
   const meta = [item.year, categoryLabel, item.duration].filter(Boolean).join(' · ');
+  const progress = item.category === 'Dizi' ? readCinemaProgress(item) : undefined;
+  // Quick "+1": series being watched, or with progress that is not finished yet.
+  const canAdvance = item.category === 'Dizi' && item.status !== 'İzledim' && (item.status === 'İzliyorum' || Boolean(progress));
+  const progressLabel = progress ? formatCinemaProgress(progress, tx('B', 'E')) : '';
+  const progressBadge = progressLabel ? (
+    <View style={styles.progressBadge} accessibilityLabel={tx(`Son izlenen: ${progressLabel}`, `Last watched: ${progressLabel}`)}>
+      <SText style={styles.progressBadgeText}>{progressLabel}</SText>
+    </View>
+  ) : null;
+  const advanceButton = canAdvance ? (
+    <EpisodeButton
+      label={tx('+1 bölüm', '+1 ep')}
+      accessibilityLabel={tx(`${item.title}: sonraki bölümü izlendi işaretle`, `${item.title}: mark next episode watched`)}
+      onPress={() => handlers.onAdvanceEpisode(item.id)}
+    />
+  ) : null;
 
   if (view === 'grid') {
     return (
@@ -52,6 +88,12 @@ function CinemaCardBase({ item, view, handlers }: { item: CinemaItem; view: 'lis
         <View style={styles.tileBody}>
           <SText style={styles.tileTitle} numberOfLines={2}>{item.title}</SText>
           <SText style={styles.cardDim} numberOfLines={1}>{meta || categoryLabel}</SText>
+          {progressBadge || advanceButton ? (
+            <View style={styles.tileProgressRow}>
+              {progressBadge}
+              {advanceButton}
+            </View>
+          ) : null}
           <View style={styles.tileFoot}>
             <StatusPill status={item.status} label={statusLabel} onPress={() => handlers.onCycleStatus(item.id)} />
             <Pressable onPress={() => handlers.onMenu(item.id)} hitSlop={8} style={styles.cardMenuButton} accessibilityRole="button" accessibilityLabel={tx('İşlemler', 'Actions')}>
@@ -89,6 +131,8 @@ function CinemaCardBase({ item, view, handlers }: { item: CinemaItem; view: 'lis
         {genreText ? <SText style={styles.cardDim} numberOfLines={1}>{genreText}</SText> : null}
         <View style={styles.badgeRow}>
           <StatusPill status={item.status} label={statusLabel} onPress={() => handlers.onCycleStatus(item.id)} />
+          {progressBadge}
+          {advanceButton}
           {rating ? <View style={styles.badge}><SText style={styles.ratingText}>★ {rating}</SText></View> : null}
           {item.imdbRating ? <View style={styles.badge}><SText style={styles.badgeText}>IMDb {item.imdbRating}</SText></View> : null}
           {item.wouldRevisit ? <View style={styles.badge}><SText style={styles.badgeText}>{tx('Tekrar izlerim', 'Rewatch')}</SText></View> : null}

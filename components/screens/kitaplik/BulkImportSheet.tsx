@@ -15,6 +15,9 @@ import { AppInput } from '@/components/ui/AppInput';
 import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
+/** Picked import files larger than this are rejected before reading. */
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+
 type BulkImportSheetProps = {
   visible: boolean;
   onClose: () => void;
@@ -51,7 +54,20 @@ export function BulkImportSheet({ visible, onClose, onImport }: BulkImportSheetP
         multiple: false,
       });
       if (result.canceled || !result.assets[0]) return;
-      const content = await FileSystem.readAsStringAsync(result.assets[0].uri);
+      const asset = result.assets[0];
+      // Size cap before reading: a huge file would freeze the app (the picker size can be missing).
+      let size = typeof asset.size === 'number' ? asset.size : undefined;
+      if (size === undefined) {
+        const info = await FileSystem.getInfoAsync(asset.uri);
+        size = info.exists && typeof info.size === 'number' ? info.size : undefined;
+      }
+      if (size === undefined || size > MAX_IMPORT_FILE_BYTES) {
+        setError(size === undefined
+          ? tx('Dosyanın boyutu okunamadı; içeriği kopyalayıp “Panodan yapıştır” ile ekleyebilirsin.', 'Could not read the file size; copy its content and use “Paste” instead.')
+          : tx('Dosya çok büyük (en fazla 5 MB). Daha küçük bir dosya seç ya da listeyi parça parça yapıştır.', 'The file is too large (max 5 MB). Pick a smaller file or paste the list in parts.'));
+        return;
+      }
+      const content = await FileSystem.readAsStringAsync(asset.uri);
       setError('');
       setText(content);
     } catch {

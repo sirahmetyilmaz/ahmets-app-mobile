@@ -40,6 +40,8 @@ export interface CinemaItem {
   tmdbType?: 'movie' | 'tv';
   /** Optional IMDb id (tt…), set when added from OMDb search. */
   imdbId?: string;
+  /** Optional series episode progress; read it only through readCinemaProgress (validates). */
+  progress?: unknown;
 }
 
 /* ---------------- Normalization (keep identical to web) ---------------- */
@@ -214,6 +216,134 @@ export const nextCinemaStatus = (status: CinemaStatus): CinemaStatus => {
   if (status === 'İzleyeceğim') return 'İzliyorum';
   if (status === 'İzliyorum') return 'İzledim';
   return 'İzleyeceğim';
+};
+
+/* ---------------- Series episode progress — KEEP IDENTICAL to web cinemaModel.ts ---------------- */
+
+/**
+ * Optional `progress` on "Dizi" items: the last watched episode `{ season, episode }` plus the
+ * series totals from TMDb when known (`totalSeasons`, `totalEpisodes` = all seasons) and the
+ * episode count per season (`seasonEpisodes`, index = season - 1, 0 = unknown). It is only
+ * read through readCinemaProgress (an invalid stored value counts as "no progress" and is left
+ * untouched until the user sets a new one). Writing keeps unknown keys of the stored object.
+ */
+export const CINEMA_PROGRESS_MAX_SEASON = 99;
+export const CINEMA_PROGRESS_MAX_EPISODE = 9999;
+
+export type CinemaProgress = { season: number; episode: number; totalSeasons?: number; totalEpisodes?: number; seasonEpisodes?: number[] };
+type CinemaItemWithProgress = CinemaItem & { progress?: unknown };
+
+/** Positive whole number in 1..max (number or digit-only string); otherwise undefined. */
+export const normalizeProgressNumber = (value: unknown, max: number): number | undefined => {
+  const numeric = typeof value === 'number' ? value : typeof value === 'string' && /^\s*\d{1,6}\s*$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(numeric) && numeric >= 1 && numeric <= max ? numeric : undefined;
+};
+
+/** Valid per-season episode counts (<= 99 whole numbers 0..9999); anything else is undefined. */
+const normalizeSeasonEpisodes = (value: unknown): number[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0 || value.length > CINEMA_PROGRESS_MAX_SEASON) return undefined;
+  if (!value.every((entry) => typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry <= CINEMA_PROGRESS_MAX_EPISODE)) return undefined;
+  return value.slice() as number[];
+};
+
+export const readCinemaProgress = (item: unknown): CinemaProgress | undefined => {
+  if (!item || typeof item !== 'object') return undefined;
+  const raw = (item as { progress?: unknown }).progress;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const season = normalizeProgressNumber(source.season, CINEMA_PROGRESS_MAX_SEASON);
+  const episode = normalizeProgressNumber(source.episode, CINEMA_PROGRESS_MAX_EPISODE);
+  if (!season || !episode) return undefined;
+  const totalSeasons = normalizeProgressNumber(source.totalSeasons, CINEMA_PROGRESS_MAX_SEASON);
+  const totalEpisodes = normalizeProgressNumber(source.totalEpisodes, CINEMA_PROGRESS_MAX_EPISODE);
+  const seasonEpisodes = normalizeSeasonEpisodes(source.seasonEpisodes);
+  return {
+    season,
+    episode,
+    ...(totalSeasons ? { totalSeasons } : {}),
+    ...(totalEpisodes ? { totalEpisodes } : {}),
+    ...(seasonEpisodes ? { seasonEpisodes } : {}),
+  };
+};
+
+/** Builds `seasonEpisodes` from TMDb details (`[{ season, episodes }]`); undefined when nothing usable. */
+export const seasonEpisodesFromDetails = (details: { seasonEpisodes?: unknown } | null | undefined): number[] | undefined => {
+  const list = details?.seasonEpisodes;
+  if (!Array.isArray(list)) return undefined;
+  const counts: number[] = [];
+  list.forEach((entry) => {
+    const season = normalizeProgressNumber((entry as { season?: unknown } | null)?.season, CINEMA_PROGRESS_MAX_SEASON);
+    const episodes = normalizeProgressNumber((entry as { episodes?: unknown } | null)?.episodes, CINEMA_PROGRESS_MAX_EPISODE);
+    if (!season || !episodes) return;
+    while (counts.length < season) counts.push(0);
+    counts[season - 1] = episodes;
+  });
+  return counts.some((count) => count > 0) ? counts : undefined;
+};
+
+/** Known episode count of a season (1-based) or undefined. */
+export const knownSeasonEpisodes = (progress: CinemaProgress | undefined, season: number): number | undefined => {
+  const count = progress?.seasonEpisodes?.[season - 1];
+  return count && count > 0 ? count : undefined;
+};
+
+/** Whether a season after `season` exists (false only when it is known not to). */
+export const hasNextCinemaSeason = (progress: CinemaProgress | undefined, season = progress?.season ?? 0): boolean => {
+  if (!progress || season >= CINEMA_PROGRESS_MAX_SEASON) return false;
+  if (progress.totalSeasons) return season < progress.totalSeasons;
+  if (progress.seasonEpisodes) return (progress.seasonEpisodes[season] ?? 0) > 0;
+  return true;
+};
+
+/** "S2 · B5" (episodeLetter "E" for English). */
+export const formatCinemaProgress = (progress: CinemaProgress, episodeLetter = 'B') => `S${progress.season} · ${episodeLetter}${progress.episode}`;
+
+export type CinemaAdvance =
+  | { kind: 'next'; progress: CinemaProgress }
+  | { kind: 'finished' }
+  | { kind: 'limit' };
+
+/**
+ * "+1 episode". No progress yet -> S1 · B1. If the current season's count is known and the episode
+ * is at/after it: next season's first episode when a next season exists, otherwise "finished"
+ * (the last episode of the series). Unknown counts -> plain +1. "limit" at the sanity limits.
+ */
+export const advanceEpisodeProgress = (current?: CinemaProgress): CinemaAdvance => {
+  if (!current) return { kind: 'next', progress: { season: 1, episode: 1 } };
+  const count = knownSeasonEpisodes(current, current.season);
+  if (count && current.episode >= count) {
+    if (!hasNextCinemaSeason(current)) return { kind: 'finished' };
+    if (current.season >= CINEMA_PROGRESS_MAX_SEASON) return { kind: 'limit' };
+    return { kind: 'next', progress: { ...current, season: current.season + 1, episode: 1 } };
+  }
+  if (current.episode >= CINEMA_PROGRESS_MAX_EPISODE) return { kind: 'limit' };
+  return { kind: 'next', progress: { ...current, episode: current.episode + 1 } };
+};
+
+/** First episode of the next season. Null without progress, at the sanity limit or when no next season exists. */
+export const nextSeasonProgress = (current?: CinemaProgress): CinemaProgress | null => {
+  if (!current || !hasNextCinemaSeason(current)) return null;
+  return { ...current, season: current.season + 1, episode: 1 };
+};
+
+/**
+ * Sets the episode progress (undefined clears it). Setting progress on an "İzleyeceğim" item moves
+ * it to "İzliyorum" through applyCinemaStatusChange; other statuses are kept. Invalid values are
+ * rejected (item returned unchanged).
+ */
+export const applyCinemaProgress = (item: CinemaItem, progress: CinemaProgress | undefined, now = Date.now()): CinemaItem => {
+  const current = item as CinemaItemWithProgress;
+  if (!progress) {
+    if (current.progress === undefined) return item;
+    return { ...current, progress: undefined } as CinemaItem;
+  }
+  const valid = readCinemaProgress({ progress });
+  if (!valid) return item;
+  const stored = current.progress && typeof current.progress === 'object' && !Array.isArray(current.progress)
+    ? current.progress as Record<string, unknown>
+    : {};
+  const base = item.status === 'İzleyeceğim' ? applyCinemaStatusChange(item, 'İzliyorum', now) : item;
+  return { ...base, progress: { ...stored, ...valid } } as CinemaItem;
 };
 
 /* ---------------- Display helpers ---------------- */
@@ -596,6 +726,7 @@ export type CinemaTmdbDetails = {
   runtime?: number;
   seasons?: number;
   episodes?: number;
+  seasonEpisodes?: { season: number; episodes: number }[];
   episodeRuntime?: number;
   genres: string[];
   cast: { name: string; character?: string; profileUrl?: string }[];

@@ -148,6 +148,29 @@ export const styles = StyleSheet.create({
   ratingText: { color: kitaplikColors.rating },
   cardNote: { color: homeColors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 2 },
 
+  // --- Reading progress ---
+  progressBlock: { gap: 5, marginTop: 5 },
+  readingTrack: { height: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },
+  readingFill: { height: '100%', borderRadius: 999, backgroundColor: kitaplikColors.readingText },
+  progressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  progressText: { flexShrink: 1, color: homeColors.textSecondary, fontSize: 12, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  progressDoneText: { flexShrink: 1, color: kitaplikColors.doneText, fontSize: 12, fontWeight: '700' },
+  pageButton: {
+    minHeight: 30,
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: kitaplikColors.readingBorder,
+    backgroundColor: kitaplikColors.readingBg,
+  },
+  pageButtonDone: { borderColor: kitaplikColors.doneBorder, backgroundColor: kitaplikColors.doneBg },
+  pageButtonText: { color: kitaplikColors.readingText, fontSize: 12, fontWeight: '800' },
+  pageButtonDoneText: { color: kitaplikColors.doneText },
+  pageSheetBody: { gap: 10, paddingHorizontal: 8, paddingBottom: 6 },
+  pageSheetHint: { color: homeColors.textMuted, fontSize: 12.5, lineHeight: 18 },
+  pageSheetActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+
   // --- Sheets & modals ---
   modalBackdrop: { ...StyleSheet.absoluteFillObject },
   sheetOverlay: { flex: 1, justifyContent: 'flex-end', backgroundColor: homeColors.backdrop },

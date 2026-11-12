@@ -180,6 +180,30 @@ export const styles = StyleSheet.create({
   tileBody: { padding: 8, gap: 4 },
   tileTitle: { color: sinemaColors.textPrimary, fontSize: 13.5, fontWeight: '700', lineHeight: 18 },
   tileFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 4 },
+  tileProgressRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+
+  // --- Series episode progress ---
+  progressBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: sinemaColors.chipActiveBorder,
+    backgroundColor: sinemaColors.chipActive,
+  },
+  progressBadgeText: { color: sinemaColors.chipActiveText, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  episodeButton: {
+    minHeight: 30,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: sinemaColors.chipActiveBorder,
+    backgroundColor: sinemaColors.chip,
+  },
+  episodeButtonText: { color: sinemaColors.accent, fontSize: 12, fontWeight: '800' },
+  progressInput: { minHeight: 46, width: 84 },
+  progressInputsRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 },
 
   // --- Sheets ---
   modalBackdrop: { ...StyleSheet.absoluteFillObject },

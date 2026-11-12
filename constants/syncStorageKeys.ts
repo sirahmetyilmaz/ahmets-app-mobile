@@ -43,6 +43,14 @@ export const SYNC_STORAGE_KEYS = [
   '@OrtalamaApp:agno',
   '@TtsScreen:library',
   '@Wallet:holdings',
+  '@Money:state',
+  '@Habits:state',
+  '@Recipes:items',
+  '@Shopping:lists',
+  '@Reminders:state',
+  '@Travel:trips',
+  '@Gifts:state',
+  '@Settings:quickAccess',
 ] as const;
 
 export type SyncStorageKey = (typeof SYNC_STORAGE_KEYS)[number];

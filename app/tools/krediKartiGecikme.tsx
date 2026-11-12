@@ -63,7 +63,7 @@ export default function KrediKartiGecikmeScreen() {
             label={tx('Ödenmeyen anapara (TL)', 'Unpaid principal (TL)')}
             error={principal.error}
             placeholder={tx('Örn: 1.000', 'Ex: 1000')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={anapara}
             onChangeText={(text) => rate.setField('anapara', text)}
             editable={draft.hydrated}
@@ -83,7 +83,7 @@ export default function KrediKartiGecikmeScreen() {
             hint={tx('Faiz kademesini seçmek için; boşsa anapara kullanılır.', 'Used to pick the rate tier; principal is used if empty.')}
             error={statementDebt.error}
             placeholder={tx('Örn: 45.000', 'Ex: 45000')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={donemBorcu}
             onChangeText={(text) => rate.setField('donemBorcu', text.trim() ? text : undefined)}
             editable={draft.hydrated}

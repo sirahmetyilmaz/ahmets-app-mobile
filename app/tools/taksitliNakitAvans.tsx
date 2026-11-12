@@ -63,7 +63,7 @@ export default function TaksitliNakitAvansScreen() {
             label={tx('Nakit avans tutarı (TL)', 'Cash advance amount (TL)')}
             error={principal.error}
             placeholder={tx('Örn: 5.000', 'Ex: 5000')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={tutar}
             onChangeText={(text) => rate.setField('tutar', text)}
             editable={draft.hydrated}

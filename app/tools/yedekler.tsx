@@ -84,6 +84,8 @@ const PRE_RESTORE_LABEL: [string, string] = ['Geri yüklemeden önce alınan bul
 const DEVICE_SAFETY_LABEL: [string, string] = ['Geri yüklemeden önce alınan cihaz güvenlik yedeği', 'Device safety backup taken before a restore'];
 const RESTORE_LABEL: [string, string] = ['Yedekten geri yükleme', 'Restore from backup'];
 const IMPORT_LABEL: [string, string] = ['Dosyadan içe aktarma', 'Import from file'];
+/** JSON backup import cap (real backups are a few MB at most). */
+const MAX_BACKUP_IMPORT_BYTES = 20 * 1024 * 1024;
 
 const formatBackupReason = (reason: string, language: 'tr' | 'en' = 'tr'): string => {
   const pick = (pair: [string, string]) => (language === 'en' ? pair[1] : pair[0]);
@@ -349,6 +351,14 @@ export default function BackupsToolScreen() {
         multiple: false,
       });
       if (result.canceled || !result.assets[0]) return;
+      // Guard memory: a huge file would be read fully into a JS string before parsing.
+      const pickedSize = result.assets[0].size;
+      if (typeof pickedSize === 'number' && pickedSize > MAX_BACKUP_IMPORT_BYTES) {
+        throw new Error(tx(
+          `Dosya çok büyük (${(pickedSize / 1048576).toFixed(1)} MB). Yedek dosyası en fazla ${MAX_BACKUP_IMPORT_BYTES / 1048576} MB olabilir; doğru dosyayı seçtiğinden emin ol.`,
+          `The file is too large (${(pickedSize / 1048576).toFixed(1)} MB). A backup file can be at most ${MAX_BACKUP_IMPORT_BYTES / 1048576} MB; make sure you picked the right file.`,
+        ));
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(await FileSystem.readAsStringAsync(result.assets[0].uri));

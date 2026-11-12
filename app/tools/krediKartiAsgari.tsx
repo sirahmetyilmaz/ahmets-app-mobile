@@ -69,7 +69,7 @@ export default function KrediKartiAsgariScreen() {
             hint={tx('Ekstredeki toplam dönem borcu.', 'Total statement balance.')}
             error={debt.error}
             placeholder={tx('Örn: 15.000,50', 'Ex: 15000.50')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={donemBorcu}
             onChangeText={(text) => setField('donemBorcu', text)}
             editable={draft.hydrated}
@@ -82,7 +82,7 @@ export default function KrediKartiAsgariScreen() {
             )}
             error={limit.error}
             placeholder={tx('Örn: 120.000', 'Ex: 120000')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={kartLimiti}
             onChangeText={(text) => setField('kartLimiti', text)}
             editable={draft.hydrated}
@@ -92,7 +92,7 @@ export default function KrediKartiAsgariScreen() {
             hint={tx('Ödemeyi düşündüğün tutar; tabloya eklenir.', 'An amount you plan to pay; added to the table.')}
             error={custom.error}
             placeholder={tx('Örn: 5.000', 'Ex: 5000')}
-            keyboardType="decimal-pad"
+            amountDecimals={2} keyboardType="decimal-pad"
             value={ozelOdeme}
             onChangeText={(text) => setField('customPayment', text)}
             editable={draft.hydrated}

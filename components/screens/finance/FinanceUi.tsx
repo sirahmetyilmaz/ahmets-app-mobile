@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 
 import { formatIsoDateTr, type CardRateInfo, type RateTier } from '@/components/screens/finance/financeMath';
@@ -9,7 +9,7 @@ import { AppInput } from '@/components/ui/AppInput';
 import { uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
-import { formatNumberTr, formatTry } from '@/utils/numberFormat';
+import { formatAmountInput, formatNumberTr, formatTry } from '@/utils/numberFormat';
 import type { RateFetchStatus } from '@/utils/creditCardRates';
 
 type Tone = 'good' | 'warn' | 'bad' | 'accent' | 'info';
@@ -46,12 +46,45 @@ export function FinanceSection({
   );
 }
 
-export function Field({ label, hint, error, ...inputProps }: { label: string; hint?: string; error?: string } & TextInputProps) {
+/** `amountDecimals`: money / amount field — groups thousands with dots while typing ("1.250.000,50"). */
+export function Field({ label, hint, error, amountDecimals, ...inputProps }: { label: string; hint?: string; error?: string; amountDecimals?: number } & TextInputProps) {
+  const isAmount = amountDecimals !== undefined;
+  const onChangeText = inputProps.onChangeText;
+  const shownValue = isAmount && typeof inputProps.value === 'string' ? formatAmountInput(inputProps.value, amountDecimals) : inputProps.value;
+  // Amount fields re-format while typing; keep the caret where the user is editing instead of the end.
+  const selectionRef = useRef({ start: 0, end: 0 });
+  const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const handleAmountChange = (text: string) => {
+    if (!onChangeText) return;
+    const previous = typeof shownValue === 'string' ? shownValue : '';
+    const caretRaw = Math.max(0, Math.min(text.length, selectionRef.current.start + (text.length - previous.length)));
+    let significant = text.slice(0, caretRaw).replace(/[^\d,]/g, '').length;
+    if ((amountDecimals ?? 0) > 0 && text.endsWith('.') && caretRaw === text.length && !text.includes(',')) significant += 1;
+    const next = formatAmountInput(text, amountDecimals);
+    let position = 0;
+    let seen = 0;
+    while (position < next.length && seen < significant) {
+      if (/[\d,]/.test(next[position])) seen += 1;
+      position += 1;
+    }
+    onChangeText(next);
+    if (position < next.length) {
+      setForcedSelection({ start: position, end: position });
+      setTimeout(() => setForcedSelection(undefined), 60);
+    }
+  };
   return (
     <View style={fStyles.field}>
       <FText style={fStyles.fieldLabel}>{label}</FText>
       <AppInput
         {...inputProps}
+        value={shownValue}
+        onChangeText={isAmount && onChangeText ? handleAmountChange : onChangeText}
+        selection={isAmount ? forcedSelection : inputProps.selection}
+        onSelectionChange={(event) => {
+          selectionRef.current = event.nativeEvent.selection;
+          inputProps.onSelectionChange?.(event);
+        }}
         accessibilityLabel={inputProps.accessibilityLabel ?? label}
         style={[fStyles.input, error ? fStyles.inputError : null, inputProps.style]}
       />
