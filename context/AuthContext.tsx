@@ -746,8 +746,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hydrateLocalFromCloudIfNeeded(user.uid, { automatic: true }).catch((error) => {
           console.error('Ön plana dönüş senkron hatası:', error);
         });
-        // Medicine reminders are one-time per day: roll the window forward on every return.
-        scheduleCalendarNotificationRefresh();
       }
       if (state === 'background' || state === 'inactive') {
         clearScheduledSync();
@@ -760,7 +758,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       appStateSubscription.remove();
     };
-  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, runManagedSync, scheduleCalendarNotificationRefresh, user]);
+  }, [clearScheduledSync, hydrateLocalFromCloudIfNeeded, runManagedSync, user]);
+
+  // Su & İlaç: medicine doses are one-time notifications for the next days, so the window has to
+  // roll forward — at app start and on every return to the foreground, signed in or not (guests
+  // too). Only 'reminder-' notifications are touched; never asks for permission.
+  useEffect(() => {
+    const replan = () => {
+      void syncReminderNotificationsFromStorage().catch((error) => {
+        console.error('Su/ilaç hatırlatmaları yenilenemedi.', error);
+      });
+    };
+    replan();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') replan();
+    });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     if (!user) return;

@@ -52,7 +52,15 @@ const runSync = async (state: RemindersState, lang: Lang, requestPermission: boo
   const notifications = await loadNotificationsModule();
   if (!notifications) return 'unavailable';
 
-  const plan = planReminderNotifications(state, todayKey(), nowMinutes(), { lang, maxCount: MAX_PLANNED, dateWindowDays: DATE_WINDOW_DAYS });
+  // A one-time dose whose moment passed while planning (seconds-long race) cannot be scheduled; drop
+  // it here so the planned ids match what is really scheduled (otherwise every later sync would
+  // see a mismatch and cancel + re-create all reminders).
+  const plan = planReminderNotifications(state, todayKey(), nowMinutes(), { lang, maxCount: MAX_PLANNED, dateWindowDays: DATE_WINDOW_DAYS })
+    .filter((item) => {
+      if (item.kind !== 'date') return true;
+      const [year, month, day] = (item.date || todayKey()).split('-').map(Number);
+      return new Date(year, month - 1, day, item.hour, item.minute, 0, 0).getTime() > Date.now();
+    });
 
   let granted = false;
   try {
