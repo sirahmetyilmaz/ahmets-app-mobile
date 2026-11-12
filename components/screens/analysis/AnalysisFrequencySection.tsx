@@ -3,7 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { toLowerTr, type WordFrequency } from './analysisCore';
 import { analysisStyles as s, formatCount, formatDecimal } from './analysisStyles';
@@ -112,8 +112,8 @@ const styles = StyleSheet.create({
   wordCell: { flex: 1, gap: 4 },
   word: { color: homeColors.textPrimary, fontSize: 14 },
   barTrack: { height: 3, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.06)', overflow: 'hidden' },
-  barFill: { height: '100%', backgroundColor: 'rgba(99,169,255,0.7)' },
-  count: { minWidth: 36, textAlign: 'right', color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  barFill: { height: '100%', backgroundColor: 'rgba(242, 169, 59, 0.7)' },
+  count: { minWidth: 36, textAlign: 'right', color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   percent: { minWidth: 48, textAlign: 'right', color: homeColors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
-  more: { color: homeColors.accent, fontSize: 14, fontWeight: '700' },
+  more: { color: homeColors.accent, fontSize: 14, fontFamily: uiFonts.bold },
 });

@@ -5,6 +5,7 @@ import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View } from '
 import { AppButton } from '@/components/ui/AppButton';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
+import { uiColors, uiFonts } from '@/constants/uiTheme';
 import { formatShortCalendarDate } from '@/utils/calendar/dateUtils';
 import type { IcsImportPlan } from '@/utils/calendar/ics';
 import type { CalendarCollectionId, CustomEvent, EventNotification, EventReminder, FixedAnnualEvent } from '@/utils/calendar/types';
@@ -140,7 +141,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               <AppIconButton
                 onPress={() => setManageFixedEventsModalVisible(false)}
                 accessibilityLabel={tx('Kapat', 'Close')}
-                icon={<Ionicons name="close-circle" size={26} color="#8E8E93" />}
+                icon={<Ionicons name="close-circle" size={26} color={uiColors.textMuted} />}
               />
             </View>
             <Text style={styles.modalSubTitle}>{tx('Her yıl tekrarlanan özel günlerinizi buradan yönetebilirsiniz. 29 Şubat, artık olmayan yıllarda 28 Şubat\'ta görünür.', 'Manage your yearly recurring days here. 29 February shows on 28 February in non-leap years.')}</Text>
@@ -150,8 +151,8 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               variant="secondary"
               onPress={() => openFixedEventComposer('other')}
               style={styles.modernActionButton}
-              leftIcon={<Ionicons name="add" size={22} color="#34C759" />}
-              rightIcon={<Ionicons name="chevron-forward" size={20} color="#555" />}
+              leftIcon={<Ionicons name="add" size={22} color={uiColors.success} />}
+              rightIcon={<Ionicons name="chevron-forward" size={20} color={uiColors.textMuted} />}
             />
             <AppButton
               title={tx('Doğum Günü Ekle', 'Add Birthday')}
@@ -159,7 +160,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               style={styles.modernActionButton}
               onPress={() => openFixedEventComposer('birthday')}
               leftIcon={<Ionicons name="gift" size={22} color="#FFD700" />}
-              rightIcon={<Ionicons name="chevron-forward" size={20} color="#555" />}
+              rightIcon={<Ionicons name="chevron-forward" size={20} color={uiColors.textMuted} />}
             />
             <AppButton
               title={tx('Kendi Doğum Günüm', 'My Birthday')}
@@ -167,7 +168,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               style={styles.modernActionButton}
               onPress={() => openFixedEventComposer('myBirthday')}
               leftIcon={<Ionicons name="person" size={22} color="#FF69B4" />}
-              rightIcon={<Ionicons name="chevron-forward" size={20} color="#555" />}
+              rightIcon={<Ionicons name="chevron-forward" size={20} color={uiColors.textMuted} />}
             />
 
             <Text style={styles.sectionHeader}>{tx('Kayıtlı Tarihler', 'Saved Dates')}</Text>
@@ -193,19 +194,19 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                     <AppIconButton
                       onPress={() => handleEditFixedAnnualEvent(item)}
                       accessibilityLabel={tx('Sabit tarihi düzenle', 'Edit fixed date')}
-                      icon={<Ionicons name="pencil-outline" size={20} color="#4C91FF" />}
+                      icon={<Ionicons name="pencil-outline" size={20} color={'#F7C77A'} />}
                     />
                     <AppIconButton
                       onPress={() => handleDeleteFixedAnnualEvent(item.id, { confirm: true })}
                       accessibilityLabel={tx('Sabit tarihi sil', 'Delete fixed date')}
-                      icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />}
+                      icon={<Ionicons name="trash-outline" size={20} color={uiColors.danger} />}
                     />
                   </View>
                 </View>
               )}
               ListEmptyComponent={(
                 <View style={styles.emptyStateContainer}>
-                  <Ionicons name="calendar-outline" size={40} color="#444" />
+                  <Ionicons name="calendar-outline" size={40} color={uiColors.textMuted} />
                   <Text style={styles.emptyStateText}>{tx('Henüz eklenmiş sabit gün yok.', 'No fixed annual dates yet.')}</Text>
                 </View>
               )}
@@ -224,7 +225,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               <AppIconButton
                 onPress={() => setDatesArchiveModalVisible(false)}
                 accessibilityLabel={tx('Kapat', 'Close')}
-                icon={<Ionicons name="close-circle" size={26} color="#8E8E93" />}
+                icon={<Ionicons name="close-circle" size={26} color={uiColors.textMuted} />}
               />
             </View>
             <Text style={styles.modalSubTitle}>{tx('Özel günlerinizi ve etkinlik kayıtlarınızı buradan yönetebilirsiniz.', 'Manage your saved dates and events from here.')}</Text>
@@ -268,7 +269,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                         <Pressable
                           key={source}
                           onPress={() => setSpecialEditSource(source)}
-                          style={[localStyles.sourceChip, specialEditSource === source && localStyles.sourceChipActive]}
+                          style={({ pressed }) => [[localStyles.sourceChip, specialEditSource === source && localStyles.sourceChipActive], pressed ? { opacity: 0.7 } : null]}
                           accessibilityRole="button"
                           accessibilityState={{ selected: specialEditSource === source }}
                         >
@@ -293,7 +294,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                         <Pressable
                           key={`special-manager-${event.sourceId}`}
                           onPress={() => startEditSpecialEvent(event)}
-                          style={[localStyles.specialItem, specialEditSourceId === event.sourceId && localStyles.specialItemActive]}
+                          style={({ pressed }) => [[localStyles.specialItem, specialEditSourceId === event.sourceId && localStyles.specialItemActive], pressed ? { opacity: 0.7 } : null]}
                           accessibilityRole="button"
                           accessibilityLabel={`${event.title}, ${formatShortCalendarDate(event.date, language)}`}
                         >
@@ -361,9 +362,9 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                                 onEditCustomEvent(event.event);
                               }}
                               accessibilityLabel={tx('Etkinliği düzenle', 'Edit event')}
-                              icon={<Ionicons name="pencil-outline" size={20} color="#4C91FF" />}
+                              icon={<Ionicons name="pencil-outline" size={20} color={'#F7C77A'} />}
                             />
-                            <AppIconButton onPress={() => handleDeleteEvent(event.id, { confirm: true })} accessibilityLabel={tx('Etkinliği sil', 'Delete event')} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
+                            <AppIconButton onPress={() => handleDeleteEvent(event.id, { confirm: true })} accessibilityLabel={tx('Etkinliği sil', 'Delete event')} icon={<Ionicons name="trash-outline" size={20} color={uiColors.danger} />} />
                           </>
                         ) : (
                           <>
@@ -374,9 +375,9 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                                 handleEditFixedAnnualEvent({ id: event.id, title: event.rawTitle, month: event.fixedMonth, day: event.fixedDay, type: event.fixedType });
                               }}
                               accessibilityLabel={tx('Sabit tarihi düzenle', 'Edit fixed date')}
-                              icon={<Ionicons name="pencil-outline" size={20} color="#4C91FF" />}
+                              icon={<Ionicons name="pencil-outline" size={20} color={'#F7C77A'} />}
                             />
-                            <AppIconButton onPress={() => handleDeleteFixedAnnualEvent(event.id, { confirm: true })} accessibilityLabel={tx('Sabit tarihi sil', 'Delete fixed date')} icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />} />
+                            <AppIconButton onPress={() => handleDeleteFixedAnnualEvent(event.id, { confirm: true })} accessibilityLabel={tx('Sabit tarihi sil', 'Delete fixed date')} icon={<Ionicons name="trash-outline" size={20} color={uiColors.danger} />} />
                           </>
                         )}
                       </View>
@@ -385,7 +386,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                 </View>
               ) : (
                 <View style={styles.emptyStateContainer}>
-                  <Ionicons name="albums-outline" size={38} color="#444" />
+                  <Ionicons name="albums-outline" size={38} color={uiColors.textMuted} />
                   <Text style={styles.emptyStateText}>{tx('Henüz kayıtlı tarih yok.', 'No saved dates yet.')}</Text>
                 </View>
               )}
@@ -402,7 +403,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
               <AppIconButton
                 onPress={() => setAddFixedEventModalVisible(false)}
                 accessibilityLabel={tx('Kapat', 'Close')}
-                icon={<Ionicons name="close-circle" size={26} color="#8E8E93" />}
+                icon={<Ionicons name="close-circle" size={26} color={uiColors.textMuted} />}
               />
             </View>
 
@@ -461,7 +462,7 @@ export function TakvimManageModals(props: TakvimManageModalsProps) {
                   accessibilityRole="button"
                   accessibilityLabel={option.label}
                 >
-                  <Ionicons name={option.icon} size={20} color={seriesActionState?.mode === 'delete' ? '#FF8A80' : takvimColors.accent} />
+                  <Ionicons name={option.icon} size={20} color={seriesActionState?.mode === 'delete' ? uiColors.danger : takvimColors.accent} />
                   <Text style={localStyles.seriesOptionText}>{option.label}</Text>
                 </Pressable>
               ))}
@@ -529,19 +530,19 @@ const localStyles = StyleSheet.create({
   specialCard: {
     width: '100%',
     borderWidth: 1,
-    borderColor: '#243044',
+    borderColor: uiColors.border,
     borderRadius: 16,
     padding: 12,
-    backgroundColor: '#0B111B',
+    backgroundColor: uiColors.surface,
     marginTop: 10,
     marginBottom: 12,
   },
   specialHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  specialTitle: { color: '#F4F7FB', fontSize: 16, fontWeight: '800' },
-  specialSubtitle: { color: '#8F9AAA', fontSize: 12, marginTop: 4 },
+  specialTitle: { color: uiColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
+  specialSubtitle: { color: uiColors.textMuted, fontSize: 12, marginTop: 4 },
   manageButton: { minWidth: 86 },
   specialBody: { marginTop: 12 },
-  statusText: { color: '#B8F5D0', fontSize: 13, fontWeight: '700', marginBottom: 8 },
+  statusText: { color: '#B8F5D0', fontSize: 13, fontFamily: uiFonts.bold, marginBottom: 8 },
   statusTextError: { color: '#FFD5D8' },
   sourceRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
   sourceChip: {
@@ -551,20 +552,20 @@ const localStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#273244',
-    backgroundColor: '#121821',
+    borderColor: uiColors.border,
+    backgroundColor: uiColors.surfaceSecondary,
   },
-  sourceChipActive: { borderColor: '#4C91FF', backgroundColor: '#12305B' },
-  sourceChipText: { color: '#F4F7FB', fontWeight: '700' },
+  sourceChipActive: { borderColor: 'rgba(242, 169, 59, 0.45)', backgroundColor: uiColors.primarySoft },
+  sourceChipText: { color: uiColors.textPrimary, fontFamily: uiFonts.bold },
   specialList: { marginTop: 12, gap: 8 },
-  specialItem: { borderWidth: 1, borderColor: '#273244', backgroundColor: '#111720', borderRadius: 12, padding: 10 },
-  specialItemActive: { borderColor: '#4C91FF', backgroundColor: '#10294F' },
+  specialItem: { borderWidth: 1, borderColor: uiColors.border, backgroundColor: uiColors.surfaceSecondary, borderRadius: 12, padding: 10 },
+  specialItemActive: { borderColor: 'rgba(242, 169, 59, 0.45)', backgroundColor: uiColors.primarySoft },
   specialItemRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  specialItemTitle: { color: '#F4F7FB', fontWeight: '800' },
-  specialItemDate: { color: '#8F9AAA', fontSize: 12, marginTop: 3 },
-  specialItemSource: { fontSize: 12, fontWeight: '800' },
+  specialItemTitle: { color: uiColors.textPrimary, fontFamily: uiFonts.extrabold },
+  specialItemDate: { color: uiColors.textMuted, fontSize: 12, marginTop: 3 },
+  specialItemSource: { fontSize: 12, fontFamily: uiFonts.extrabold },
   centerText: { textAlign: 'center' },
-  dateSlash: { color: '#666', fontSize: 20, marginHorizontal: 10 },
+  dateSlash: { color: uiColors.textMuted, fontSize: 20, marginHorizontal: 10 },
   saveTop: { marginTop: 20 },
   seriesHint: { color: takvimColors.textMuted, fontSize: 13, textAlign: 'center', marginBottom: 12 },
   seriesOptions: { gap: 8 },
@@ -579,10 +580,10 @@ const localStyles = StyleSheet.create({
     borderColor: takvimColors.chipBorder,
     backgroundColor: takvimColors.chip,
   },
-  seriesOptionText: { flex: 1, color: takvimColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  seriesOptionText: { flex: 1, color: takvimColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   seriesFootnote: { color: takvimColors.textMuted, fontSize: 12, marginTop: 10 },
   importStats: { gap: 6, marginBottom: 6 },
-  importStat: { color: takvimColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  importStat: { color: takvimColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   importStatMuted: { color: takvimColors.textMuted, fontSize: 13 },
   importPreviewItem: { color: takvimColors.chipText, fontSize: 13 },
 });

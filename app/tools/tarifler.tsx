@@ -45,7 +45,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import type { StorageKey } from '@/utils/storage';
@@ -593,25 +593,25 @@ function AddToShoppingModal({ recipe, factor, tx, onClose, onDone }: { recipe: R
 
 const styles = StyleSheet.create({
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   card: { flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder, overflow: 'hidden' },
   cardMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10 },
   thumb: { width: 56, height: 56, borderRadius: uiRadius.md, backgroundColor: homeColors.surfaceSecondary },
   cardText: { flex: 1, minWidth: 0, gap: 3 },
-  cardTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  cardTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   tagsText: { color: homeColors.accentMuted, fontSize: 12 },
   favButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', marginRight: 4 },
   detailImage: { width: '100%', height: 200, borderRadius: uiRadius.lg, backgroundColor: homeColors.surfaceSecondary },
-  sectionTitle: { color: homeColors.primary, fontSize: 17, fontWeight: '700', marginTop: 4 },
+  sectionTitle: { color: homeColors.primary, fontSize: 17, fontFamily: uiFonts.bold, marginTop: 4 },
   ingredientRow: { flexDirection: 'row', gap: 8 },
-  ingredientHeading: { color: homeColors.textSecondary, fontSize: 13, fontWeight: '800', marginTop: 4 },
+  ingredientHeading: { color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.extrabold, marginTop: 4 },
   bullet: { color: homeColors.textMuted, fontSize: 15, lineHeight: 21 },
   ingredientText: { flex: 1, color: homeColors.textPrimary, fontSize: 15, lineHeight: 21 },
   ingredientNote: { color: homeColors.textMuted },
-  amount: { fontWeight: '800', fontVariant: ['tabular-nums'] },
+  amount: { fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   stepRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
   stepNumber: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: homeColors.chipActive, borderWidth: 1, borderColor: homeColors.chipActiveBorder },
-  stepNumberText: { color: homeColors.chipActiveText, fontSize: 12, fontWeight: '800' },
+  stepNumberText: { color: homeColors.chipActiveText, fontSize: 12, fontFamily: uiFonts.extrabold },
   stepText: { flex: 1, color: homeColors.textPrimary, fontSize: 15, lineHeight: 22 },
   multiline: { minHeight: 140 },
   multilineSmall: { minHeight: 80 },
@@ -621,7 +621,7 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, justifyContent: 'flex-end', paddingTop: 40, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '100%', borderTopLeftRadius: uiRadius.xl, borderTopRightRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingTop: 16, paddingBottom: 8 },
-  modalTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 20, fontWeight: '700' },
+  modalTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold },
   closeButton: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: homeColors.chip },
   modalContent: { gap: 12, paddingHorizontal: 18, paddingBottom: 32 },
 });

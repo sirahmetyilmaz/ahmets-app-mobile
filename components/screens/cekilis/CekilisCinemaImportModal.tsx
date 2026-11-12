@@ -6,7 +6,7 @@ import { CINEMA_STORAGE_KEY } from '@/components/screens/cekilis/cekilisState';
 import { ckColors } from '@/components/screens/cekilis/cekilisTheme';
 import { normalizeCinemaList } from '@/components/screens/sinema/cinemaModel';
 import { AppButton } from '@/components/ui/AppButton';
-import { uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { getStorageJson } from '@/utils/storage';
 
@@ -197,16 +197,16 @@ export function CekilisCinemaImportModal({ visible, existingKeys, onClose, onImp
 const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: ckColors.backdrop, justifyContent: 'center', padding: 16 },
   card: { backgroundColor: ckColors.surfaceRaised, borderRadius: 20, borderWidth: 1, borderColor: ckColors.border, padding: 16, gap: 12 },
-  title: { color: ckColors.textPrimary, fontSize: 19, fontWeight: '700' },
+  title: { color: ckColors.textPrimary, fontSize: 19, fontFamily: uiFonts.bold },
   hint: { color: ckColors.textMuted, fontSize: 13, lineHeight: 18 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chipScrollView: { flexGrow: 0 },
   chipScroll: { gap: 8, paddingRight: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, borderColor: ckColors.chipBorder, backgroundColor: ckColors.chip },
   chipActive: { backgroundColor: ckColors.chipActive, borderColor: ckColors.chipActiveBorder },
-  chipText: { color: ckColors.chipText, fontSize: 13, fontWeight: '700' },
+  chipText: { color: ckColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   chipTextActive: { color: ckColors.chipActiveText },
-  chipCount: { color: ckColors.textMuted, fontSize: 12, fontWeight: '700' },
+  chipCount: { color: ckColors.textMuted, fontSize: 12, fontFamily: uiFonts.bold },
   actions: { flexDirection: 'row', gap: 10 },
   flex1: { flex: 1, borderRadius: uiRadius.lg },
   pressed: { opacity: 0.7 },

@@ -1,3 +1,11 @@
+import {
+  Manrope_400Regular,
+  Manrope_500Medium,
+  Manrope_600SemiBold,
+  Manrope_700Bold,
+  Manrope_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/manrope';
 import { DarkTheme, ThemeProvider, type Theme } from '@react-navigation/native';
 import { isRunningInExpoGo } from 'expo';
 import { SplashScreen, Stack, useRootNavigationState, useRouter, useSegments, type Href } from 'expo-router'; // SplashScreen'i expo-router'dan import ediyoruz.
@@ -36,10 +44,10 @@ const AppDarkTheme: Theme = {
   ...DarkTheme,
   colors: {
     ...DarkTheme.colors,
-    background: '#000000',
-    card: '#1C1C1E',
+    background: uiColors.background,
+    card: uiColors.surface,
     primary: uiColors.primary,
-    text: '#FFFFFF',
+    text: uiColors.textPrimary,
     border: uiColors.border,
   },
 };
@@ -178,7 +186,7 @@ function RootNavigator() {
   }
 
   return (
-    <Stack screenOptions={{ contentStyle: { backgroundColor: '#000000' } }}>
+    <Stack screenOptions={{ contentStyle: { backgroundColor: uiColors.background } }}>
       <Stack.Screen name="auth" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="tools" options={{ headerShown: false }} />
@@ -189,6 +197,13 @@ function RootNavigator() {
 
 export default function RootLayout() {
   const updateCheckStartedRef = useRef(false);
+  const [fontsLoaded, fontError] = useFonts({
+    Manrope_400Regular,
+    Manrope_500Medium,
+    Manrope_600SemiBold,
+    Manrope_700Bold,
+    Manrope_800ExtraBold,
+  });
 
   // Splash safety net + update checks (run once after mount).
   useEffect(() => {
@@ -268,8 +283,14 @@ export default function RootLayout() {
     };
   }, []);
 
+  // Hold the tree (splash stays up, capped by the safety timer) until Manrope is ready.
+  // On a load error we still render with the system font rather than blocking the app.
+  if (!fontsLoaded && !fontError) {
+    return null;
+  }
+
   return (
-    <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#000000' }}>
+    <GestureHandlerRootView style={{ flex: 1, backgroundColor: uiColors.background }}>
       <LanguageProvider>
         <SplashHider />
         <AuthProvider>

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isRunningInExpoGo } from 'expo';
 
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
+import { dedupeManagedSpecialEvents } from '@/utils/calendar/dedupeSpecialEvents';
 import { CALENDAR_COLLECTIONS, type CalendarCollectionId } from '@/utils/calendar/types';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
 // AsyncStorage Anahtarları
@@ -121,7 +122,8 @@ export const buildDefaultManagedSpecialEvents = (): ManagedSpecialEvent[] => {
 
 export const upgradeManagedSpecialEventRules = (events: ManagedSpecialEvent[]): ManagedSpecialEvent[] => {
   const seedYear = new Date().getFullYear();
-  return events.map((event) => {
+  // Drop duplicate copies left by older sync merges.
+  return dedupeManagedSpecialEvents(events).map((event) => {
     if (typeof event.usesBuiltInRule === 'boolean') return event;
     const builtInEvent = resolveBuiltInSpecialDayForSourceId(event.sourceId, seedYear);
     if (!builtInEvent || builtInEvent.title !== event.title) return event;
@@ -387,7 +389,8 @@ export const formatChecklistRemainingTime = (item: WeeklyChecklistItem, language
     const value = Math.floor(remaining / unit.size);
     remaining -= value * unit.size;
     parts.push(`${value} ${value === 1 ? unit.singular : unit.plural}`);
-    if (parts.length === 3) break;
+    // Two units are precise enough ("7 ay 1 hafta") and keep the label on one line (same as the web).
+    if (parts.length === 2) break;
   }
 
   const label = parts.join(' ') || `1 ${language === 'en' ? 'minute' : 'dk'}`;

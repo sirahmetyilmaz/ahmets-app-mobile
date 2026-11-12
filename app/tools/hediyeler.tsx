@@ -41,7 +41,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { firebaseEnabled } from '@/firebaseConfig';
@@ -511,16 +511,16 @@ function AddBirthdayModal({ currentYear, busy, tx, onClose, onSave }: {
 
 const styles = StyleSheet.create({
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   rowMain: { flex: 1, minWidth: 0, gap: 2 },
   person: { borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   personOpen: { borderColor: homeColors.chipActiveBorder },
   personHead: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
-  personTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  personTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   personBody: { gap: 10, paddingHorizontal: 12, paddingBottom: 12 },
   idea: { gap: 4, paddingTop: 8, borderTopWidth: 1, borderTopColor: homeColors.border },
-  ideaTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
-  boughtTag: { color: homeColors.success, fontSize: 12, fontWeight: '800' },
+  ideaTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
+  boughtTag: { color: homeColors.success, fontSize: 12, fontFamily: uiFonts.extrabold },
   link: { color: homeColors.accent, fontSize: 12, textDecorationLine: 'underline' },
   ideaActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   history: { gap: 4, paddingTop: 8, borderTopWidth: 1, borderTopColor: homeColors.border },
@@ -529,5 +529,5 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

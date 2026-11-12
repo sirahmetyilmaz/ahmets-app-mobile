@@ -35,7 +35,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
@@ -246,7 +246,7 @@ export default function AlisverisScreen() {
                 accessibilityLabel={tx('Ekle', 'Add')}
                 hitSlop={4}
               >
-                <Ionicons name="add" size={24} color={uiColors.textPrimary} />
+                <Ionicons name="add" size={24} color={uiColors.onPrimary} />
               </Pressable>
             </View>
             <FText style={fStyles.mutedText}>{tx('Miktarı başa ya da sona yazabilirsin (“1,5 lt süt”, “limon 3”). Not için parantez: “ekmek (tam buğday)”.', 'Amount first or last (“1.5 lt milk”, “lemon 3”). Notes in brackets: “bread (whole wheat)”.')}</FText>
@@ -473,12 +473,12 @@ function ItemModal({ item, tx, english, onClose, onSave }: { item: ShoppingItem;
 
 const styles = StyleSheet.create({
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   addInput: { flex: 1, minWidth: 0 },
-  addButton: { width: 48, height: 48, borderRadius: uiRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: uiColors.primary },
+  addButton: { width: 46, height: 46, borderRadius: uiRadius.md, alignItems: 'center', justifyContent: 'center', backgroundColor: uiColors.primary },
   group: { gap: 6 },
-  groupTitle: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+  groupTitle: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, letterSpacing: 0.6, textTransform: 'uppercase' },
   doneGroup: { paddingTop: 10, borderTopWidth: 1, borderTopColor: homeColors.border },
   doneHead: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   item: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingLeft: 10, paddingRight: 4, borderRadius: uiRadius.md, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
@@ -486,10 +486,10 @@ const styles = StyleSheet.create({
   itemTextBox: { flex: 1, minWidth: 0, gap: 2 },
   itemText: { color: homeColors.textPrimary, fontSize: 15, lineHeight: 20 },
   itemTextDone: { color: homeColors.textMuted, textDecorationLine: 'line-through' },
-  itemAmount: { fontWeight: '800', fontVariant: ['tabular-nums'] },
+  itemAmount: { fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   listActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 4 },
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

@@ -11,7 +11,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { STACK_TOOLS, TAB_SCREEN_TOOLS } from '@/constants/quickTools';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { toggleFavorite, useQuickAccess } from '@/utils/quickAccess';
@@ -310,8 +310,8 @@ export default function AyarlarScreen() {
 const styles = StyleSheet.create({
   inner: { paddingBottom: 24 },
   card: { marginBottom: 16 },
-  cardTitle: { color: uiColors.textPrimary, fontSize: 17, fontWeight: '700', marginBottom: 6 },
-  subTitle: { color: uiColors.textPrimary, fontSize: 15, fontWeight: '700', marginTop: 16, marginBottom: 8 },
+  cardTitle: { color: uiColors.textPrimary, fontSize: 17, fontFamily: uiFonts.bold, marginBottom: 6 },
+  subTitle: { color: uiColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold, marginTop: 16, marginBottom: 8 },
   row: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -324,7 +324,7 @@ const styles = StyleSheet.create({
   },
   rowText: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
   rowAction: { flexShrink: 1, maxWidth: '100%' },
-  rowLabel: { color: uiColors.textPrimary, fontSize: 14, fontWeight: '600' },
+  rowLabel: { color: uiColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
   rowLabelDanger: { color: '#F0605D' },
   rowDesc: { color: uiColors.textSecondary, fontSize: 12, lineHeight: 17, marginTop: 2 },
   editBox: { gap: 8, paddingBottom: 8 },
@@ -333,7 +333,7 @@ const styles = StyleSheet.create({
   badge: { borderRadius: 999, paddingVertical: 5, paddingHorizontal: 10, borderWidth: 1, maxWidth: '100%' },
   badgeOk: { borderColor: 'rgba(63, 185, 124, 0.4)', backgroundColor: 'rgba(63, 185, 124, 0.12)' },
   badgeWarn: { borderColor: 'rgba(245, 173, 68, 0.4)', backgroundColor: 'rgba(245, 173, 68, 0.12)' },
-  badgeText: { color: uiColors.textPrimary, fontSize: 12, fontWeight: '700' },
+  badgeText: { color: uiColors.textPrimary, fontSize: 12, fontFamily: uiFonts.bold },
   verifyBox: {
     gap: 8,
     padding: 10,
@@ -357,5 +357,5 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 10,
   },
-  toolItemText: { flex: 1, minWidth: 0, color: uiColors.textPrimary, fontSize: 13, fontWeight: '600' },
+  toolItemText: { flex: 1, minWidth: 0, color: uiColors.textPrimary, fontSize: 13, fontFamily: uiFonts.semibold },
 });

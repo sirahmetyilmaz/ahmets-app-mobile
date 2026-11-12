@@ -4,7 +4,7 @@ import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } fro
 
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { haptic } from '@/utils/haptics';
 import { formatShortCalendarDate, getLocalDateString, parseDateKey } from '@/utils/calendar/dateUtils';
 import type { IcsImportPlan } from '@/utils/calendar/ics';
@@ -204,7 +204,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
       <View style={styles.topBar}>
         <Pressable
           onPress={() => setTopCalendarMenuOpen(true)}
-          style={styles.roundButton}
+          style={({ pressed }) => [styles.roundButton, pressed ? { opacity: 0.7 } : null]}
           accessibilityRole="button"
           accessibilityLabel={tx('Takvim menüsü: katmanlar, sabit tarihler, içe/dışa aktar', 'Calendar menu: layers, fixed dates, import/export')}
           hitSlop={4}
@@ -212,13 +212,13 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
           <Ionicons name="menu" size={22} color={takvimColors.textPrimary} />
         </Pressable>
         {showPeriodArrows ? (
-          <Pressable onPress={() => handleSwipe(-1)} style={styles.arrowButton} accessibilityRole="button" accessibilityLabel={tx('Önceki', 'Previous')} hitSlop={4}>
+          <Pressable onPress={() => handleSwipe(-1)} style={({ pressed }) => [styles.arrowButton, pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityLabel={tx('Önceki', 'Previous')} hitSlop={4}>
             <Ionicons name="chevron-back" size={22} color={takvimColors.textPrimary} />
           </Pressable>
         ) : null}
         <Text style={styles.title} numberOfLines={1} accessibilityRole="header" maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{headerTitle}</Text>
         {showPeriodArrows ? (
-          <Pressable onPress={() => handleSwipe(1)} style={styles.arrowButton} accessibilityRole="button" accessibilityLabel={tx('Sonraki', 'Next')} hitSlop={4}>
+          <Pressable onPress={() => handleSwipe(1)} style={({ pressed }) => [styles.arrowButton, pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityLabel={tx('Sonraki', 'Next')} hitSlop={4}>
             <Ionicons name="chevron-forward" size={22} color={takvimColors.textPrimary} />
           </Pressable>
         ) : null}
@@ -227,7 +227,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
             haptic('selection');
             jumpToToday();
           }}
-          style={styles.todayButton}
+          style={({ pressed }) => [styles.todayButton, pressed ? { opacity: 0.7 } : null]}
           accessibilityRole="button"
           accessibilityLabel={tx('Bugüne git', 'Go to today')}
           hitSlop={4}
@@ -246,7 +246,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
                 haptic('selection');
                 applyCalendarVisualMode(mode.key);
               }}
-              style={[styles.segmentItem, active && styles.segmentItemActive]}
+              style={({ pressed }) => [[styles.segmentItem, active && styles.segmentItemActive], pressed ? { opacity: 0.7 } : null]}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               accessibilityLabel={tx(mode.tr, mode.en)}
@@ -261,7 +261,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow} keyboardShouldPersistTaps="handled">
           <Pressable
             onPress={() => setActiveCollectionFilter('all')}
-            style={[styles.filterChip, activeCollectionFilter === 'all' && styles.filterChipActive]}
+            style={({ pressed }) => [[styles.filterChip, activeCollectionFilter === 'all' && styles.filterChipActive], pressed ? { opacity: 0.7 } : null]}
             accessibilityRole="button"
             accessibilityState={{ selected: activeCollectionFilter === 'all' }}
           >
@@ -273,7 +273,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
               <Pressable
                 key={collection.id}
                 onPress={() => setActiveCollectionFilter(active ? 'all' : collection.id)}
-                style={[styles.filterChip, active && { borderColor: collection.color, backgroundColor: `${collection.color}26` }]}
+                style={({ pressed }) => [[styles.filterChip, active && { borderColor: collection.color, backgroundColor: `${collection.color}26` }], pressed ? { opacity: 0.7 } : null]}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 accessibilityLabel={tx(`Yalnızca ${collection.labelTr}`, `Only ${collection.labelEn}`)}
@@ -444,7 +444,7 @@ export function TakvimScreenView(props: TakvimScreenViewProps) {
         accessibilityRole="button"
         accessibilityLabel={tx('Yeni etkinlik ekle', 'Add new event')}
       >
-        <Ionicons name="add" size={30} color="#FFFFFF" />
+        <Ionicons name="add" size={30} color={takvimColors.onPrimary} />
       </Pressable>
 
       <TakvimMenuSheet
@@ -584,7 +584,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: takvimColors.textPrimary,
     fontSize: 20,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   todayButton: {
     minHeight: 36,
@@ -600,7 +600,7 @@ const styles = StyleSheet.create({
   todayButtonText: {
     color: takvimColors.chipActiveText,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   segment: {
     flexDirection: 'row',
@@ -626,7 +626,7 @@ const styles = StyleSheet.create({
   segmentText: {
     color: takvimColors.chipText,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   segmentTextActive: {
     color: takvimColors.chipActiveText,
@@ -658,7 +658,7 @@ const styles = StyleSheet.create({
   filterChipText: {
     color: takvimColors.chipText,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   filterChipTextActive: {
     color: takvimColors.chipActiveText,
@@ -672,7 +672,7 @@ const styles = StyleSheet.create({
   dayHeaderTitle: {
     color: takvimColors.textPrimary,
     fontSize: 17,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   dayHeaderMeta: {
     color: takvimColors.textMuted,
@@ -693,7 +693,7 @@ const styles = StyleSheet.create({
   addInlineText: {
     color: takvimColors.chipActiveText,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   searchWrap: {
     flexDirection: 'row',
@@ -714,7 +714,7 @@ const styles = StyleSheet.create({
   agendaHeader: {
     color: takvimColors.accent,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginTop: 14,
     marginBottom: 6,
   },
@@ -743,7 +743,7 @@ const styles = StyleSheet.create({
   agendaTitle: {
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   agendaMeta: {
     color: takvimColors.textMuted,
@@ -762,7 +762,7 @@ const styles = StyleSheet.create({
   ongoingBadgeText: {
     color: takvimColors.successText,
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   emptyText: {
     color: takvimColors.textMuted,
@@ -793,7 +793,7 @@ const styles = StyleSheet.create({
   yearMonthTitle: {
     color: takvimColors.textPrimary,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginBottom: 4,
     marginLeft: 2,
   },
@@ -813,14 +813,14 @@ const styles = StyleSheet.create({
   yearDayText: {
     color: takvimColors.chipText,
     fontSize: 10,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   yearDayTextOutside: {
     color: 'transparent',
   },
   yearDayTextToday: {
     color: takvimColors.chipActiveText,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   yearDayDot: {
     width: 3,

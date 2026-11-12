@@ -244,37 +244,69 @@ export default function TakvimScreen() {
     void saveCalendarUiPrefs(next);
   }, [layerPrefs]);
 
+  // What each list looked like when it was last read from / written to storage. The save effects
+  // below only write when the list really changed, so opening Takvim never writes (or syncs) them.
+  // A stored value that cannot be read as a list is never overwritten (it may be recoverable).
+  const savedListJsonRef = useRef<Record<string, string>>({});
+  const unreadableListRef = useRef<Record<string, boolean>>({});
+  const markListLoaded = (key: string, value: unknown) => {
+    unreadableListRef.current[key] = false;
+    savedListJsonRef.current[key] = JSON.stringify(value);
+  };
+  const persistListIfChanged = async (key: typeof CUSTOM_EVENTS_KEY | typeof FIXED_ANNUAL_EVENTS_KEY | typeof SPECIAL_EVENTS_KEY, value: unknown) => {
+    if (unreadableListRef.current[key]) return;
+    const json = JSON.stringify(value);
+    if (savedListJsonRef.current[key] === json) return;
+    await setStorageJson(key, value);
+    savedListJsonRef.current[key] = json;
+  };
+
   useEffect(() => {
     const loadAllDataFromStorage = async () => {
       try {
         const storedEventsString = await getStorageItem(CUSTOM_EVENTS_KEY);
         if (storedEventsString) {
-          const storedEvents: CustomEvent[] = JSON.parse(storedEventsString);
-          setCustomEvents(normalizeEventList(Array.isArray(storedEvents) ? storedEvents : []));
+          const storedEvents: unknown = JSON.parse(storedEventsString);
+          if (!Array.isArray(storedEvents)) throw new Error('not a list');
+          const normalized = normalizeEventList(storedEvents as CustomEvent[]);
+          markListLoaded(CUSTOM_EVENTS_KEY, normalized);
+          setCustomEvents(normalized);
+        } else {
+          markListLoaded(CUSTOM_EVENTS_KEY, []);
         }
       } catch (e) {
+        unreadableListRef.current[CUSTOM_EVENTS_KEY] = true;
         console.error('Tek seferlik etkinlikler yüklenirken hata:', e);
       }
       try {
         const storedFixedEventsString = await getStorageItem(FIXED_ANNUAL_EVENTS_KEY);
         if (storedFixedEventsString) {
-          setFixedAnnualEvents(JSON.parse(storedFixedEventsString));
+          const storedFixed: unknown = JSON.parse(storedFixedEventsString);
+          if (!Array.isArray(storedFixed)) throw new Error('not a list');
+          markListLoaded(FIXED_ANNUAL_EVENTS_KEY, storedFixed);
+          setFixedAnnualEvents(storedFixed as FixedAnnualEvent[]);
+        } else {
+          markListLoaded(FIXED_ANNUAL_EVENTS_KEY, []);
         }
       } catch (e) {
+        unreadableListRef.current[FIXED_ANNUAL_EVENTS_KEY] = true;
         console.error('Sabit yıllık etkinlikler yüklenirken hata:', e);
       }
       try {
         const shouldMergeNewDefaults = await getStorageItem(SPECIAL_EVENTS_DEFAULT_MERGE_KEY) !== SPECIAL_EVENTS_DEFAULT_MERGE_VERSION;
         const storedSpecialEventsString = await getStorageItem(SPECIAL_EVENTS_KEY);
         if (storedSpecialEventsString !== null) {
-          const parsed = JSON.parse(storedSpecialEventsString);
-          const storedEvents = Array.isArray(parsed) ? parsed as ManagedSpecialEvent[] : [];
+          const parsed: unknown = JSON.parse(storedSpecialEventsString);
+          if (!Array.isArray(parsed)) throw new Error('not a list');
+          const storedEvents = parsed as ManagedSpecialEvent[];
           const events = upgradeManagedSpecialEventRules(storedEvents);
           const nextEvents = shouldMergeNewDefaults ? mergeNewDefaultManagedSpecialEvents(events) : events;
+          // One-off repair write (duplicate cleanup / rule upgrade / new defaults), only when needed.
           if (shouldMergeNewDefaults || JSON.stringify(events) !== JSON.stringify(storedEvents)) {
             await setStorageJson(SPECIAL_EVENTS_KEY, nextEvents);
             await setStorageItem(SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION);
           }
+          markListLoaded(SPECIAL_EVENTS_KEY, nextEvents);
           setManagedSpecialEvents(nextEvents);
         } else {
           const legacyOverridesString = await getStorageItem(BUILT_IN_SPECIAL_OVERRIDES_KEY);
@@ -287,14 +319,23 @@ export default function TakvimScreen() {
             if (shouldMergeNewDefaults) {
               await setStorageJson(SPECIAL_EVENTS_KEY, nextEvents);
               await setStorageItem(SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION);
+              markListLoaded(SPECIAL_EVENTS_KEY, nextEvents);
+            } else {
+              // Shown from the legacy overrides; written only after a real change.
+              markListLoaded(SPECIAL_EVENTS_KEY, nextEvents);
             }
             setManagedSpecialEvents(nextEvents);
           } else {
-            setManagedSpecialEvents(buildDefaultManagedSpecialEvents());
+            // Defaults are shown, not stored, until the user changes something.
+            const defaults = buildDefaultManagedSpecialEvents();
+            markListLoaded(SPECIAL_EVENTS_KEY, defaults);
+            setManagedSpecialEvents(defaults);
           }
         }
       } catch (e) {
         console.error('Özel gün ve haftalar yüklenirken hata:', e);
+        // Stored but unreadable: show the defaults, never write over the stored value.
+        unreadableListRef.current[SPECIAL_EVENTS_KEY] = true;
         setManagedSpecialEvents(buildDefaultManagedSpecialEvents());
       } finally {
         initialDataLoaded.current = true;
@@ -306,38 +347,27 @@ export default function TakvimScreen() {
 
   useEffect(() => {
     if (!initialDataLoaded.current) return;
-    const saveEvents = async () => {
-      try {
-        await setStorageJson(CUSTOM_EVENTS_KEY, customEvents);
-      } catch (e) {
-        console.error('Etkinlikler kaydedilirken hata oluştu:', e);
-      }
-    };
-    saveEvents();
+    persistListIfChanged(CUSTOM_EVENTS_KEY, customEvents).catch((e) => {
+      console.error('Etkinlikler kaydedilirken hata oluştu:', e);
+    });
+    // persistListIfChanged only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customEvents]);
 
   useEffect(() => {
     if (!initialDataLoaded.current) return;
-    const saveFixedAnnualEvents = async () => {
-      try {
-        await setStorageJson(FIXED_ANNUAL_EVENTS_KEY, fixedAnnualEvents);
-      } catch (e) {
-        console.error('Sabit yıllık etkinlikler kaydedilirken hata:', e);
-      }
-    };
-    saveFixedAnnualEvents();
+    persistListIfChanged(FIXED_ANNUAL_EVENTS_KEY, fixedAnnualEvents).catch((e) => {
+      console.error('Sabit yıllık etkinlikler kaydedilirken hata:', e);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fixedAnnualEvents]);
 
   useEffect(() => {
     if (!initialDataLoaded.current) return;
-    const saveManagedSpecialEvents = async () => {
-      try {
-        await setStorageJson(SPECIAL_EVENTS_KEY, managedSpecialEvents);
-      } catch (e) {
-        console.error('Özel gün ve haftalar kaydedilirken hata:', e);
-      }
-    };
-    saveManagedSpecialEvents();
+    persistListIfChanged(SPECIAL_EVENTS_KEY, managedSpecialEvents).catch((e) => {
+      console.error('Özel gün ve haftalar kaydedilirken hata:', e);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managedSpecialEvents]);
 
   const persistCustomEvents = useCallback(async (updater: (events: CustomEvent[]) => CustomEvent[]) => {

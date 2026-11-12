@@ -45,7 +45,7 @@ import { CsvImportModal } from '@/components/screens/money/CsvImportModal';
 import { CategoryChips } from '@/components/screens/money/MoneyUi';
 import { categoryName, withSubscriptionCharges, type MoneyCategory, type MoneySubscription } from '@/components/screens/money/moneyCore';
 import { AppButton } from '@/components/ui/AppButton';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { formatNumberTr, formatTry, parseIntegerStrict } from '@/utils/numberFormat';
 
@@ -362,7 +362,7 @@ export function DebtCardSection({ card, info, today, onEdit, onDelete, onChange,
           <FText style={[localStyles.heroValue, period.remaining > 0 && carry ? { color: homeColors.danger } : period.overpaid > 0 ? { color: homeColors.success } : null]}>{formatTry(period.remaining > 0 && carry ? carry.nextBalance : period.overpaid)}</FText>
           {period.remaining > 0 && carry ? (
             <FText style={fStyles.mutedText}>
-              {tx('Faiz + vergi ', 'Interest + tax ')}<FText style={{ color: homeColors.danger, fontWeight: '800' }}>{formatTry(carry.interest + carry.kkdf + carry.bsmv)}</FText>
+              {tx('Faiz + vergi ', 'Interest + tax ')}<FText style={{ color: homeColors.danger, fontFamily: uiFonts.extrabold }}>{formatTry(carry.interest + carry.kkdf + carry.bsmv)}</FText>
               {period.duePassed ? '' : tx(' (ödenmezse)', ' (if unpaid)')}
             </FText>
           ) : (
@@ -660,11 +660,11 @@ const localStyles = StyleSheet.create({
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
   hero: { gap: 8 },
   heroTile: { gap: 2, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
-  heroLabel: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
-  heroValue: { color: homeColors.textPrimary, fontSize: 24, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroLabel: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, letterSpacing: 0.6, textTransform: 'uppercase' },
+  heroValue: { color: homeColors.textPrimary, fontSize: 24, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   tileBad: { backgroundColor: homeColors.dangerSoft, borderColor: homeColors.overdueBorder },
   tileWarn: { backgroundColor: homeColors.warningSoft, borderColor: '#7A5A1A' },
   tileGood: { backgroundColor: homeColors.successSoft, borderColor: '#1F7A3D' },
@@ -675,7 +675,7 @@ const localStyles = StyleSheet.create({
   usageHigh: { backgroundColor: homeColors.warning },
   usageOver: { backgroundColor: homeColors.danger },
   periodRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  periodText: { flex: 1, textAlign: 'center', color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  periodText: { flex: 1, textAlign: 'center', color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   list: { gap: 8 },
   lineRow: {
     flexDirection: 'row',
@@ -690,8 +690,8 @@ const localStyles = StyleSheet.create({
     borderColor: homeColors.rowBorder,
   },
   lineMain: { flex: 1, gap: 2 },
-  lineTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '600' },
-  lineAmount: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  lineTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
+  lineAmount: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   formHead: { gap: 8 },
   dateButton: {
     flexDirection: 'row',
@@ -702,5 +702,5 @@ const localStyles = StyleSheet.create({
     borderRadius: uiRadius.md,
     backgroundColor: homeColors.surfaceSecondary,
   },
-  dateText: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '600' },
+  dateText: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.semibold },
 });

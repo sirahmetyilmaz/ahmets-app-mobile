@@ -7,7 +7,7 @@ import { QuickAccessSections } from '@/components/quickAccess/QuickAccessSection
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { DEFAULT_TAB_SLUGS, MAX_CUSTOM_TABS, STACK_TOOLS, TAB_SCREEN_TOOLS } from '@/constants/quickTools';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { toggleFavorite, useQuickAccess } from '@/utils/quickAccess';
 
@@ -125,12 +125,12 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: uiRadius.md,
-    backgroundColor: 'rgba(10, 111, 245, 0.14)',
+    backgroundColor: uiColors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
   settingsText: { flex: 1, minWidth: 0 },
-  settingsTitle: { color: uiColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  settingsTitle: { color: uiColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   settingsDesc: { color: uiColors.textSecondary, fontSize: 12, marginTop: 2 },
   toolGrid: {
     flexDirection: 'row',
@@ -154,8 +154,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   starBtn: {
-    width: 32,
-    height: 32,
+    width: 36,
+    height: 36,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -163,7 +163,7 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: uiRadius.md,
-    backgroundColor: 'rgba(10, 111, 245, 0.14)',
+    backgroundColor: uiColors.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 10,
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
   toolCardText: {
     color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
     lineHeight: 19,
   },
 });

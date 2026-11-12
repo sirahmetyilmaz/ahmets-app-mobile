@@ -3,7 +3,7 @@ import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import type { CalendarCollectionId } from '@/utils/calendar/types';
 import { CALENDAR_COLLECTIONS } from '@/utils/calendar/types';
 import type { CalendarLayerPrefs } from '@/utils/calendar/uiPrefs';
@@ -32,7 +32,7 @@ function LayerRow({ label, color, value, onChange }: { label: string; color?: st
       <Switch
         value={value}
         onValueChange={onChange}
-        trackColor={{ false: '#3A3A3C', true: takvimColors.selectedFill }}
+        trackColor={{ false: uiColors.border, true: takvimColors.selectedFill }}
         thumbColor="#FFFFFF"
         accessibilityLabel={label}
       />
@@ -137,7 +137,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#4A5568',
+    backgroundColor: '#3A4054',
     marginBottom: 6,
   },
   content: {
@@ -148,7 +148,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     color: takvimColors.textMuted,
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
     marginTop: 10,
@@ -186,7 +186,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   pressed: {
     opacity: 0.7,

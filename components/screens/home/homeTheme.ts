@@ -1,23 +1,23 @@
 import { uiColors } from '@/constants/uiTheme';
 
 /**
- * Home-screen palette: one navy accent family on top of the shared uiColors tokens.
- * Kept local so other screens are not affected.
+ * Home-screen palette: Safran accent family on top of the shared uiColors tokens.
+ * Used by several tool screens (habits, reminders…), not only home.
  */
 export const homeColors = {
   ...uiColors,
-  accent: '#8FB9FF',
-  accentMuted: '#9FB0CA',
-  panel: '#141C28',
-  panelBorder: '#243347',
-  row: '#1E2026',
-  rowBorder: '#2A2E37',
-  chip: '#1A2230',
-  chipBorder: '#2C3A4F',
-  chipText: '#B7C2D6',
-  chipActive: '#1D324D',
-  chipActiveBorder: '#5A92D6',
-  chipActiveText: '#E4F0FF',
+  accent: '#F7C77A',
+  accentMuted: '#B3A58E',
+  panel: '#191C25',
+  panelBorder: '#2B3040',
+  row: '#1E2230',
+  rowBorder: '#2B3040',
+  chip: '#222633',
+  chipBorder: '#323849',
+  chipText: '#C5C8D3',
+  chipActive: '#3A2F1E',
+  chipActiveBorder: '#F2A93B',
+  chipActiveText: '#FBE3BC',
   overdueRow: '#2E1F22',
   overdueBorder: '#8F3A3A',
   successSoft: '#1C3A2A',

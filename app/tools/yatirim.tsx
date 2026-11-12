@@ -39,7 +39,7 @@ import { homeColors } from '@/components/screens/home/homeTheme';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { formatNumberTr, formatTry, parseIntegerStrict, parseLocaleNumber } from '@/utils/numberFormat';
 
@@ -227,8 +227,9 @@ function GrowthChart({ rows, tx }: { rows: SavingsYearRow[]; tx: Tx }) {
   );
 }
 
-const CHART_DEPOSIT = '#2F7EF7';
-const CHART_INTEREST = '#22C55E';
+// Same series colours as the web chart: deposit = saffron accent, interest = success green.
+const CHART_DEPOSIT = uiColors.primary;
+const CHART_INTEREST = uiColors.success;
 
 function InflationField({ draft, update, error, tx, editable }: { draft: Draft; update: Update; error?: string; tx: Tx; editable: boolean }) {
   return (

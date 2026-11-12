@@ -9,7 +9,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import {
@@ -570,7 +570,7 @@ export default function ArsivScreen() {
         ) : null}
         {filtersActive && visibleStoredItems.length && !selectMode ? (
           <TouchableOpacity style={[styles.toolButton, styles.toolButtonDanger]} onPress={() => confirmDelete(visibleStoredItems, 'filter')} accessibilityRole="button">
-            <Ionicons name="trash-outline" size={15} color="#F6A6B2" />
+            <Ionicons name="trash-outline" size={15} color={uiColors.danger} />
             <Text style={[styles.toolButtonText, styles.toolButtonDangerText]}>{tx(`Filtredekileri sil (${visibleStoredItems.length})`, `Delete filtered (${visibleStoredItems.length})`)}</Text>
           </TouchableOpacity>
         ) : null}
@@ -617,7 +617,7 @@ export default function ArsivScreen() {
             <View style={styles.actionRow}>
               {restorable ? (
                 <TouchableOpacity style={styles.restoreButton} hitSlop={{ top: 4, bottom: 4 }} accessibilityRole="button" onPress={() => void restoreArchiveItem(item)}>
-                  <Ionicons name="arrow-undo-outline" size={14} color="#FFFFFF" />
+                  <Ionicons name="arrow-undo-outline" size={14} color={uiColors.onPrimary} />
                   <Text style={styles.restoreButtonText}>{tx('Geri Yükle', 'Restore')}</Text>
                 </TouchableOpacity>
               ) : null}
@@ -721,25 +721,25 @@ const styles = StyleSheet.create({
   },
   summaryPill: {
     flex: 1,
-    backgroundColor: '#141C28',
+    backgroundColor: uiColors.surface,
     borderRadius: uiRadius.lg,
     borderWidth: 1,
-    borderColor: '#243347',
+    borderColor: uiColors.border,
     paddingVertical: 10,
     paddingHorizontal: 12,
   },
   summaryValue: {
     color: uiColors.textPrimary,
     fontSize: 20,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   summaryTotal: {
     color: uiColors.textMuted,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   summaryLabel: {
-    color: '#9FB0CA',
+    color: uiColors.textSecondary,
     fontSize: 11,
     marginTop: 2,
   },
@@ -755,7 +755,7 @@ const styles = StyleSheet.create({
   filterLabel: {
     color: uiColors.textSecondary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     marginBottom: 6,
   },
   resultRow: {
@@ -774,7 +774,7 @@ const styles = StyleSheet.create({
   clearText: {
     color: uiColors.primary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   emptyBox: {
     alignItems: 'center',
@@ -788,23 +788,23 @@ const styles = StyleSheet.create({
     gap: 6,
     minHeight: 34,
     borderWidth: 1,
-    borderColor: '#2C3A4F',
+    borderColor: '#323849',
     borderRadius: 999,
     paddingLeft: 12,
     paddingRight: 6,
-    backgroundColor: '#1A2230',
+    backgroundColor: uiColors.surfaceSecondary,
   },
   chipActive: {
-    backgroundColor: '#1D324D',
-    borderColor: '#5A92D6',
+    backgroundColor: uiColors.primarySoft,
+    borderColor: 'rgba(242, 169, 59, 0.45)',
   },
   chipText: {
-    color: '#B7C2D6',
+    color: '#C5C8D3',
     fontSize: 12,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   chipTextActive: {
-    color: '#E4F0FF',
+    color: uiColors.textPrimary,
   },
   chipCount: {
     minWidth: 22,
@@ -817,9 +817,9 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.18)',
   },
   chipCountText: {
-    color: '#B7C2D6',
+    color: '#C5C8D3',
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     lineHeight: 18,
   },
   toolsRow: {
@@ -843,14 +843,14 @@ const styles = StyleSheet.create({
   toolButtonText: {
     color: uiColors.textSecondary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   toolButtonDanger: {
-    borderColor: '#A43D4E',
+    borderColor: 'rgba(255, 107, 107, 0.45)',
     backgroundColor: '#3A1F23',
   },
   toolButtonDangerText: {
-    color: '#F6A6B2',
+    color: uiColors.danger,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -860,23 +860,23 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   sectionHeaderText: {
-    color: '#9FB0CA',
+    color: uiColors.textSecondary,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   sectionHeaderCount: {
     color: uiColors.textMuted,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   itemCard: {
     marginBottom: 10,
   },
   itemCardSelected: {
     borderColor: uiColors.primary,
-    backgroundColor: '#10213B',
+    backgroundColor: uiColors.primarySoft,
   },
   itemTop: {
     flexDirection: 'row',
@@ -891,7 +891,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   badges: {
     flexDirection: 'row',
@@ -909,13 +909,13 @@ const styles = StyleSheet.create({
   badgeText: {
     color: uiColors.textSecondary,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   badgeSource: {
-    backgroundColor: '#1A2230',
+    backgroundColor: uiColors.surfaceSecondary,
   },
   badgeSourceText: {
-    color: '#CFE0FB',
+    color: uiColors.textSecondary,
   },
   badgeLive: {
     backgroundColor: '#1C3A2A',
@@ -950,9 +950,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   restoreButtonText: {
-    color: '#FFFFFF',
+    color: uiColors.onPrimary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   secondaryButton: {
     flexDirection: 'row',
@@ -966,7 +966,7 @@ const styles = StyleSheet.create({
   secondaryButtonText: {
     color: uiColors.textPrimary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   deleteButton: {
     minHeight: 40,
@@ -975,12 +975,12 @@ const styles = StyleSheet.create({
     borderRadius: uiRadius.md,
     paddingHorizontal: 12,
     borderWidth: 1,
-    borderColor: '#A43D4E',
+    borderColor: 'rgba(255, 107, 107, 0.45)',
   },
   deleteButtonText: {
-    color: '#F6A6B2',
+    color: uiColors.danger,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   emptyText: {
     color: uiColors.textSecondary,
@@ -998,7 +998,7 @@ const styles = StyleSheet.create({
     padding: 10,
     borderRadius: uiRadius.xl,
     borderWidth: 1,
-    borderColor: '#33343A',
+    borderColor: uiColors.border,
     backgroundColor: uiColors.surfaceRaised,
     elevation: 8,
   },
@@ -1006,7 +1006,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   selectionButton: {
     flexDirection: 'row',
@@ -1023,7 +1023,7 @@ const styles = StyleSheet.create({
   selectionButtonText: {
     color: '#FFFFFF',
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   disabled: {
     opacity: 0.5,

@@ -35,7 +35,7 @@ import { useNativeSpeech } from '@/components/screens/tts/useNativeSpeech';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import { getStorageItem, setStorageItem, setStorageJson, subscribeToCloudDataUpdates } from '@/utils/storage';
@@ -974,7 +974,7 @@ export default function TtsScreen() {
       accessibilityLabel={label}
       style={({ pressed }) => [styles.chip, options.primary ? styles.chipPrimary : null, options.disabled ? styles.disabled : null, pressed ? styles.pressed : null]}
     >
-      <Ionicons name={icon} size={16} color={options.primary ? '#FFFFFF' : options.danger ? homeColors.dangerText : homeColors.chipText} />
+      <Ionicons name={icon} size={16} color={options.primary ? uiColors.onPrimary : options.danger ? homeColors.dangerText : homeColors.chipText} />
       <Text style={[styles.chipText, options.primary ? styles.chipTextPrimary : null]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{label}</Text>
     </Pressable>
   );
@@ -1170,8 +1170,8 @@ const styles = StyleSheet.create({
     backgroundColor: homeColors.chip,
   },
   chipPrimary: { backgroundColor: homeColors.primary, borderColor: homeColors.primary },
-  chipText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700' },
-  chipTextPrimary: { color: '#FFFFFF' },
+  chipText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
+  chipTextPrimary: { color: uiColors.onPrimary },
   loadError: {
     marginHorizontal: HOME_GUTTER,
     marginBottom: 8,
@@ -1203,7 +1203,7 @@ const styles = StyleSheet.create({
     backgroundColor: homeColors.warningSoft,
   },
   hintText: { flex: 1, color: homeColors.warningText, fontSize: 12 },
-  hintAction: { color: homeColors.accent, fontSize: 13, fontWeight: '800' },
+  hintAction: { color: homeColors.accent, fontSize: 13, fontFamily: uiFonts.extrabold },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.7 },
 });

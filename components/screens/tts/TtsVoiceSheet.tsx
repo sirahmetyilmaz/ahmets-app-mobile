@@ -4,7 +4,7 @@ import { FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, View } from '
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { getLanguageLabel, getVoicesForLanguage, langBase, type TextLanguage, type VoiceOption } from './ttsCore';
 
@@ -72,7 +72,7 @@ export function TtsVoiceSheet({ visible, onClose, voices, selectedId, effectiveI
         <View style={[styles.sheet, { paddingBottom: 12 + insets.bottom }]}>
           <View style={styles.header}>
             <Text style={styles.title} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{tx('Ses seçimi', 'Voice')}</Text>
-            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Kapat', 'Close')} style={styles.closeButton}>
+            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Kapat', 'Close')} style={({ pressed }) => [styles.closeButton, pressed ? { opacity: 0.7 } : null]}>
               <Ionicons name="close" size={24} color={homeColors.textPrimary} />
             </Pressable>
           </View>
@@ -107,7 +107,7 @@ export function TtsVoiceSheet({ visible, onClose, voices, selectedId, effectiveI
               return (
                 <View style={[styles.row, active ? styles.rowActive : null]}>
                   <Pressable
-                    style={styles.rowPick}
+                    style={({ pressed }) => [styles.rowPick, pressed ? { opacity: 0.7 } : null]}
                     onPress={() => onSelect(item.id)}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: active }}
@@ -156,7 +156,7 @@ const styles = StyleSheet.create({
     borderColor: homeColors.border,
   },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48 },
-  title: { color: homeColors.textPrimary, fontSize: 19, fontWeight: '700' },
+  title: { color: homeColors.textPrimary, fontSize: 19, fontFamily: uiFonts.bold },
   closeButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   chipScroll: { flexGrow: 0, marginBottom: 10 },
   chipRow: { gap: 8, paddingRight: 8 },
@@ -172,9 +172,9 @@ const styles = StyleSheet.create({
     backgroundColor: homeColors.chip,
   },
   chipActive: { backgroundColor: homeColors.chipActive, borderColor: homeColors.chipActiveBorder },
-  chipText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700' },
+  chipText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   chipTextActive: { color: homeColors.chipActiveText },
-  chipCount: { color: homeColors.textMuted, fontSize: 12, fontWeight: '700' },
+  chipCount: { color: homeColors.textMuted, fontSize: 12, fontFamily: uiFonts.bold },
   list: { flexGrow: 0 },
   listContent: { gap: 8, paddingBottom: 8 },
   row: {
@@ -192,7 +192,7 @@ const styles = StyleSheet.create({
   rowActive: { borderColor: homeColors.chipActiveBorder, backgroundColor: homeColors.chipActive },
   rowPick: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 },
   rowText: { flex: 1, gap: 2 },
-  rowTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  rowTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   rowMeta: { color: homeColors.textSecondary, fontSize: 12 },
   previewButton: {
     width: 40,

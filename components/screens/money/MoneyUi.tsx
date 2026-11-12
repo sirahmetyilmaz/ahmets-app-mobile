@@ -6,7 +6,7 @@ import DateTimePickerModal from 'react-native-modal-datetime-picker';
 import { Chip, ChipRow, FText, fStyles } from '@/components/screens/finance/FinanceUi';
 import { cardMethod, isIsoDate, methodCardId, resolveCategory, todayIsoLocal, type MoneyCategory, type MoneyKind, type PayMethod } from '@/components/screens/money/moneyCore';
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 const isoToDate = (iso: string) => {
@@ -118,12 +118,12 @@ export function MethodChips({ value, cards, onChange, label, allowCards = true }
 
 export const moneyStyles = StyleSheet.create({
   monthRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  monthText: { flex: 1, textAlign: 'center', color: homeColors.textPrimary, fontSize: 16, fontWeight: '700' },
+  monthText: { flex: 1, textAlign: 'center', color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.bold },
   row: { gap: 6, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   rowTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   rowMain: { flex: 1, gap: 2, minWidth: 0 },
-  rowTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '600' },
-  rowAmount: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  rowTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
+  rowAmount: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   rowActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   muted: { opacity: 0.7 },
   barHead: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 },
@@ -136,8 +136,8 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   card: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   content: { gap: 12, padding: 18 },
-  title: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  title: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
   dateRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dateButton: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 12, borderRadius: uiRadius.md, backgroundColor: homeColors.surfaceSecondary },
-  dateText: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '600' },
+  dateText: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.semibold },
 });

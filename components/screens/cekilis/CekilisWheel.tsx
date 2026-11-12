@@ -11,7 +11,7 @@ import {
   type CekilisCandidate,
 } from '@/components/screens/cekilis/cekilisCore';
 import { ckColors } from '@/components/screens/cekilis/cekilisTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 const point = (center: number, radius: number, angle: number) => {
   const radian = ((angle - 90) * Math.PI) / 180;
@@ -46,7 +46,7 @@ const WheelFace = memo(function WheelFace({ candidates, size, highlightKey }: Fa
 
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <Circle cx={center} cy={center} r={outer + 6} fill="#0d1118" stroke="rgba(255,255,255,0.14)" strokeWidth={2} />
+      <Circle cx={center} cy={center} r={outer + 6} fill={uiColors.background} stroke="rgba(255,255,255,0.14)" strokeWidth={2} />
       {candidates.map((candidate, index) => {
         const slice = slices[index];
         const color = getWheelSliceColor(index, count);
@@ -82,7 +82,7 @@ const WheelFace = memo(function WheelFace({ candidates, size, highlightKey }: Fa
           return <Circle key={`peg-${index}`} cx={peg.x} cy={peg.y} r={count > 36 ? 1.8 : 2.6} fill="#e8edf5" />;
         })
         : null}
-      <Circle cx={center} cy={center} r={inner + 6} fill="#0d1118" stroke="rgba(255,255,255,0.16)" strokeWidth={2} />
+      <Circle cx={center} cy={center} r={inner + 6} fill={uiColors.background} stroke="rgba(255,255,255,0.16)" strokeWidth={2} />
     </Svg>
   );
 });
@@ -173,9 +173,9 @@ const styles = StyleSheet.create({
     borderWidth: 3,
     borderColor: 'rgba(255,255,255,0.85)',
   },
-  hubDisabled: { backgroundColor: '#30425f' },
+  hubDisabled: { backgroundColor: ckColors.winnerBorder },
   hubPressed: { transform: [{ scale: 0.96 }] },
-  hubText: { color: '#fff', fontSize: 12, fontWeight: '900', letterSpacing: 0.8 },
+  hubText: { color: uiColors.onPrimary, fontSize: 12, fontFamily: uiFonts.extrabold, letterSpacing: 0.8 },
   ticker: {
     alignSelf: 'stretch',
     minHeight: 50,
@@ -190,7 +190,7 @@ const styles = StyleSheet.create({
   },
   tickerLive: { borderColor: ckColors.chipActiveBorder, backgroundColor: ckColors.chipActive },
   tickerWinner: { borderColor: ckColors.winnerBorder, backgroundColor: ckColors.winnerSoft },
-  tickerText: { color: ckColors.textSecondary, fontSize: 16, fontWeight: '700' },
-  tickerTextStrong: { color: ckColors.textPrimary, fontSize: 20, fontWeight: '800' },
+  tickerText: { color: ckColors.textSecondary, fontSize: 16, fontFamily: uiFonts.bold },
+  tickerTextStrong: { color: ckColors.textPrimary, fontSize: 20, fontFamily: uiFonts.extrabold },
   tickerTextWinner: { color: ckColors.winnerText },
 });

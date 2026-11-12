@@ -114,7 +114,7 @@ function UpcomingEventsComponent({ events, todayDateKey, language, tx, onOpenDat
               <Pressable
                 key={filter}
                 onPress={() => setActiveFilter(filter)}
-                style={[styles.chip, isActive ? styles.chipActive : null]}
+                style={({ pressed }) => [[styles.chip, isActive ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
                 accessibilityRole="button"
                 accessibilityLabel={label}
                 accessibilityState={{ selected: isActive }}

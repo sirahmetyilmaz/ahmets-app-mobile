@@ -284,8 +284,14 @@ export const hashStorageValue = (value?: string) =>
 
 const getMergeItemId = (item: unknown) => {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-  const id = (item as Record<string, unknown>).id;
-  return typeof id === 'string' || typeof id === 'number' ? String(id) : null;
+  const record = item as Record<string, unknown>;
+  const id = record.id;
+  if (typeof id === 'string' || typeof id === 'number') return String(id);
+  // Special days (@TakvimScreen:specialEvents) have no `id` but a stable `sourceId`, plus an
+  // `updatedAt` that differs per device. Matching them by content duplicated the whole list on
+  // every conflict, so they are matched by sourceId (prefixed so it never collides with an id).
+  const sourceId = record.sourceId;
+  return typeof sourceId === 'string' && sourceId ? `source:${sourceId}` : null;
 };
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>

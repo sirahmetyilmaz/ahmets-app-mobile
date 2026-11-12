@@ -7,7 +7,7 @@ import { AppCard } from '@/components/ui/AppCard';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 
@@ -191,15 +191,15 @@ const styles = StyleSheet.create({
   languageChipText: {
     color: uiColors.textSecondary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   languageChipTextActive: {
-    color: '#FFFFFF',
+    color: uiColors.onPrimary,
   },
   title: {
     color: uiColors.textPrimary,
     fontSize: 28,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     marginBottom: 8,
   },
   subtitle: {
@@ -226,6 +226,6 @@ const styles = StyleSheet.create({
   linkText: {
     color: uiColors.primary,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
 });

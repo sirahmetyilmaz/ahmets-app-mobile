@@ -4,7 +4,7 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { AppIconButton } from '@/components/ui/AppIconButton';
-import { uiColors, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiFonts, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 interface AppHeaderProps {
@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
   title: {
     color: uiColors.textPrimary,
     fontSize: 30,
-    fontWeight: '700',
+    fontFamily: uiFonts.extrabold,
   },
   titleWithIcon: {
     marginLeft: 10,
@@ -118,5 +118,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: uiColors.textMuted,
     fontSize: 14,
+    fontFamily: uiFonts.regular,
   },
 });

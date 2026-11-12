@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native';
 
 import { HOME_GUTTER, homeColors } from '@/components/screens/home/homeTheme';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 
 export const READABILITY_COLORS: Record<string, string> = {
   great: '#4ADE80',
@@ -36,15 +36,15 @@ export const analysisStyles = StyleSheet.create({
     backgroundColor: homeColors.surface,
   },
   cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 36 },
-  cardTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 18, fontWeight: '700' },
+  cardTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 18, fontFamily: uiFonts.bold },
   help: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: chipBase,
   chipActive: { backgroundColor: homeColors.chipActive, borderColor: homeColors.chipActiveBorder },
-  chipText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700' },
+  chipText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   chipTextActive: { color: homeColors.chipActiveText },
   primaryChip: { ...chipBase, backgroundColor: homeColors.primary, borderColor: homeColors.primary },
-  primaryChipText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  primaryChipText: { color: uiColors.onPrimary, fontSize: 13, fontFamily: uiFonts.bold },
   input: {
     minHeight: 44,
     paddingHorizontal: 12,

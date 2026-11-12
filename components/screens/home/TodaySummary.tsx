@@ -51,7 +51,8 @@ type Props = {
   onOpenDate: (date: string) => void;
 };
 
-const MAX_TODAY_ITEMS = 6;
+/** Rows shown in the Bugün card before "Tümünü göster" (overdue items come first, like the web's 3-row preview). */
+const MAX_TODAY_ITEMS = 4;
 const NO_DURATION = '';
 
 const getEventIcon = (kind: TodaySpecialEvent['kind']): keyof typeof Ionicons.glyphMap => {
@@ -84,6 +85,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDuration, setEditingDuration] = useState<number | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [showAllToday, setShowAllToday] = useState(false);
   const editingIdRef = useRef<string | null>(null);
   useEffect(() => {
     editingIdRef.current = editingId;
@@ -155,15 +157,16 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
     });
     return merged;
   }, [focusItems, overdueItems]);
-  const shownItems = todayItems.slice(0, MAX_TODAY_ITEMS);
+  const shownItems = showAllToday ? todayItems : todayItems.slice(0, MAX_TODAY_ITEMS);
   const hiddenItems = todayItems.length - shownItems.length;
+  const openTodayCount = todayItems.filter((item) => !item.done).length;
   const showCustomDuration = Boolean(editingId) && !durationTouched && Boolean(editingDuration) && !getChecklistDurationPresetId(editingDuration);
 
   return (
     <AppCard style={styles.card}>
       <View style={styles.sectionHeaderRow}>
         <HText style={styles.sectionTitle} accessibilityRole="header">{tx('Bugün', 'Today')}</HText>
-        {todayItems.length > 0 ? <HText style={styles.countBadge}>{todayItems.length}</HText> : null}
+        {openTodayCount > 0 ? <HText style={styles.countBadge}>{openTodayCount}</HText> : null}
       </View>
 
       <View style={styles.inlineInputRow}>
@@ -190,7 +193,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
       </View>
       <View style={styles.composerMetaRow}>
         <Pressable
-          style={styles.disclosureRow}
+          style={({ pressed }) => [styles.disclosureRow, pressed ? { opacity: 0.7 } : null]}
           onPress={() => setDetailsOpen((open) => !open)}
           accessibilityRole="button"
           accessibilityState={{ expanded: detailsOpen }}
@@ -200,7 +203,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
           <HText style={styles.disclosureText}>{tx('Detay', 'Details')}</HText>
         </Pressable>
         {editingId ? (
-          <Pressable style={styles.smallButton} onPress={() => { reset(); setDetailsOpen(false); }} accessibilityRole="button" hitSlop={6}>
+          <Pressable style={({ pressed }) => [styles.smallButton, pressed ? { opacity: 0.7 } : null]} onPress={() => { reset(); setDetailsOpen(false); }} accessibilityRole="button" hitSlop={6}>
             <HText style={styles.smallButtonText}>{tx('Düzenlemeyi iptal et', 'Cancel editing')}</HText>
           </Pressable>
         ) : null}
@@ -222,7 +225,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
                 return (
                   <Pressable
                     key={entry}
-                    style={[styles.chip, isActive ? styles.chipActive : null]}
+                    style={({ pressed }) => [[styles.chip, isActive ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
                     onPress={() => setCategory(isActive ? '' : entry)}
                     accessibilityRole="button"
                     accessibilityState={{ selected: isActive }}
@@ -257,7 +260,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
               return (
                 <Pressable
                   key={preset.id || 'none'}
-                  style={[styles.chip, isActive ? styles.chipActive : null]}
+                  style={({ pressed }) => [[styles.chip, isActive ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
                   onPress={() => selectDuration(preset.id)}
                   accessibilityRole="button"
                   accessibilityState={{ selected: isActive }}
@@ -268,7 +271,7 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
             })}
           </ScrollView>
           <Pressable
-            style={[styles.chip, styles.chipSelfStart, focusToday ? styles.chipActive : null]}
+            style={({ pressed }) => [[styles.chip, styles.chipSelfStart, focusToday ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
             onPress={() => setFocusToday((current) => !current)}
             accessibilityRole="switch"
             accessibilityState={{ checked: focusToday }}
@@ -299,30 +302,66 @@ const TodaySummaryComponent = forwardRef<TodaySummaryHandle, Props>(function Tod
       {shownItems.length > 0 ? (
         <View style={styles.listGap}>
           {shownItems.map((item) => {
-            const overdue = isChecklistItemOverdue(item);
+            const overdue = !item.done && isChecklistItemOverdue(item);
+            // Same as the web: tap the row (or the circle) to tick / untick — a ticked item stays
+            // here struck through until the tab is left; the pencil opens the editor.
             return (
               <View key={`today-${item.id}`} style={[styles.todayItemRow, overdue ? styles.checkRowOverdue : null]}>
                 <Pressable
-                  style={styles.checkbox}
+                  style={({ pressed }) => [styles.checkbox, pressed ? { opacity: 0.7 } : null]}
                   onPress={() => onToggleDone(item.id)}
                   accessibilityRole="checkbox"
-                  accessibilityState={{ checked: false }}
-                  accessibilityLabel={tx('Tamamlandı olarak işaretle', 'Mark as done')}
+                  accessibilityState={{ checked: item.done }}
+                  accessibilityLabel={item.done ? tx('Tamamlanmadı olarak işaretle', 'Mark as not done') : tx('Tamamlandı olarak işaretle', 'Mark as done')}
                 >
-                  <Ionicons name="ellipse-outline" size={24} color={overdue ? homeColors.danger : homeColors.accentMuted} />
+                  <Ionicons
+                    name={item.done ? 'checkmark-circle' : 'ellipse-outline'}
+                    size={24}
+                    color={item.done ? homeColors.success : overdue ? homeColors.danger : homeColors.accentMuted}
+                  />
                 </Pressable>
-                <Pressable style={styles.checkRowBody} onPress={() => onEdit(item)} accessibilityRole="button" accessibilityHint={tx('Düzenle', 'Edit')}>
-                  <HText style={styles.checkText} numberOfLines={2}>{item.text}</HText>
-                  <HText style={[styles.checkMeta, { color: overdue ? homeColors.danger : homeColors.warningText }]} numberOfLines={1}>
-                    {overdue
-                      ? formatChecklistRemainingTime(item, language) || tx('Süre aşıldı', 'Overdue')
-                      : tx('Bugün odağı', 'Today focus')}
+                <Pressable
+                  style={({ pressed }) => [styles.checkRowBody, pressed ? { opacity: 0.7 } : null]}
+                  onPress={() => onToggleDone(item.id)}
+                  accessibilityRole="button"
+                  accessibilityHint={item.done ? tx('İşareti kaldırır', 'Unticks it') : tx('Tamamlandı olarak işaretler', 'Marks it done')}
+                >
+                  <HText style={[styles.checkText, item.done ? styles.checkTextDone : null]} numberOfLines={2}>{item.text}</HText>
+                  <HText style={[styles.checkMeta, { color: item.done ? homeColors.textMuted : overdue ? homeColors.danger : homeColors.warningText }]} numberOfLines={1}>
+                    {item.done
+                      ? tx('Tamamlandı', 'Done')
+                      : overdue
+                        ? formatChecklistRemainingTime(item, language) || tx('Süre aşıldı', 'Overdue')
+                        : tx('Bugün odağı', 'Today focus')}
                   </HText>
                 </Pressable>
+                {!item.done ? (
+                  <Pressable
+                    style={({ pressed }) => [styles.todayEditButton, pressed ? { opacity: 0.7 } : null]}
+                    onPress={() => onEdit(item)}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={tx(`"${item.text}" maddesini düzenle`, `Edit "${item.text}"`)}
+                  >
+                    <Ionicons name="create-outline" size={18} color={homeColors.textMuted} />
+                  </Pressable>
+                ) : null}
               </View>
             );
           })}
-          {hiddenItems > 0 ? <HText style={styles.mutedText}>{tx(`+${hiddenItems} madde daha`, `+${hiddenItems} more`)}</HText> : null}
+          {hiddenItems > 0 || showAllToday ? (
+            <Pressable
+              onPress={() => setShowAllToday((value) => !value)}
+              hitSlop={6}
+              style={({ pressed }) => [styles.todayMoreButton, pressed ? { opacity: 0.7 } : null]}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showAllToday }}
+            >
+              <HText style={styles.linkText}>
+                {showAllToday ? tx('Daha az göster', 'Show less') : tx(`Tümünü göster (${todayItems.length})`, `Show all (${todayItems.length})`)}
+              </HText>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 

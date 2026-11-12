@@ -2,7 +2,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { ATESMAN_LEVELS, getReadabilityLevel, type CharTarget, type TextStats } from './analysisCore';
 import { READABILITY_COLORS, analysisStyles, formatCount, formatDecimal } from './analysisStyles';
@@ -128,12 +128,12 @@ const styles = StyleSheet.create({
     borderColor: homeColors.panelBorder,
     backgroundColor: homeColors.panel,
   },
-  tileLabel: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.4, textTransform: 'uppercase' },
-  tileValue: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  tileLabel: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, letterSpacing: 0.4, textTransform: 'uppercase' },
+  tileValue: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   tileHint: { color: homeColors.textSecondary, fontSize: 11 },
-  levelChip: { fontSize: 12, fontWeight: '800', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, borderWidth: 1, overflow: 'hidden' },
+  levelChip: { fontSize: 12, fontFamily: uiFonts.extrabold, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, borderWidth: 1, overflow: 'hidden' },
   scoreRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  score: { color: homeColors.textPrimary, fontSize: 38, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  score: { color: homeColors.textPrimary, fontSize: 38, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   scaleWrap: { position: 'relative', justifyContent: 'center', height: 18 },
   scale: { flexDirection: 'row', gap: 3, height: 10 },
   scaleSeg: { borderRadius: 999, opacity: 0.8 },
@@ -142,8 +142,8 @@ const styles = StyleSheet.create({
   scaleLabel: { color: homeColors.textMuted, fontSize: 11 },
   longest: { gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: homeColors.border },
   longestHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  longestLabel: { flex: 1, color: homeColors.textSecondary, fontSize: 12, fontWeight: '700' },
-  link: { color: homeColors.accent, fontSize: 13, fontWeight: '800' },
+  longestLabel: { flex: 1, color: homeColors.textSecondary, fontSize: 12, fontFamily: uiFonts.bold },
+  link: { color: homeColors.accent, fontSize: 13, fontFamily: uiFonts.extrabold },
   quote: {
     color: homeColors.textPrimary,
     fontSize: 13,
@@ -158,7 +158,7 @@ const styles = StyleSheet.create({
   limit: { gap: 6 },
   limitHead: { flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
   limitLabel: { color: homeColors.textPrimary, fontSize: 14 },
-  limitValue: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  limitValue: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   limitTrack: { height: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },
   limitFill: { height: '100%', borderRadius: 999 },
   limitOver: { color: homeColors.dangerText, fontSize: 12 },

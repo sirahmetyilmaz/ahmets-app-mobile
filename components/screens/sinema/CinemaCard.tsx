@@ -96,7 +96,7 @@ function CinemaCardBase({ item, view, handlers }: { item: CinemaItem; view: 'lis
           ) : null}
           <View style={styles.tileFoot}>
             <StatusPill status={item.status} label={statusLabel} onPress={() => handlers.onCycleStatus(item.id)} />
-            <Pressable onPress={() => handlers.onMenu(item.id)} hitSlop={8} style={styles.cardMenuButton} accessibilityRole="button" accessibilityLabel={tx('İşlemler', 'Actions')}>
+            <Pressable onPress={() => handlers.onMenu(item.id)} hitSlop={8} style={({ pressed }) => [styles.cardMenuButton, pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityLabel={tx('İşlemler', 'Actions')}>
               <Ionicons name="ellipsis-horizontal" size={18} color={sinemaColors.textSecondary} />
             </Pressable>
           </View>
@@ -140,7 +140,7 @@ function CinemaCardBase({ item, view, handlers }: { item: CinemaItem; view: 'lis
         {dates ? <SText style={styles.cardDim}>{dates}</SText> : null}
         {item.note ? <SText style={styles.notePreview} numberOfLines={2}>{item.note}</SText> : null}
       </View>
-      <Pressable onPress={() => handlers.onMenu(item.id)} hitSlop={8} style={styles.cardMenuButton} accessibilityRole="button" accessibilityLabel={tx('İşlemler', 'Actions')}>
+      <Pressable onPress={() => handlers.onMenu(item.id)} hitSlop={8} style={({ pressed }) => [styles.cardMenuButton, pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityLabel={tx('İşlemler', 'Actions')}>
         <Ionicons name="ellipsis-horizontal" size={20} color={sinemaColors.textSecondary} />
       </Pressable>
     </Pressable>

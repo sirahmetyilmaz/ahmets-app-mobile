@@ -6,7 +6,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { langColors } from '@/components/screens/ceviri/langTheme';
 import { buildQuizDeck, getEnglishSide, getTurkishSide, type LearnedWord, type TranslationDir } from '@/components/screens/ceviri/learnedWords';
-import { uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { haptic } from '@/utils/haptics';
 
 type Tx = (tr: string, en: string) => string;
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
   container: { flex: 1 },
   scrollContent: { gap: 12, paddingBottom: 32 },
   headerRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-  headerTitle: { flex: 1, textAlign: 'center', color: langColors.textPrimary, fontSize: 20, fontWeight: '700' },
+  headerTitle: { flex: 1, textAlign: 'center', color: langColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold },
   headerSpacer: { width: 44 },
   card: {
     gap: 12,
@@ -227,7 +227,7 @@ const styles = StyleSheet.create({
   },
   introText: { color: langColors.textSecondary, fontSize: 14, lineHeight: 20 },
   emptyText: { color: langColors.textSecondary, fontSize: 15, lineHeight: 21, textAlign: 'center', marginTop: 24 },
-  fieldLabel: { color: langColors.textMuted, fontSize: 12, fontWeight: '700' },
+  fieldLabel: { color: langColors.textMuted, fontSize: 12, fontFamily: uiFonts.bold },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     minHeight: 38,
@@ -240,11 +240,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipActive: { backgroundColor: langColors.chipActive, borderColor: langColors.chipActiveBorder },
-  chipText: { color: langColors.chipText, fontSize: 13, fontWeight: '700' },
+  chipText: { color: langColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   chipTextActive: { color: langColors.chipActiveText },
-  scoreText: { color: langColors.textPrimary, fontSize: 40, fontWeight: '800', textAlign: 'center' },
+  scoreText: { color: langColors.textPrimary, fontSize: 40, fontFamily: uiFonts.extrabold, textAlign: 'center' },
   progressRow: { flexDirection: 'row', justifyContent: 'space-between' },
-  progressText: { color: langColors.textSecondary, fontSize: 13, fontWeight: '700' },
+  progressText: { color: langColors.textSecondary, fontSize: 13, fontFamily: uiFonts.bold },
   progressTrack: { height: 4, borderRadius: 999, backgroundColor: langColors.surfaceSecondary, overflow: 'hidden' },
   progressFill: { height: '100%', backgroundColor: langColors.accent },
   flashcard: {
@@ -261,16 +261,16 @@ const styles = StyleSheet.create({
     color: langColors.chipActiveText,
     backgroundColor: langColors.chipActive,
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
     overflow: 'hidden',
   },
   badgeSubtle: { backgroundColor: langColors.chip, color: langColors.chipText },
-  flashcardWord: { color: langColors.textPrimary, fontSize: 30, fontWeight: '700', textAlign: 'center' },
+  flashcardWord: { color: langColors.textPrimary, fontSize: 30, fontFamily: uiFonts.bold, textAlign: 'center' },
   answerRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
-  answerText: { color: langColors.chipActiveText, fontSize: 20, fontWeight: '700', textAlign: 'center', flexShrink: 1 },
+  answerText: { color: langColors.chipActiveText, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center', flexShrink: 1 },
   tapHint: { color: langColors.textMuted, fontSize: 13 },
   answerButtons: { flexDirection: 'row', gap: 10 },
   flex1: { flex: 1 },

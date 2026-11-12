@@ -4,7 +4,7 @@ import { Alert, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } fr
 
 import { AppButton } from '@/components/ui/AppButton';
 import { ALL_QUICK_TOOLS, DEFAULT_TAB_SLUGS, getQuickTool, MAX_CUSTOM_TABS } from '@/constants/quickTools';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { resetCustomTabs, saveCustomTabs, useQuickAccess } from '@/utils/quickAccess';
 
@@ -118,17 +118,17 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 40 },
   card: { maxHeight: '100%', backgroundColor: uiColors.surface, borderRadius: uiRadius.md, borderWidth: 1, borderColor: uiColors.border },
   content: { padding: 16 },
-  title: { color: uiColors.textPrimary, fontSize: 18, fontWeight: '700', marginBottom: 6 },
+  title: { color: uiColors.textPrimary, fontSize: 18, fontFamily: uiFonts.bold, marginBottom: 6 },
   desc: { color: uiColors.textSecondary, fontSize: 13, lineHeight: 18, marginBottom: 10 },
   warn: { color: '#F5AD44', fontSize: 12, marginBottom: 8 },
-  section: { color: uiColors.textPrimary, fontSize: 14, fontWeight: '700', marginBottom: 8 },
+  section: { color: uiColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, marginBottom: 8 },
   sectionSpaced: { marginTop: 14 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: uiColors.surfaceSecondary, borderRadius: uiRadius.md, paddingVertical: 6, paddingLeft: 10, paddingRight: 6, marginBottom: 6 },
-  rowText: { flex: 1, color: uiColors.textPrimary, fontSize: 14, fontWeight: '600' },
+  rowText: { flex: 1, color: uiColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
   iconBtn: { width: 34, height: 34, borderRadius: uiRadius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: uiColors.surface },
   disabled: { opacity: 0.35 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 16 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%', backgroundColor: uiColors.surfaceSecondary, borderRadius: 999, borderWidth: 1, borderColor: uiColors.border, paddingVertical: 8, paddingHorizontal: 12 },
-  chipText: { flexShrink: 1, color: uiColors.textPrimary, fontSize: 13, fontWeight: '600' },
+  chipText: { flexShrink: 1, color: uiColors.textPrimary, fontSize: 13, fontFamily: uiFonts.semibold },
   button: { marginTop: 8 },
 });

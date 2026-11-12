@@ -39,7 +39,7 @@ import {
 } from '@/components/screens/chat/chatModel';
 import { AppIconButton } from '@/components/ui/AppIconButton';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -796,7 +796,7 @@ export default function AhmetGptScreen() {
                 accessibilityLabel={tx('Gönder', 'Send')}
                 accessibilityState={{ disabled: !canSend }}
               >
-                <Ionicons name="arrow-up" size={22} color={uiColors.textPrimary} />
+                <Ionicons name="arrow-up" size={22} color={canSend ? uiColors.onPrimary : uiColors.textPrimary} />
               </TouchableOpacity>
             )}
           </View>
@@ -818,7 +818,7 @@ export default function AhmetGptScreen() {
                   <Text style={styles.sidebarCount}>{sortedChatsForSidebar.length}</Text>
                 </View>
                 <TouchableOpacity style={styles.newChatButtonSidebar} onPress={() => startNewChat()} accessibilityRole="button">
-                  <Ionicons name="add" size={22} color={uiColors.textPrimary} />
+                  <Ionicons name="add" size={22} color={uiColors.onPrimary} />
                   <Text style={styles.newChatButtonText}>{tx('Yeni Sohbet Başlat', 'Start New Chat')}</Text>
                 </TouchableOpacity>
                 <FlatList
@@ -885,7 +885,7 @@ export default function AhmetGptScreen() {
                   onPress={saveRenameChat}
                   disabled={!renameText.trim()}
                 >
-                  <Text style={styles.modalButtonText}>{tx('Kaydet', 'Save')}</Text>
+                  <Text style={[styles.modalButtonText, { color: uiColors.onPrimary }]}>{tx('Kaydet', 'Save')}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -922,7 +922,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 18,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
     textAlign: 'center',
   },
@@ -975,7 +975,7 @@ const styles = StyleSheet.create({
   avatarText: {
     color: langColors.chipActiveText,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   avatarTextLarge: {
     fontSize: 24,
@@ -1005,7 +1005,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   messageText: {
-    color: uiColors.textPrimary,
+    color: uiColors.onPrimary,
     fontSize: 16,
     lineHeight: 22,
   },
@@ -1016,7 +1016,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   messageTimestampUser: {
-    color: 'rgba(255, 255, 255, 0.75)',
+    color: 'rgba(26, 18, 6, 0.65)',
   },
   inputContainer: {
     paddingHorizontal: 12,
@@ -1043,6 +1043,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     color: uiColors.textPrimary,
     fontSize: 16,
+    fontFamily: uiFonts.medium,
   },
   sendButton: {
     width: 40,
@@ -1083,7 +1084,7 @@ const styles = StyleSheet.create({
   },
   sidebarTitle: {
     fontSize: 22,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
   },
   sidebarCount: {
@@ -1091,7 +1092,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: langColors.chipActiveText,
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
@@ -1109,9 +1110,9 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   newChatButtonText: {
-    color: uiColors.textPrimary,
+    color: uiColors.onPrimary,
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   sidebarListContent: {
     gap: 6,
@@ -1138,7 +1139,7 @@ const styles = StyleSheet.create({
   sidebarChatItemText: {
     color: uiColors.textPrimary,
     fontSize: 15,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   sidebarActiveChatText: {
     color: langColors.chipActiveText,
@@ -1163,7 +1164,7 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     fontSize: 20,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
     marginBottom: 16,
     textAlign: 'center',
@@ -1206,7 +1207,7 @@ const styles = StyleSheet.create({
   emptyStateTitle: {
     color: uiColors.textPrimary,
     fontSize: 19,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     marginTop: 14,
     marginBottom: 6,
     textAlign: 'center',
@@ -1263,12 +1264,12 @@ const styles = StyleSheet.create({
   failedBannerButtonText: {
     color: '#FF9F9F',
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   modalButtonText: {
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   // Menü stilleri
   menuOption: {
@@ -1291,16 +1292,16 @@ const markdownStyles = StyleSheet.create({
   body: { color: uiColors.textPrimary },
   text: { color: uiColors.textPrimary, fontSize: 16, lineHeight: 22 },
   paragraph: { marginTop: 0, marginBottom: 6 },
-  strong: { fontWeight: 'bold' },
+  strong: { fontFamily: uiFonts.bold },
   em: { fontStyle: 'italic' },
-  heading1: { fontSize: 22, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 8, marginBottom: 4 },
-  heading2: { fontSize: 19, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 6, marginBottom: 4 },
-  heading3: { fontSize: 17, fontWeight: 'bold', color: uiColors.textPrimary, marginTop: 4, marginBottom: 2 },
+  heading1: { fontSize: 22, fontFamily: uiFonts.bold, color: uiColors.textPrimary, marginTop: 8, marginBottom: 4 },
+  heading2: { fontSize: 19, fontFamily: uiFonts.bold, color: uiColors.textPrimary, marginTop: 6, marginBottom: 4 },
+  heading3: { fontSize: 17, fontFamily: uiFonts.bold, color: uiColors.textPrimary, marginTop: 4, marginBottom: 2 },
   bullet_list_icon: { color: uiColors.textPrimary, marginRight: 5, fontSize: 18, lineHeight: 22 },
   ordered_list_icon: { color: uiColors.textPrimary, marginRight: 5, fontSize: 16, lineHeight: 22 },
-  code_inline: { backgroundColor: uiColors.surfaceSecondary, color: '#E0E0E0', borderRadius: 4, paddingHorizontal: 4, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
-  code_block: { backgroundColor: '#0E1117', borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 13, marginVertical: 5 },
-  fence: { backgroundColor: '#0E1117', borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#E0E0E0', fontSize: 13, marginVertical: 5 },
+  code_inline: { backgroundColor: uiColors.surfaceSecondary, color: uiColors.textPrimary, borderRadius: 4, paddingHorizontal: 4, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
+  code_block: { backgroundColor: uiColors.background, borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: uiColors.textPrimary, fontSize: 13, marginVertical: 5 },
+  fence: { backgroundColor: uiColors.background, borderColor: uiColors.border, borderWidth: 1, padding: 10, borderRadius: uiRadius.sm, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: uiColors.textPrimary, fontSize: 13, marginVertical: 5 },
   blockquote: { backgroundColor: 'transparent', borderLeftColor: langColors.chipActiveBorder, borderLeftWidth: 3, paddingHorizontal: 10, marginVertical: 4 },
   hr: { backgroundColor: uiColors.border, height: 1, marginVertical: 8 },
   link: { color: langColors.accent, textDecorationLine: 'underline' },
@@ -1404,6 +1405,6 @@ const markdownImagePlaceholderStyles = StyleSheet.create({
     maxWidth: '100%',
   },
   textWrap: { flexShrink: 1 },
-  title: { color: langColors.accent, fontWeight: '600', fontSize: 14 },
+  title: { color: langColors.accent, fontFamily: uiFonts.semibold, fontSize: 14 },
   sub: { color: uiColors.textMuted, fontSize: 12 },
 });

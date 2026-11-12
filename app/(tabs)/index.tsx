@@ -8,6 +8,7 @@ import { Alert, AppState, RefreshControl, ScrollView, View, type LayoutChangeEve
 import { ChecklistSection } from '@/components/screens/home/ChecklistSection';
 import { CountdownSection, type CountdownDraft } from '@/components/screens/home/CountdownSection';
 import { DailyPicks, type DailyPickKind } from '@/components/screens/home/DailyPicks';
+import { DailySummaryCard } from '@/components/screens/home/DailySummaryCard';
 import { HomeTopBlock } from '@/components/screens/home/HomeTopBlock';
 import { styles } from '@/components/screens/home/HomeScreenStyles';
 import { homeColors } from '@/components/screens/home/homeTheme';
@@ -252,6 +253,9 @@ export default function HomeScreen() {
   const [goals, setGoals] = useState<GoalItem[]>([]); // Eski hedefler; yalnızca checklist'e taşımak için yüklenir
   const [weeklyChecklist, setWeeklyChecklist] = useState<WeeklyChecklistItem[]>([]);
   const [checklistLoaded, setChecklistLoaded] = useState(false);
+  // Items ticked on this visit stay visible (struck through) in their lists until the tab is left.
+  const [lingeringDone, setLingeringDone] = useState<Record<string, { focus: boolean; overdue: boolean }>>({});
+  useFocusEffect(useCallback(() => () => setLingeringDone({}), []));
   const weeklyChecklistRef = useRef<WeeklyChecklistItem[]>([]);
   const [isChecklistExpanded, setIsChecklistExpanded] = useState(true);
   const [weather, setWeather] = useState<WeatherData | null>(null);
@@ -451,19 +455,31 @@ export default function HomeScreen() {
     return true;
   }, [commitChecklist]);
 
+  /** Remembers which list a just-ticked item was in, so it stays there struck through (UI only, never stored). */
+  const markLingering = useCallback((target: WeeklyChecklistItem) => {
+    setLingeringDone((prev) => {
+      const next = { ...prev };
+      if (target.done) delete next[target.id];
+      else next[target.id] = { focus: isChecklistItemFocusedToday(target), overdue: isChecklistItemOverdue(target) };
+      return next;
+    });
+  }, []);
+
   const handleToggleChecklistItem = useCallback((id: string) => {
     const current = weeklyChecklistRef.current;
     const target = current.find((item) => item.id === id);
     if (!target) return;
     haptic(target.done ? 'light' : 'success');
+    markLingering(target);
     commitChecklist(toggleChecklistItemWithRestore(current, id));
-  }, [commitChecklist]);
+  }, [commitChecklist, markLingering]);
 
   const handleSwipeCompleteChecklistItem = useCallback((id: string) => {
     const current = weeklyChecklistRef.current;
     const target = current.find((item) => item.id === id);
     if (!target || target.done) return;
     haptic('success');
+    markLingering(target);
     commitChecklist(toggleChecklistItemWithRestore(current, id));
     showSnackbar({
       message: tx(`"${target.text}" tamamlandı.`, `"${target.text}" completed.`),
@@ -477,7 +493,7 @@ export default function HomeScreen() {
         },
       },
     });
-  }, [commitChecklist, showSnackbar, tx]);
+  }, [commitChecklist, markLingering, showSnackbar, tx]);
 
   const restoreChecklistEntries = useCallback(async (entries: { item: WeeklyChecklistItem; index: number }[], archiveIds: string[]) => {
     // While mounted the ref is the newest truth; once the screen is gone, restore against what is stored.
@@ -1340,17 +1356,17 @@ export default function HomeScreen() {
     [weeklyChecklist],
   );
   const todayFocusItems = useMemo(
-    () => weeklyChecklist.filter((item) => isChecklistItemFocusedToday(item)),
+    () => weeklyChecklist.filter((item) => isChecklistItemFocusedToday(item) || Boolean(item.done && lingeringDone[item.id]?.focus)),
     // todayDateKey: deferred/overdue state depends on the day.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [weeklyChecklist, todayDateKey],
+    [weeklyChecklist, todayDateKey, lingeringDone],
   );
   const overdueItems = useMemo(
     () => weeklyChecklist
-      .filter((item) => isChecklistItemOverdue(item))
+      .filter((item) => isChecklistItemOverdue(item) || Boolean(item.done && lingeringDone[item.id]?.overdue))
       .sort((left, right) => ((left.createdAt || 0) + (left.durationMinutes || 0) * 60000) - ((right.createdAt || 0) + (right.durationMinutes || 0) * 60000)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [weeklyChecklist, todayDateKey],
+    [weeklyChecklist, todayDateKey, lingeringDone],
   );
   const nearestCountdown = useMemo(() => {
     const now = Date.now();
@@ -1422,6 +1438,17 @@ export default function HomeScreen() {
             />
           </View>
 
+          {/* Same order as the web Anasayfa: daily summary, then the nearest events without scrolling far. */}
+          <DailySummaryCard active={isFocused} language={language} tx={tx} />
+
+          <UpcomingEvents
+            events={upcomingMonthlyEvents}
+            todayDateKey={todayDateKey}
+            language={language}
+            tx={tx}
+            onOpenDate={handleOpenDate}
+          />
+
           <ChecklistSection
             items={weeklyChecklist}
             language={language}
@@ -1441,6 +1468,7 @@ export default function HomeScreen() {
             onMove={handleMoveChecklistItem}
             onDeleteCategory={handleDeleteChecklistCategory}
             onArchiveCompleted={handleArchiveCompletedPress}
+            lingeringDone={lingeringDone}
           />
 
           <View onLayout={onCountdownLayout}>
@@ -1456,14 +1484,6 @@ export default function HomeScreen() {
               onArchive={handleArchiveCountdown}
             />
           </View>
-
-          <UpcomingEvents
-            events={upcomingMonthlyEvents}
-            todayDateKey={todayDateKey}
-            language={language}
-            tx={tx}
-            onOpenDate={handleOpenDate}
-          />
 
           <View onLayout={onWeatherLayout}>
             <WeatherSection

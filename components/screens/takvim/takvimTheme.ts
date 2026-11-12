@@ -1,22 +1,23 @@
 import { homeColors } from '@/components/screens/home/homeTheme';
+import { uiColors } from '@/constants/uiTheme';
 import type { CalendarCollectionId, CustomEvent, FixedAnnualEvent } from '@/utils/calendar/types';
 
 /** Calendar palette: the Home screen's navy family plus fixed colors per calendar layer. */
 export const takvimColors = {
   ...homeColors,
-  surface: '#0B1018',
-  cellPressed: '#141C28',
-  selectedFill: '#0A6FF5',
-  todayRing: '#8FB9FF',
-  outsideText: '#4A5465',
-  weekendText: '#A8BFD8',
+  surface: uiColors.background,
+  cellPressed: uiColors.surface,
+  selectedFill: uiColors.primary,
+  todayRing: '#F7C77A',
+  outsideText: '#4F5466',
+  weekendText: '#B3A58E',
   holidayText: '#FF9F9F',
-  weekNumberText: '#5B6B82',
+  weekNumberText: '#6B7085',
   holiday: '#A855F7',
   fixed: '#FFC107',
   specialDay: '#EC4899',
   specialWeek: '#2DD4BF',
-  divider: '#1C2533',
+  divider: uiColors.border,
 } as const;
 
 export type CalendarDayItemKind = 'custom' | 'fixed' | 'holiday' | 'specialDay' | 'specialWeek';

@@ -12,6 +12,7 @@ import {
   normalizeCustomEvent,
   resolveFixedAnnualDateForYear,
 } from '@/utils/calendar/dateUtils';
+import { dedupeManagedSpecialEvents } from '@/utils/calendar/dedupeSpecialEvents';
 import type { CustomEvent, EventNotification, FixedAnnualEvent } from '@/utils/calendar/types';
 import { isCalendarCollectionId } from '@/utils/calendar/types';
 import { loadCalendarUiPrefs, type CalendarLayerPrefs } from '@/utils/calendar/uiPrefs';
@@ -309,6 +310,8 @@ const runCalendarNotificationSync = async (input: CalendarNotificationSyncInput)
     const rawSpecial = await getStorageItem(SPECIAL_EVENTS_KEY).catch(() => null);
     managedSpecialEvents = rawSpecial === null ? null : safeParseArray<ManagedSpecialEventLike>(rawSpecial);
   }
+  // Never schedule the same special day twice (duplicates left by older sync merges).
+  if (managedSpecialEvents) managedSpecialEvents = dedupeManagedSpecialEvents(managedSpecialEvents);
   const layers = input.layers || await loadCalendarUiPrefs();
   // Background runs (cloud sync, app start) have no screen data: use the last fetched holiday titles.
   await ensureHolidayCacheLoaded();

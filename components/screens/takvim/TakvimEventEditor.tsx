@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { formatShortCalendarDate, parseDateKey } from '@/utils/calendar/dateUtils';
 import type { EventNotification } from '@/utils/calendar/types';
 import { CALENDAR_COLLECTIONS } from '@/utils/calendar/types';
@@ -212,7 +212,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
       >
         <View style={[styles.screen, { paddingTop: Platform.OS === 'ios' ? insets.top : 0 }]}>
           <View style={styles.header}>
-            <Pressable onPress={onClose} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={tx('Vazgeç', 'Cancel')} hitSlop={8}>
+            <Pressable onPress={onClose} style={({ pressed }) => [styles.headerButton, pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityLabel={tx('Vazgeç', 'Cancel')} hitSlop={8}>
               <Ionicons name="close" size={24} color={takvimColors.textPrimary} />
             </Pressable>
             <View style={styles.headerTitleWrap}>
@@ -274,7 +274,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                   <Switch
                     value={tempEventAllDay}
                     onValueChange={setEventAllDayMode}
-                    trackColor={{ false: '#3A3A3C', true: takvimColors.selectedFill }}
+                    trackColor={{ false: uiColors.border, true: takvimColors.selectedFill }}
                     thumbColor="#FFFFFF"
                     accessibilityLabel={tx('Tüm gün', 'All day')}
                   />
@@ -296,7 +296,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                       trailing={hasEndDate ? (
                         <Pressable
                           onPress={() => setTempEventEndDateInput('')}
-                          style={styles.clearButton}
+                          style={({ pressed }) => [styles.clearButton, pressed ? { opacity: 0.7 } : null]}
                           accessibilityRole="button"
                           accessibilityLabel={tx('Bitiş tarihini kaldır', 'Remove end date')}
                           hitSlop={8}
@@ -387,12 +387,12 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                             <Text style={styles.reminderTitle} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{getNotificationSummaryLabel(notification)}</Text>
                             <Pressable
                               onPress={() => removeNotificationRow(index)}
-                              style={styles.clearButton}
+                              style={({ pressed }) => [styles.clearButton, pressed ? { opacity: 0.7 } : null]}
                               accessibilityRole="button"
                               accessibilityLabel={tx('Hatırlatmayı kaldır', 'Remove reminder')}
                               hitSlop={8}
                             >
-                              <Ionicons name="trash-outline" size={18} color="#FF6B6B" />
+                              <Ionicons name="trash-outline" size={18} color={uiColors.danger} />
                             </Pressable>
                           </View>
                           <View style={styles.chipWrap}>
@@ -436,7 +436,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                   title={isSeriesOccurrenceDraft ? tx('Bu tekrarı sil', 'Delete this occurrence') : tx('Etkinliği sil', 'Delete event')}
                   variant="secondary"
                   onPress={onDelete}
-                  leftIcon={<Ionicons name="trash-outline" size={18} color="#FF6B6B" />}
+                  leftIcon={<Ionicons name="trash-outline" size={18} color={uiColors.danger} />}
                   style={styles.deleteButton}
                 />
               ) : null}
@@ -512,7 +512,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                 <OptionChip label={tx('Tekrar sayısı', 'After count')} active={customRecurrenceEndMode === 'count'} onPress={() => setCustomRecurrenceEndMode('count')} />
               </View>
               {customRecurrenceEndMode === 'until' ? (
-                <Pressable style={sharedStyles.pickerValueButton} onPress={() => setUntilPickerVisible(true)} accessibilityRole="button" accessibilityLabel={tx('Tekrar bitiş tarihi', 'Repeat end date')}>
+                <Pressable style={({ pressed }) => [sharedStyles.pickerValueButton, pressed ? { opacity: 0.7 } : null]} onPress={() => setUntilPickerVisible(true)} accessibilityRole="button" accessibilityLabel={tx('Tekrar bitiş tarihi', 'Repeat end date')}>
                   <Text style={sharedStyles.pickerValueButtonText}>{customRecurrenceUntilInput || tx('Tarih seç', 'Pick a date')}</Text>
                 </Pressable>
               ) : null}
@@ -566,7 +566,7 @@ export function TakvimEventEditor({ editor, language, tx, saving, isSeriesOccurr
                     </View>
                   </View>
                   <Text style={sharedStyles.inputLabel}>{tx('Saat', 'Time')}</Text>
-                  <Pressable style={sharedStyles.pickerValueButton} onPress={() => setAllDayTimePickerVisible(true)} accessibilityRole="button">
+                  <Pressable style={({ pressed }) => [sharedStyles.pickerValueButton, pressed ? { opacity: 0.7 } : null]} onPress={() => setAllDayTimePickerVisible(true)} accessibilityRole="button">
                     <Text style={sharedStyles.pickerValueButtonText}>{notificationCustomAllDayTime || '09:00'}</Text>
                   </Pressable>
                   <Text style={sharedStyles.modalFieldHint}>
@@ -705,7 +705,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     color: takvimColors.textPrimary,
     fontSize: 17,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   headerSubtitle: {
     color: takvimColors.textMuted,
@@ -722,7 +722,7 @@ const styles = StyleSheet.create({
   },
   titleInput: {
     fontSize: 20,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     paddingVertical: 14,
     backgroundColor: takvimColors.panel,
     borderWidth: 1,
@@ -751,7 +751,7 @@ const styles = StyleSheet.create({
   collectionText: {
     color: takvimColors.chipText,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   card: {
     borderRadius: 14,
@@ -774,7 +774,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   fieldRow: {
     flexDirection: 'row',
@@ -789,12 +789,12 @@ const styles = StyleSheet.create({
   fieldLabel: {
     color: takvimColors.textMuted,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   fieldValue: {
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
     marginTop: 2,
   },
   timeRow: {
@@ -830,7 +830,7 @@ const styles = StyleSheet.create({
   sectionTitle: {
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   sectionSummary: {
     color: takvimColors.textMuted,
@@ -862,7 +862,7 @@ const styles = StyleSheet.create({
   chipText: {
     color: takvimColors.chipText,
     fontSize: 13,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   chipTextActive: {
     color: takvimColors.chipActiveText,
@@ -884,7 +884,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: takvimColors.textPrimary,
     fontSize: 14,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   addRow: {
     flexDirection: 'row',
@@ -896,7 +896,7 @@ const styles = StyleSheet.create({
   addRowText: {
     color: takvimColors.accent,
     fontSize: 14,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   descriptionInput: {
     minHeight: 96,

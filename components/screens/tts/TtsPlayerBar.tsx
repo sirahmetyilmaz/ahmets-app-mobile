@@ -3,7 +3,7 @@ import React, { useEffect, useRef } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { TTS_SPEED_OPTIONS, formatSpeed } from './ttsCore';
 import type { NativeSpeechStatus } from './useNativeSpeech';
@@ -114,7 +114,7 @@ export function TtsPlayerBar(props: TtsPlayerBarProps) {
           accessibilityLabel={playLabel}
           style={({ pressed }) => [styles.mainButton, disabled ? styles.disabled : null, pressed ? styles.pressed : null]}
         >
-          <Ionicons name={isActive ? 'pause' : 'play'} size={30} color="#FFFFFF" style={isActive ? null : styles.playIconOffset} />
+          <Ionicons name={isActive ? 'pause' : 'play'} size={30} color={uiColors.onPrimary} style={isActive ? null : styles.playIconOffset} />
         </Pressable>
         <ControlButton icon="stop" label={labels.stop} onPress={onStop} disabled={disabled || status === 'idle'} size={20} />
         <ControlButton icon="play-skip-forward" label={labels.next} onPress={onNext} disabled={disabled} />
@@ -188,7 +188,7 @@ const styles = StyleSheet.create({
   trackTouch: { flex: 1, paddingVertical: 10 },
   track: { height: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.1)', overflow: 'hidden' },
   trackFill: { height: '100%', borderRadius: 999, backgroundColor: homeColors.primary },
-  percent: { minWidth: 44, textAlign: 'right', color: homeColors.textSecondary, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  percent: { minWidth: 44, textAlign: 'right', color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   control: {
     width: 46,
@@ -222,7 +222,7 @@ const styles = StyleSheet.create({
     borderColor: homeColors.chipBorder,
     backgroundColor: homeColors.chip,
   },
-  voiceText: { flex: 1, color: homeColors.chipText, fontSize: 13, fontWeight: '700' },
+  voiceText: { flex: 1, color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   speedRow: { gap: 6, paddingRight: 8 },
   speedChip: {
     minHeight: 36,
@@ -236,7 +236,7 @@ const styles = StyleSheet.create({
     backgroundColor: homeColors.chip,
   },
   speedChipActive: { backgroundColor: homeColors.chipActive, borderColor: homeColors.chipActiveBorder },
-  speedText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  speedText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   speedTextActive: { color: homeColors.chipActiveText },
   status: { color: homeColors.textMuted, fontSize: 12, textAlign: 'center' },
   error: { color: homeColors.dangerText, fontSize: 12, textAlign: 'center' },

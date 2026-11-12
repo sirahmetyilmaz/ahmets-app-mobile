@@ -6,7 +6,7 @@ import { Keyboard, Platform, StyleSheet, Text, TouchableOpacity, View } from 're
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getQuickTool, MAX_CUSTOM_TABS, type QuickTool } from '@/constants/quickTools';
-import { uiColors } from '@/constants/uiTheme';
+import { uiColors, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useQuickAccess } from '@/utils/quickAccess';
 
@@ -120,7 +120,7 @@ const styles = StyleSheet.create({
   },
   label: {
     fontSize: 10,
-    fontWeight: '500',
+    fontFamily: uiFonts.medium,
     marginTop: 1,
   },
 });

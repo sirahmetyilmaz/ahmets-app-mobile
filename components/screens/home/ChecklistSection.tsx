@@ -45,6 +45,8 @@ type Props = {
   onMove: (id: string, neighborId: string) => void;
   onDeleteCategory: (category: string) => void;
   onArchiveCompleted: () => void;
+  /** Items ticked on this visit (UI only): kept visible, struck through, in the lists they were in. */
+  lingeringDone?: Record<string, { focus: boolean; overdue: boolean }>;
 };
 
 const COLLAPSED_PREVIEW_COUNT = 4;
@@ -97,7 +99,6 @@ export const ChecklistRow = React.memo(function ChecklistRow({
   onToggleToday,
   onDefer,
   onDelete,
-  onEdit,
   onLongPress,
   onMove,
 }: RowProps) {
@@ -200,7 +201,7 @@ export const ChecklistRow = React.memo(function ChecklistRow({
             <Pressable
               onPress={() => { if (upNeighborId) onMove(item.id, upNeighborId); }}
               disabled={!upNeighborId}
-              style={[styles.moveButton, !upNeighborId ? styles.moveButtonDisabled : null]}
+              style={({ pressed }) => [[styles.moveButton, !upNeighborId ? styles.moveButtonDisabled : null], pressed ? { opacity: 0.7 } : null]}
               accessibilityRole="button"
               accessibilityLabel={tx('Yukarı taşı', 'Move up')}
               accessibilityState={{ disabled: !upNeighborId }}
@@ -210,7 +211,7 @@ export const ChecklistRow = React.memo(function ChecklistRow({
             <Pressable
               onPress={() => { if (downNeighborId) onMove(item.id, downNeighborId); }}
               disabled={!downNeighborId}
-              style={[styles.moveButton, !downNeighborId ? styles.moveButtonDisabled : null]}
+              style={({ pressed }) => [[styles.moveButton, !downNeighborId ? styles.moveButtonDisabled : null], pressed ? { opacity: 0.7 } : null]}
               accessibilityRole="button"
               accessibilityLabel={tx('Aşağı taşı', 'Move down')}
               accessibilityState={{ disabled: !downNeighborId }}
@@ -220,7 +221,7 @@ export const ChecklistRow = React.memo(function ChecklistRow({
           </View>
         ) : null}
         <Pressable
-          style={styles.checkbox}
+          style={({ pressed }) => [styles.checkbox, pressed ? { opacity: 0.7 } : null]}
           onPress={() => onToggleDone(item.id)}
           hitSlop={4}
           accessibilityRole="checkbox"
@@ -233,13 +234,14 @@ export const ChecklistRow = React.memo(function ChecklistRow({
             color={item.done ? homeColors.success : overdue ? homeColors.danger : homeColors.accentMuted}
           />
         </Pressable>
+        {/* Same as the web: tapping the text ticks / unticks; editing is in the long-press menu. */}
         <Pressable
           style={styles.checkRowBody}
-          onPress={() => onEdit(item)}
+          onPress={() => onToggleDone(item.id)}
           onLongPress={() => { haptic('selection'); onLongPress(item); }}
           delayLongPress={350}
           accessibilityRole="button"
-          accessibilityHint={tx('Dokun: düzenle. Uzun bas: diğer işlemler.', 'Tap to edit. Long press for more actions.')}
+          accessibilityHint={tx('Dokun: tamamlandı/geri al. Uzun bas: düzenle ve diğer işlemler.', 'Tap to tick or untick. Long press to edit and more.')}
           accessibilityActions={[{ name: 'longpress', label: tx('İşlemler', 'Actions') }]}
           onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === 'longpress') onLongPress(item); }}
         >
@@ -277,6 +279,7 @@ function ChecklistSectionComponent({
   onMove,
   onDeleteCategory,
   onArchiveCompleted,
+  lingeringDone,
 }: Props) {
   const [categoryFilter, setCategoryFilter] = useState<'all' | string>('all');
   const [sortMode, setSortMode] = useState(false);
@@ -301,16 +304,26 @@ function ChecklistSectionComponent({
     return counts;
   }, [items]);
 
+  // Items ticked on this visit stay in their list (struck through) until the user leaves the tab.
+  const isLingering = useCallback((item: WeeklyChecklistItem) => {
+    const entry = item.done ? lingeringDone?.[item.id] : undefined;
+    if (!entry) return false;
+    if (scope === 'open' || scope === 'all') return true;
+    if (scope === 'today') return entry.focus;
+    if (scope === 'overdue') return entry.overdue;
+    return false;
+  }, [lingeringDone, scope]);
+
   const filtered = useMemo(() => {
     const now = Date.now();
     return items
-      .filter((item) => matchesChecklistScope(item, scope, now))
+      .filter((item) => matchesChecklistScope(item, scope, now) || isLingering(item))
       .filter((item) => categoryFilter === 'all' || normalizeChecklistCategory(item.category) === categoryFilter);
-  }, [categoryFilter, items, scope]);
+  }, [categoryFilter, isLingering, items, scope]);
 
   const collapsedSource = useMemo(
-    () => (scope === 'done' ? filtered : filtered.filter((item) => !item.done)),
-    [filtered, scope],
+    () => (scope === 'done' ? filtered : filtered.filter((item) => !item.done || isLingering(item))),
+    [filtered, isLingering, scope],
   );
   const visible = isExpanded ? filtered : collapsedSource.slice(0, COLLAPSED_PREVIEW_COUNT);
   const hiddenCount = isExpanded ? 0 : Math.max(collapsedSource.length - visible.length, 0);
@@ -367,7 +380,7 @@ function ChecklistSectionComponent({
         </View>
         <View style={styles.headerActions}>
           <Pressable
-            style={[styles.headerPill, sortMode ? styles.chipActive : null]}
+            style={({ pressed }) => [[styles.headerPill, sortMode ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
             onPress={() => (sortMode ? setSortMode(false) : startSortMode())}
             accessibilityRole="button"
             accessibilityState={{ selected: sortMode }}
@@ -376,7 +389,7 @@ function ChecklistSectionComponent({
             <Ionicons name="swap-vertical" size={14} color={sortMode ? homeColors.chipActiveText : homeColors.chipText} />
             <HText style={[styles.headerPillText, sortMode ? styles.chipTextActive : null]}>{sortMode ? tx('Bitti', 'Done') : tx('Sırala', 'Sort')}</HText>
           </Pressable>
-          <Pressable style={styles.headerPill} onPress={onToggleExpanded} accessibilityRole="button" accessibilityState={{ expanded: isExpanded }} hitSlop={6}>
+          <Pressable style={({ pressed }) => [styles.headerPill, pressed ? { opacity: 0.7 } : null]} onPress={onToggleExpanded} accessibilityRole="button" accessibilityState={{ expanded: isExpanded }} hitSlop={6}>
             <HText style={styles.headerPillText}>{isExpanded ? tx('Daralt', 'Collapse') : tx('Aç', 'Open')}</HText>
           </Pressable>
         </View>
@@ -389,7 +402,7 @@ function ChecklistSectionComponent({
           return (
             <Pressable
               key={entry}
-              style={[styles.chip, isActive ? styles.chipActive : null]}
+              style={({ pressed }) => [[styles.chip, isActive ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
               onPress={() => {
                 if (entry === 'all') setCategoryFilter('all');
                 onScopeChange(entry);
@@ -419,7 +432,7 @@ function ChecklistSectionComponent({
                 }]}
               >
                 <Pressable
-                  style={styles.categoryChipLabel}
+                  style={({ pressed }) => [styles.categoryChipLabel, pressed ? { opacity: 0.7 } : null]}
                   onPress={() => setCategoryFilter((current) => (current === category ? 'all' : category))}
                   accessibilityRole="button"
                   accessibilityState={{ selected: isActive }}
@@ -427,7 +440,7 @@ function ChecklistSectionComponent({
                   <HText style={[styles.chipText, { color: tone.textColor }]}>{category}</HText>
                 </Pressable>
                 <Pressable
-                  style={styles.categoryChipDelete}
+                  style={({ pressed }) => [styles.categoryChipDelete, pressed ? { opacity: 0.7 } : null]}
                   onPress={() => onDeleteCategory(category)}
                   hitSlop={{ top: 10, bottom: 10, left: 6, right: 10 }}
                   accessibilityRole="button"
@@ -489,7 +502,7 @@ function ChecklistSectionComponent({
       {showHistory ? (
         <View style={styles.subsection}>
           <Pressable
-            style={styles.disclosureRow}
+            style={({ pressed }) => [styles.disclosureRow, pressed ? { opacity: 0.7 } : null]}
             onPress={onToggleHistory}
             accessibilityRole="button"
             accessibilityState={{ expanded: !historyCollapsed }}
@@ -509,7 +522,7 @@ function ChecklistSectionComponent({
                 <HText style={styles.mutedText}>{formatChecklistHistoryTime(item.completedAt || item.createdAt || Date.now(), language)}</HText>
               </View>
               <Pressable
-                style={styles.smallButton}
+                style={({ pressed }) => [styles.smallButton, pressed ? { opacity: 0.7 } : null]}
                 onPress={() => onToggleDone(item.id)}
                 accessibilityRole="button"
                 accessibilityLabel={tx(`"${item.text}" maddesini geri al`, `Restore "${item.text}"`)}
@@ -527,7 +540,7 @@ function ChecklistSectionComponent({
             {`${tx('Kategori', 'Categories')}: ${categories.length} · ${tx('Toplam', 'Total')}: ${totals.total > 0 ? formatChecklistDuration(totals.total, language) : '--'} · ${tx('Kalan', 'Remaining')}: ${totals.pending > 0 ? formatChecklistDuration(totals.pending, language) : '--'}`}
           </HText>
           {scopeCounts.done > 0 ? (
-            <Pressable style={styles.smallButton} onPress={onArchiveCompleted} accessibilityRole="button" hitSlop={4}>
+            <Pressable style={({ pressed }) => [styles.smallButton, pressed ? { opacity: 0.7 } : null]} onPress={onArchiveCompleted} accessibilityRole="button" hitSlop={4}>
               <Ionicons name="archive-outline" size={14} color={homeColors.accent} />
               <HText style={styles.smallButtonText}>{tx(`Tamamlananları arşivle (${scopeCounts.done})`, `Archive completed (${scopeCounts.done})`)}</HText>
             </Pressable>

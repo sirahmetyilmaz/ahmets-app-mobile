@@ -87,7 +87,7 @@ const CountdownRow = React.memo(function CountdownRow({
   return (
     <View style={[styles.countdownRow, expired ? styles.countdownRowExpired : null]}>
       <Pressable
-        style={styles.countdownRowMain}
+        style={({ pressed }) => [styles.countdownRowMain, pressed ? { opacity: 0.7 } : null]}
         onPress={expired ? undefined : () => onEdit(countdown)}
         disabled={expired}
         accessibilityRole={expired ? undefined : 'button'}
@@ -242,7 +242,7 @@ function CountdownSectionComponent({
       {expired.length > 0 ? (
         <View style={styles.subsection}>
           <Pressable
-            style={styles.disclosureRow}
+            style={({ pressed }) => [styles.disclosureRow, pressed ? { opacity: 0.7 } : null]}
             onPress={onToggleExpired}
             accessibilityRole="button"
             accessibilityState={{ expanded: !expiredCollapsed }}
@@ -282,7 +282,7 @@ function CountdownSectionComponent({
               {presets.map((preset) => (
                 <Pressable
                   key={preset.id}
-                  style={styles.chip}
+                  style={({ pressed }) => [styles.chip, pressed ? { opacity: 0.7 } : null]}
                   onPress={() => setTargetDate(buildPreset(preset.id))}
                   accessibilityRole="button"
                 >
@@ -292,7 +292,7 @@ function CountdownSectionComponent({
             </View>
             <View style={styles.modalPickerRow}>
               <Pressable
-                style={[styles.modalPickerButton, styles.modalPickerButtonWide]}
+                style={({ pressed }) => [[styles.modalPickerButton, styles.modalPickerButtonWide], pressed ? { opacity: 0.7 } : null]}
                 onPress={() => { setPickerMode('date'); setPickerVisible(true); }}
                 accessibilityRole="button"
                 accessibilityLabel={tx('Tarih seç', 'Pick date')}
@@ -303,7 +303,7 @@ function CountdownSectionComponent({
                 </HText>
               </Pressable>
               <Pressable
-                style={styles.modalPickerButton}
+                style={({ pressed }) => [styles.modalPickerButton, pressed ? { opacity: 0.7 } : null]}
                 onPress={() => { setPickerMode('time'); setPickerVisible(true); }}
                 accessibilityRole="button"
                 accessibilityLabel={tx('Saat seç', 'Pick time')}

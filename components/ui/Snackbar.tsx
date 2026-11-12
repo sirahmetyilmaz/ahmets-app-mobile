@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiFonts, uiRadius } from '@/constants/uiTheme';
 import { haptic } from '@/utils/haptics';
 
 type SnackbarTone = 'info' | 'success' | 'error';
@@ -133,6 +133,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: uiColors.textPrimary,
     fontSize: 14,
+    fontFamily: uiFonts.medium,
   },
   actionButton: {
     minHeight: 40,
@@ -142,6 +143,6 @@ const styles = StyleSheet.create({
   actionText: {
     color: uiColors.primary,
     fontSize: 14,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
 });

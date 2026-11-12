@@ -50,7 +50,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import { formatTry, parseLocaleNumber } from '@/utils/numberFormat';
@@ -430,7 +430,7 @@ function HoldingCard({ holding, tx, onAdd, onSell, onEditLot, onDeleteLot, onDel
       </View>
       {holding.profit !== null ? (
         <FText style={fStyles.mutedText}>
-          {tx('Kâr/zarar', 'P/L')}: <FText style={{ color: toneColor(toneOf(holding.profit)), fontWeight: '800' }}>{signedTry(holding.profit)}</FText>
+          {tx('Kâr/zarar', 'P/L')}: <FText style={{ color: toneColor(toneOf(holding.profit)), fontFamily: uiFonts.extrabold }}>{signedTry(holding.profit)}</FText>
           {holding.profitPercent !== null ? ` (${formatChangePercent(holding.profitPercent)})` : ''}
           {` · ${tx('maliyet', 'cost')} ${formatTry(holding.cost)}`}
           {holding.avgCost !== null ? ` (${tx('ort.', 'avg')} ${formatUnitPrice(holding.avgCost)})` : ''}
@@ -439,7 +439,7 @@ function HoldingCard({ holding, tx, onAdd, onSell, onEditLot, onDeleteLot, onDel
       ) : null}
       {holding.realizedProfit !== null ? (
         <FText style={fStyles.mutedText}>
-          {tx('Gerçekleşen', 'Realized')}: <FText style={{ color: toneColor(toneOf(holding.realizedProfit)), fontWeight: '800' }}>{signedTry(holding.realizedProfit)}</FText>
+          {tx('Gerçekleşen', 'Realized')}: <FText style={{ color: toneColor(toneOf(holding.realizedProfit)), fontFamily: uiFonts.extrabold }}>{signedTry(holding.realizedProfit)}</FText>
           {` · ${holding.sales.length} ${tx('satış', 'sales')}`}
         </FText>
       ) : null}
@@ -992,38 +992,38 @@ function LotFormModal({ initial, initialAsset, rates, tx, onClose, onSave }: {
 const styles = StyleSheet.create({
   shareBar: { flexDirection: 'row', height: 8, borderRadius: 999, overflow: 'hidden', backgroundColor: homeColors.surfaceSecondary },
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   holding: { gap: 8, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   holdingMain: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   badge: { width: 38, height: 38, borderRadius: 19, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  badgeText: { fontSize: 12, fontWeight: '900' },
+  badgeText: { fontSize: 12, fontFamily: uiFonts.extrabold },
   holdingInfo: { flex: 1, minWidth: 0, gap: 2 },
-  holdingTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  holdingTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   holdingValue: { alignItems: 'flex-end', gap: 4 },
-  holdingValueText: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  holdingValueText: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   changePill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: homeColors.border },
   changeGood: { backgroundColor: homeColors.successSoft, borderColor: '#1F7A3D' },
   changeBad: { backgroundColor: homeColors.dangerSoft, borderColor: homeColors.overdueBorder },
-  changeText: { fontSize: 11, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  changeText: { fontSize: 11, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   holdingActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   lots: { gap: 8 },
   lotRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: homeColors.border },
   lotInfo: { flex: 1, minWidth: 0, gap: 2 },
-  lotTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
-  lotProfit: { fontSize: 13, fontWeight: '800' },
+  lotTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
+  lotProfit: { fontSize: 13, fontFamily: uiFonts.extrabold },
   lotButtons: { flexDirection: 'row', gap: 6 },
   chartReadout: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 10, rowGap: 2 },
-  chartValue: { color: homeColors.textPrimary, fontSize: 22, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  chartValue: { color: homeColors.textPrimary, fontSize: 22, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   chart: { height: CHART_HEIGHT, width: '100%' },
   chartDot: { position: 'absolute', width: 10, height: 10, borderRadius: 5, backgroundColor: GOLD, borderWidth: 2, borderColor: homeColors.surface },
   chartLegend: { gap: 2 },
-  chartLegendValue: { color: homeColors.textPrimary, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  chartLegendValue: { color: homeColors.textPrimary, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   marketRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: homeColors.border },
-  marketName: { flex: 1, minWidth: 0, color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
+  marketName: { flex: 1, minWidth: 0, color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
   marketPrices: { alignItems: 'flex-end' },
-  marketBuy: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  marketBuy: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
   marketSell: { color: homeColors.textMuted, fontSize: 11, fontVariant: ['tabular-nums'] },
-  marketChange: { width: 62, textAlign: 'right', fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  marketChange: { width: 62, textAlign: 'right', fontSize: 12, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   marketAdd: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: homeColors.chip },
   pickerButton: {
     flexDirection: 'row',
@@ -1040,11 +1040,11 @@ const styles = StyleSheet.create({
   pickerText: { flex: 1, color: homeColors.textPrimary, fontSize: 16 },
   pickerList: { gap: 10, padding: 10, borderRadius: uiRadius.md, backgroundColor: homeColors.panel, borderWidth: 1, borderColor: homeColors.panelBorder },
   pickerGroup: { gap: 6 },
-  pickerGroupTitle: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
+  pickerGroupTitle: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, letterSpacing: 0.6, textTransform: 'uppercase' },
   convertResult: { gap: 4, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.chipActive, borderWidth: 1, borderColor: homeColors.chipActiveBorder },
-  convertMain: { color: homeColors.textPrimary, fontSize: 24, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  convertMain: { color: homeColors.textPrimary, fontSize: 24, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

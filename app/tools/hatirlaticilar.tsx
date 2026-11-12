@@ -44,7 +44,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiGroupColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
@@ -54,7 +54,7 @@ import { haptic } from '@/utils/haptics';
 type Tx = (tr: string, en: string) => string;
 type Lang = 'tr' | 'en';
 
-const WATER = '#38BDF8';
+const WATER = uiGroupColors.dil;
 const QUICK_TIMES = ['08:00', '09:00', '13:00', '18:00', '20:00', '22:00'];
 
 function useClock() {
@@ -637,7 +637,7 @@ const styles = StyleSheet.create({
   empty: { gap: 10 },
   progressTrack: { height: 14, borderRadius: 999, overflow: 'hidden', backgroundColor: homeColors.surfaceSecondary },
   progressFill: { height: '100%', borderRadius: 999, backgroundColor: WATER },
-  waterTotal: { color: homeColors.textPrimary, fontSize: 18, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  waterTotal: { color: homeColors.textPrimary, fontSize: 18, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   customRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   customButtons: { paddingBottom: 4 },
   bars: { flexDirection: 'row', gap: 6, alignItems: 'flex-end' },
@@ -645,28 +645,28 @@ const styles = StyleSheet.create({
   barTrack: { width: '100%', maxWidth: 28, height: 70, justifyContent: 'flex-end', borderRadius: 6, overflow: 'hidden', backgroundColor: homeColors.surfaceSecondary },
   barFill: { width: '100%', backgroundColor: WATER },
   barLabel: { color: homeColors.textMuted, fontSize: 10 },
-  barLabelToday: { color: homeColors.textPrimary, fontWeight: '800' },
+  barLabelToday: { color: homeColors.textPrimary, fontFamily: uiFonts.extrabold },
   reminderRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   doseRow: { gap: 8, padding: 10, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   doseTaken: { borderColor: '#1F7A3D' },
   doseLate: { borderColor: '#7A5A1A' },
   doseSkipped: { opacity: 0.7 },
   doseHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  doseTime: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  doseName: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  doseTime: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
+  doseName: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   adherenceRow: { flexDirection: 'row', gap: 4 },
   adhDay: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 6, borderRadius: uiRadius.md, backgroundColor: homeColors.surfaceSecondary },
   adhFull: { backgroundColor: homeColors.successSoft },
   adhPart: { backgroundColor: homeColors.warningSoft },
   adhMiss: { backgroundColor: homeColors.dangerSoft },
   adhLabel: { color: homeColors.textMuted, fontSize: 10 },
-  adhValue: { color: homeColors.textPrimary, fontSize: 12, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  adhValue: { color: homeColors.textPrimary, fontSize: 12, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   medRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 10, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   medEnded: { opacity: 0.7 },
   medButtons: { gap: 6 },
-  endedText: { color: homeColors.warning, fontSize: 12, fontWeight: '700' },
+  endedText: { color: homeColors.warning, fontSize: 12, fontFamily: uiFonts.bold },
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

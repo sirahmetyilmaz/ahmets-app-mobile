@@ -12,7 +12,7 @@ import {
   type LearnedSort,
   type LearnedWord,
 } from '@/components/screens/ceviri/learnedWords';
-import { uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiFonts, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { haptic } from '@/utils/haptics';
 
 type Tx = (tr: string, en: string) => string;
@@ -59,7 +59,7 @@ export function LearnedWordsView({ words, tx, onBack, onRemove, onSpeak, onStart
         disabled={words.length === 0}
         accessibilityRole="button"
       >
-        <Ionicons name="albums-outline" size={20} color={langColors.textPrimary} />
+        <Ionicons name="albums-outline" size={20} color={langColors.onPrimary} />
         <Text style={styles.quizButtonText}>
           {tx('Kartlarla çalış', 'Study with flashcards')}{missedCount > 0 ? ` (${missedCount})` : ''}
         </Text>
@@ -139,13 +139,13 @@ export function LearnedWordsView({ words, tx, onBack, onRemove, onSpeak, onStart
 const styles = StyleSheet.create({
   container: { flex: 1, gap: 10 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  headerTitle: { flex: 1, textAlign: 'center', color: langColors.textPrimary, fontSize: 20, fontWeight: '700' },
+  headerTitle: { flex: 1, textAlign: 'center', color: langColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold },
   countBadge: {
     minWidth: 44,
     textAlign: 'center',
     color: langColors.chipActiveText,
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 999,
@@ -161,7 +161,7 @@ const styles = StyleSheet.create({
     borderRadius: uiRadius.md,
     backgroundColor: langColors.primary,
   },
-  quizButtonText: { color: langColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  quizButtonText: { color: langColors.onPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   disabled: { opacity: 0.5 },
   search: { fontSize: 15, paddingVertical: 10 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -176,7 +176,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipActive: { backgroundColor: langColors.chipActive, borderColor: langColors.chipActiveBorder },
-  chipText: { color: langColors.chipText, fontSize: 13, fontWeight: '700' },
+  chipText: { color: langColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   chipTextActive: { color: langColors.chipActiveText },
   listContent: { gap: 8, paddingBottom: 32 },
   emptyText: { color: langColors.textSecondary, fontSize: 14, lineHeight: 20, textAlign: 'center', marginTop: 20 },
@@ -196,14 +196,14 @@ const styles = StyleSheet.create({
     color: langColors.chipActiveText,
     backgroundColor: langColors.chipActive,
     fontSize: 10,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
     overflow: 'hidden',
   },
-  rowTitle: { color: langColors.textPrimary, fontSize: 16, fontWeight: '700' },
+  rowTitle: { color: langColors.textPrimary, fontSize: 16, fontFamily: uiFonts.bold },
   rowSub: { color: langColors.textSecondary, fontSize: 14 },
-  rowMeta: { color: langColors.textMuted, fontSize: 11, fontWeight: '700' },
+  rowMeta: { color: langColors.textMuted, fontSize: 11, fontFamily: uiFonts.bold },
   rowMetaWarn: { color: langColors.warningText },
 });

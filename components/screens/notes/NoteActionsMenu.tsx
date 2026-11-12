@@ -3,7 +3,7 @@ import React from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 
 export type NoteMenuItem = {
   key: string;
@@ -77,14 +77,14 @@ const styles = StyleSheet.create({
     backgroundColor: uiColors.surfaceRaised,
     borderRadius: uiRadius.xl,
     borderWidth: 1,
-    borderColor: '#33343A',
+    borderColor: uiColors.border,
     paddingVertical: 4,
     elevation: 8,
   },
   title: {
     color: uiColors.textSecondary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     paddingHorizontal: 16,
     paddingVertical: 10,
   },
@@ -97,7 +97,7 @@ const styles = StyleSheet.create({
   },
   itemBorder: {
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#33343A',
+    borderTopColor: uiColors.border,
   },
   itemPressed: {
     backgroundColor: 'rgba(255,255,255,0.06)',
@@ -108,6 +108,6 @@ const styles = StyleSheet.create({
   },
   itemTextDanger: {
     color: uiColors.danger,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
 });

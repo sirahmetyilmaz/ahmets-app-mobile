@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { addDaysToDateKey, buildMonthGridDateKeys, getIsoWeekNumber, parseDateKey } from '@/utils/calendar/dateUtils';
 import { TakvimSwipeArea } from './TakvimSwipeArea';
 import { takvimColors, type CalendarDayItem } from './takvimTheme';
@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: takvimColors.textMuted,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   weekdayTextWeekend: {
     color: takvimColors.weekendText,
@@ -243,7 +243,7 @@ const styles = StyleSheet.create({
   weekNumberText: {
     color: takvimColors.weekNumberText,
     fontSize: 10,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   cell: {
     flex: 1,
@@ -278,11 +278,11 @@ const styles = StyleSheet.create({
   dayNumber: {
     color: takvimColors.textPrimary,
     fontSize: 16,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   dayNumberOutside: {
     color: takvimColors.outsideText,
-    fontWeight: '500',
+    fontFamily: uiFonts.medium,
   },
   dayNumberWeekend: {
     color: takvimColors.weekendText,
@@ -292,11 +292,11 @@ const styles = StyleSheet.create({
   },
   dayNumberToday: {
     color: takvimColors.todayRing,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   dayNumberSelected: {
-    color: '#FFFFFF',
-    fontWeight: '800',
+    color: uiColors.onPrimary,
+    fontFamily: uiFonts.extrabold,
   },
   dotRow: {
     flexDirection: 'row',
@@ -318,6 +318,6 @@ const styles = StyleSheet.create({
     color: takvimColors.textMuted,
     fontSize: 9,
     lineHeight: 10,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
 });

@@ -11,7 +11,7 @@ import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
 import { SYNC_STORAGE_KEYS } from '@/constants/syncStorageKeys';
-import { uiColors, uiRadius, uiSpacing } from '@/constants/uiTheme';
+import { uiColors, uiGroupColors, uiRadius, uiSpacing, uiFonts } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import {
@@ -495,7 +495,7 @@ export default function BackupsToolScreen() {
         <AppCard style={styles.card}>
           <View style={styles.heroRow}>
             <View style={styles.heroIcon}>
-              <Ionicons name="shield-checkmark-outline" size={24} color="#BFD7FF" />
+              <Ionicons name="shield-checkmark-outline" size={24} color="#F7C77A" />
             </View>
             <View style={styles.heroText}>
               <Text style={styles.title}>{tx('Veri Güvenliği', 'Data Safety')}</Text>
@@ -555,7 +555,7 @@ export default function BackupsToolScreen() {
               <Text style={styles.title}>{tx('Senkron Merkezi', 'Sync Center')}</Text>
               <Text style={styles.muted}>{tx('Telefon ile bulut farklıysa hangi kopyanın korunacağını gösterir.', 'Shows which copy will be kept when the device and cloud differ.')}</Text>
             </View>
-            <Ionicons name="git-compare-outline" size={22} color="#BFD7FF" />
+            <Ionicons name="git-compare-outline" size={22} color="#F7C77A" />
           </View>
           <View style={styles.syncSummaryRow}>
             <View style={[styles.syncChip, isOnline ? styles.syncChipOk : styles.syncChipWarning]}>
@@ -816,9 +816,9 @@ const styles = StyleSheet.create({
     borderRadius: uiRadius.md,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#10213B',
+    backgroundColor: uiColors.surfaceSecondary,
     borderWidth: 1,
-    borderColor: '#244166',
+    borderColor: uiColors.border,
   },
   heroText: {
     flex: 1,
@@ -827,7 +827,7 @@ const styles = StyleSheet.create({
   title: {
     color: uiColors.textPrimary,
     fontSize: 18,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   muted: {
     color: uiColors.textSecondary,
@@ -851,7 +851,7 @@ const styles = StyleSheet.create({
     minWidth: '45%',
   },
   errorText: {
-    color: '#FF9292',
+    color: uiColors.danger,
     fontSize: 13,
     marginTop: 12,
   },
@@ -860,13 +860,13 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: uiRadius.md,
     borderWidth: 1,
-    borderColor: '#244166',
-    backgroundColor: '#0E1828',
+    borderColor: uiColors.border,
+    backgroundColor: uiColors.surfaceSecondary,
   },
   retentionTitle: {
-    color: '#D7E7FF',
+    color: uiColors.textPrimary,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   retentionText: {
     color: uiColors.textSecondary,
@@ -891,22 +891,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#2C3A4F',
-    backgroundColor: '#1A2230',
+    borderColor: '#323849',
+    backgroundColor: uiColors.surfaceSecondary,
     paddingHorizontal: 12,
   },
   filterChipActive: {
-    borderColor: '#5A92D6',
-    backgroundColor: '#1D324D',
+    borderColor: 'rgba(242, 169, 59, 0.45)',
+    backgroundColor: uiColors.primarySoft,
   },
   filterChipText: {
-    color: '#B7C2D6',
+    color: '#C5C8D3',
     fontSize: 12,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   filterChipTextActive: {
-    color: '#E4F0FF',
-    fontWeight: '700',
+    color: uiColors.textPrimary,
+    fontFamily: uiFonts.bold,
   },
   dayHeader: {
     flexDirection: 'row',
@@ -916,14 +916,14 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   dayHeaderText: {
-    color: '#9FB0CA',
+    color: uiColors.textSecondary,
     fontSize: 13,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   dayHeaderCount: {
     color: uiColors.textMuted,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   backupCard: {
     marginBottom: uiSpacing.md,
@@ -943,7 +943,7 @@ const styles = StyleSheet.create({
   backupDate: {
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   backupMetaChips: {
     alignItems: 'flex-end',
@@ -951,16 +951,16 @@ const styles = StyleSheet.create({
   },
   sizeChip: {
     borderWidth: 1,
-    borderColor: '#2B4770',
+    borderColor: uiColors.border,
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    backgroundColor: '#10213B',
+    backgroundColor: uiColors.surfaceSecondary,
   },
   sizeChipText: {
-    color: '#D7E7FF',
+    color: uiColors.textPrimary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   protectedChip: {
     borderColor: 'rgba(48, 209, 88, 0.45)',
@@ -970,7 +970,7 @@ const styles = StyleSheet.create({
     color: '#B8F5D0',
   },
   changesText: {
-    color: '#CFE0FB',
+    color: uiColors.textSecondary,
     fontSize: 12,
     lineHeight: 17,
     marginTop: 10,
@@ -997,7 +997,7 @@ const styles = StyleSheet.create({
   countValue: {
     color: uiColors.textPrimary,
     fontSize: 18,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginTop: 3,
   },
   backupActions: {
@@ -1023,7 +1023,7 @@ const styles = StyleSheet.create({
   structureTitle: {
     color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   sectionHeader: {
     flexDirection: 'row',
@@ -1057,7 +1057,7 @@ const styles = StyleSheet.create({
   syncChipText: {
     color: uiColors.textPrimary,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   legendRow: {
     flexDirection: 'row',
@@ -1076,10 +1076,10 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   legendDevice: {
-    backgroundColor: '#4D9CFF',
+    backgroundColor: uiColors.primary,
   },
   legendCloud: {
-    backgroundColor: '#9D7BF2',
+    backgroundColor: uiGroupColors.dil,
   },
   legendText: {
     color: uiColors.textSecondary,
@@ -1098,15 +1098,15 @@ const styles = StyleSheet.create({
     backgroundColor: uiColors.surfaceSecondary,
   },
   syncDecisionDevice: {
-    borderLeftColor: '#4D9CFF',
+    borderLeftColor: uiColors.primary,
   },
   syncDecisionCloud: {
-    borderLeftColor: '#9D7BF2',
+    borderLeftColor: uiGroupColors.dil,
   },
   syncDecisionTitle: {
     color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   syncDecisionDetail: {
     color: uiColors.textSecondary,
@@ -1115,7 +1115,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   syncDecisionCounts: {
-    color: '#9EABBE',
+    color: uiColors.textSecondary,
     fontSize: 11,
     marginTop: 6,
   },
@@ -1133,12 +1133,12 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   restorePreviewCard: {
-    borderColor: '#315B94',
+    borderColor: 'rgba(242, 169, 59, 0.45)',
   },
   previewKicker: {
-    color: '#86B8FF',
+    color: '#F7C77A',
     fontSize: 11,
-    fontWeight: '900',
+    fontFamily: uiFonts.extrabold,
     marginBottom: 6,
   },
   previewSummaryGrid: {
@@ -1175,13 +1175,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   previewChangeStatus: {
-    color: '#8EBBFF',
+    color: '#F7C77A',
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   dangerText: {
-    color: '#FF9292',
+    color: uiColors.danger,
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
 });

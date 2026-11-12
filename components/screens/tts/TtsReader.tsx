@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { findBlockIndex, type TextBlock } from './ttsCore';
 
@@ -276,9 +276,9 @@ const styles = StyleSheet.create({
   },
   content: { padding: PADDING, paddingBottom: PADDING * 2 },
   line: { color: homeColors.textPrimary, fontSize: 18, lineHeight: 29 },
-  read: { color: '#A7B0C2' },
+  read: { color: uiColors.textSecondary },
   wordCurrent: { color: '#0F172A', backgroundColor: '#F5B342' },
-  wordCursor: { backgroundColor: 'rgba(99, 169, 255, 0.28)' },
+  wordCursor: { backgroundColor: 'rgba(242, 169, 59, 0.28)' },
   wordMark: { backgroundColor: 'rgba(250, 204, 21, 0.18)' },
   placeholder: { color: homeColors.textMuted, fontSize: 16 },
   followButton: {
@@ -295,6 +295,6 @@ const styles = StyleSheet.create({
     borderColor: homeColors.chipActiveBorder,
     backgroundColor: homeColors.chipActive,
   },
-  followText: { color: homeColors.chipActiveText, fontSize: 13, fontWeight: '700' },
+  followText: { color: homeColors.chipActiveText, fontSize: 13, fontFamily: uiFonts.bold },
   pressed: { opacity: 0.7 },
 });

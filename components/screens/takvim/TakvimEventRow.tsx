@@ -3,7 +3,7 @@ import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppIconButton } from '@/components/ui/AppIconButton';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { formatShortCalendarDate } from '@/utils/calendar/dateUtils';
 import type { CalendarCollectionId, CustomEvent, EventNotification, EventReminder, FixedAnnualEvent } from '@/utils/calendar/types';
 import type { DisplayEvent, RecurringSeriesActionMode } from '@/components/screens/takvim/TakvimScreenModel';
@@ -144,7 +144,7 @@ export const TakvimEventRow = React.memo(function TakvimEventRow({
             handleDeleteEventManaged(item.id);
           }}
           accessibilityLabel={isEditableFixed ? tx('Sabit tarihi sil', 'Delete fixed date') : tx('Etkinliği sil', 'Delete event')}
-          icon={<Ionicons name="trash-outline" size={19} color="#FF6B6B" />}
+          icon={<Ionicons name="trash-outline" size={19} color={uiColors.danger} />}
         />
       ) : null}
     </View>
@@ -191,12 +191,12 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     color: takvimColors.textPrimary,
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   time: {
     color: takvimColors.accent,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   description: {
     color: takvimColors.textSecondary,

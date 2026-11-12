@@ -4,7 +4,7 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleShee
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { homeColors } from '@/components/screens/home/homeTheme';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import {
   TTS_LIBRARY_MAX_BYTES, TTS_LIBRARY_WARN_BYTES, countWords, formatKilobytes, formatSpeed, getProgressPercent, normalizeSpeed,
@@ -71,7 +71,7 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
             <Text style={[styles.sizeChip, sizeWarn ? styles.sizeChipWarn : null]}>
               {formatKilobytes(sizeBytes)} / ~{formatKilobytes(TTS_LIBRARY_MAX_BYTES)}
             </Text>
-            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Kapat', 'Close')} style={styles.closeButton}>
+            <Pressable onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel={tx('Kapat', 'Close')} style={({ pressed }) => [styles.closeButton, pressed ? { opacity: 0.7 } : null]}>
               <Ionicons name="close" size={24} color={homeColors.textPrimary} />
             </Pressable>
           </View>
@@ -86,7 +86,7 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
             {undoLabel ? (
               <View style={styles.undoBar}>
                 <Text style={styles.undoText} numberOfLines={2}>{undoLabel}</Text>
-                <Pressable onPress={onUndo} hitSlop={8} accessibilityRole="button" style={styles.undoButton}>
+                <Pressable onPress={onUndo} hitSlop={8} accessibilityRole="button" style={({ pressed }) => [styles.undoButton, pressed ? { opacity: 0.7 } : null]}>
                   <Text style={styles.undoButtonText}>{tx('Geri al', 'Undo')}</Text>
                 </Pressable>
               </View>
@@ -139,10 +139,10 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                       accessibilityLabel={tx('Metin adı', 'Text name')}
                     />
                     <View style={styles.itemActions}>
-                      <Pressable onPress={() => setRenameId(null)} style={styles.pill}>
+                      <Pressable onPress={() => setRenameId(null)} style={({ pressed }) => [styles.pill, pressed ? { opacity: 0.7 } : null]}>
                         <Text style={styles.pillText}>{tx('Vazgeç', 'Cancel')}</Text>
                       </Pressable>
-                      <Pressable onPress={submitRename} disabled={!renameValue.trim()} style={[styles.primaryPill, !renameValue.trim() ? styles.disabled : null]}>
+                      <Pressable onPress={submitRename} disabled={!renameValue.trim()} style={({ pressed }) => [[styles.primaryPill, !renameValue.trim() ? styles.disabled : null], pressed ? { opacity: 0.7 } : null]}>
                         <Text style={styles.primaryPillText}>{tx('Kaydet', 'Save')}</Text>
                       </Pressable>
                     </View>
@@ -177,7 +177,7 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                       hitSlop={6}
                       accessibilityRole="button"
                       accessibilityLabel={tx('Yeniden adlandır', 'Rename')}
-                      style={styles.iconButton}
+                      style={({ pressed }) => [styles.iconButton, pressed ? { opacity: 0.7 } : null]}
                     >
                       <Ionicons name="pencil-outline" size={18} color={homeColors.chipText} />
                     </Pressable>
@@ -187,7 +187,7 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                       hitSlop={6}
                       accessibilityRole="button"
                       accessibilityLabel={tx('Sil', 'Delete')}
-                      style={styles.iconButton}
+                      style={({ pressed }) => [styles.iconButton, pressed ? { opacity: 0.7 } : null]}
                     >
                       <Ionicons name="trash-outline" size={18} color={homeColors.dangerText} />
                     </Pressable>
@@ -230,7 +230,7 @@ export function TtsLibrarySheet(props: TtsLibrarySheetProps) {
                   hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel={tx('Yer imini sil', 'Delete bookmark')}
-                  style={styles.iconButton}
+                  style={({ pressed }) => [styles.iconButton, pressed ? { opacity: 0.7 } : null]}
                 >
                   <Ionicons name="close" size={18} color={homeColors.textSecondary} />
                 </Pressable>
@@ -266,11 +266,11 @@ const styles = StyleSheet.create({
     borderColor: homeColors.border,
   },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48 },
-  title: { flex: 1, color: homeColors.textPrimary, fontSize: 19, fontWeight: '700' },
+  title: { flex: 1, color: homeColors.textPrimary, fontSize: 19, fontFamily: uiFonts.bold },
   sizeChip: {
     color: homeColors.textSecondary,
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
@@ -296,14 +296,14 @@ const styles = StyleSheet.create({
   },
   undoText: { flex: 1, color: homeColors.textPrimary, fontSize: 13 },
   undoButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 8 },
-  undoButtonText: { color: homeColors.accent, fontSize: 14, fontWeight: '800' },
+  undoButtonText: { color: homeColors.accent, fontSize: 14, fontFamily: uiFonts.extrabold },
   actionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   savedChip: { ...pillBase, flexDirection: 'row', gap: 6, backgroundColor: homeColors.successSoft },
-  savedText: { color: homeColors.successText, fontSize: 13, fontWeight: '700' },
+  savedText: { color: homeColors.successText, fontSize: 13, fontFamily: uiFonts.bold },
   pill: { ...pillBase, borderWidth: 1, borderColor: homeColors.chipBorder, backgroundColor: homeColors.chip },
-  pillText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700' },
+  pillText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold },
   primaryPill: { ...pillBase, backgroundColor: homeColors.primary },
-  primaryPillText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  primaryPillText: { color: uiColors.onPrimary, fontSize: 13, fontFamily: uiFonts.bold },
   item: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -317,7 +317,7 @@ const styles = StyleSheet.create({
   },
   itemActive: { borderColor: homeColors.chipActiveBorder, backgroundColor: homeColors.chipActive },
   itemMain: { flex: 1, gap: 4 },
-  itemTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  itemTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   itemMeta: { color: homeColors.textSecondary, fontSize: 12 },
   resumeChip: {
     alignSelf: 'flex-start',
@@ -329,7 +329,7 @@ const styles = StyleSheet.create({
     backgroundColor: homeColors.chipActive,
     color: homeColors.accent,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   miniTrack: { height: 4, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', overflow: 'hidden' },
   miniFill: { height: '100%', backgroundColor: homeColors.primary },
@@ -346,7 +346,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
-  sectionTitle: { color: homeColors.primary, fontSize: 16, fontWeight: '700' },
+  sectionTitle: { color: homeColors.primary, fontSize: 16, fontFamily: uiFonts.bold },
   bookmarkRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   bookmarkMain: {
     flex: 1,
@@ -360,7 +360,7 @@ const styles = StyleSheet.create({
     borderColor: homeColors.rowBorder,
     backgroundColor: homeColors.row,
   },
-  bookmarkPercent: { color: homeColors.warningText, fontSize: 12, fontWeight: '800' },
+  bookmarkPercent: { color: homeColors.warningText, fontSize: 12, fontFamily: uiFonts.extrabold },
   bookmarkPreview: { flex: 1, color: homeColors.textPrimary, fontSize: 13 },
   empty: { color: homeColors.textMuted, fontSize: 13, lineHeight: 18, paddingVertical: 6 },
   disabled: { opacity: 0.45 },

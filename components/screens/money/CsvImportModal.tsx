@@ -19,7 +19,7 @@ import {
 import { FormModal } from '@/components/screens/money/MoneyUi';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { AppButton } from '@/components/ui/AppButton';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { formatTry } from '@/utils/numberFormat';
 
@@ -187,6 +187,6 @@ const localStyles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 10, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   rowMuted: { opacity: 0.6 },
   rowMain: { flex: 1, gap: 4, minWidth: 0 },
-  rowTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '600' },
-  rowAmount: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  rowTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
+  rowAmount: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
 });

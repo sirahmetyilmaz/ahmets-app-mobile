@@ -46,7 +46,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
@@ -475,7 +475,7 @@ function HabitFormModal({ initial, tx, lang, onClose, onSave, onDelete }: { init
               <FText style={fStyles.fieldLabel}>{tx('Simge', 'Icon')}</FText>
               <View style={styles.pickRow}>
                 {HABIT_EMOJIS.map((item) => (
-                  <Pressable key={item} onPress={() => setEmoji(item)} style={[styles.emojiPick, emoji === item ? styles.emojiPickActive : null]} accessibilityRole="button" accessibilityState={{ selected: emoji === item }} accessibilityLabel={item}>
+                  <Pressable key={item} onPress={() => setEmoji(item)} style={({ pressed }) => [[styles.emojiPick, emoji === item ? styles.emojiPickActive : null], pressed ? { opacity: 0.7 } : null]} accessibilityRole="button" accessibilityState={{ selected: emoji === item }} accessibilityLabel={item}>
                     <FText style={styles.emojiText}>{item}</FText>
                   </Pressable>
                 ))}
@@ -486,7 +486,7 @@ function HabitFormModal({ initial, tx, lang, onClose, onSave, onDelete }: { init
               <FText style={fStyles.fieldLabel}>{tx('Renk', 'Color')}</FText>
               <View style={styles.pickRow}>
                 {HABIT_COLORS.map((item) => (
-                  <Pressable key={item} onPress={() => setColor(item)} style={[styles.colorPick, { backgroundColor: item }, color === item ? styles.colorPickActive : null]} accessibilityRole="radio" accessibilityState={{ checked: color === item }} accessibilityLabel={item} />
+                  <Pressable key={item} onPress={() => setColor(item)} style={({ pressed }) => [[styles.colorPick, { backgroundColor: item }, color === item ? styles.colorPickActive : null], pressed ? { opacity: 0.7 } : null]} accessibilityRole="radio" accessibilityState={{ checked: color === item }} accessibilityLabel={item} />
                 ))}
               </View>
             </View>
@@ -537,31 +537,31 @@ function HabitFormModal({ initial, tx, lang, onClose, onSave, onDelete }: { init
 
 const styles = StyleSheet.create({
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   todayRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   offRow: { opacity: 0.7 },
   check: { width: 48, height: 48, borderRadius: 24, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   checkText: { fontSize: 22, color: homeColors.textPrimary },
-  checkTextDone: { color: '#000000', fontWeight: '900' },
+  checkTextDone: { color: '#000000', fontFamily: uiFonts.extrabold },
   todayInfo: { flex: 1, minWidth: 0, gap: 3 },
-  todayTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  todayTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   progressTrack: { height: 6, borderRadius: 999, overflow: 'hidden', backgroundColor: homeColors.surfaceSecondary },
   progressFill: { height: '100%', borderRadius: 999 },
   counter: { alignItems: 'center', gap: 4 },
-  countText: { color: homeColors.textPrimary, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  countText: { color: homeColors.textPrimary, fontSize: 13, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   card: { gap: 12, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder, borderLeftWidth: 3 },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   badge: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   badgeText: { fontSize: 20 },
   statsRow: { flexDirection: 'row', gap: 8 },
   stat: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 8, borderRadius: uiRadius.md, backgroundColor: homeColors.surfaceSecondary },
-  statValue: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  statValue: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   statLabel: { color: homeColors.textMuted, fontSize: 11 },
   weekRow: { flexDirection: 'row', gap: 4 },
   day: { flex: 1, minWidth: 0, alignItems: 'center', gap: 2, paddingVertical: 6, borderRadius: uiRadius.md, borderWidth: 1, borderColor: homeColors.border },
   dayUnplanned: { borderStyle: 'dashed', opacity: 0.7 },
   dayName: { color: homeColors.textMuted, fontSize: 10 },
-  dayValue: { color: homeColors.textPrimary, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  dayValue: { color: homeColors.textPrimary, fontSize: 13, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   dayTextDone: { color: '#000000' },
   heatmap: { flexDirection: 'row', gap: 3 },
   heatCol: { gap: 3 },
@@ -581,5 +581,5 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

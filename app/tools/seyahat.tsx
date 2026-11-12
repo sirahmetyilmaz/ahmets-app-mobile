@@ -40,7 +40,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import { formatNumberTr, formatTry, parseLocaleNumber } from '@/utils/numberFormat';
@@ -563,18 +563,18 @@ function PlanFormModal({ trip, initial, initialDate, tx, onClose, onSave }: {
 
 const styles = StyleSheet.create({
   empty: { gap: 10 },
-  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontWeight: '800' },
+  emptyTitle: { color: homeColors.textPrimary, fontSize: 16, fontFamily: uiFonts.extrabold },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
   rowActive: { backgroundColor: homeColors.chipActive, borderColor: homeColors.chipActiveBorder },
   rowMain: { flex: 1, minWidth: 0, gap: 2 },
-  rowTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '700' },
+  rowTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   notes: { color: homeColors.textSecondary, fontSize: 14, lineHeight: 20 },
   day: { gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: homeColors.border },
   dayHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  dayTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 14, fontWeight: '800' },
+  dayTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.extrabold },
   planItem: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 10, borderRadius: uiRadius.md, backgroundColor: homeColors.row, borderWidth: 1, borderColor: homeColors.rowBorder },
-  planTime: { width: 44, color: homeColors.textSecondary, fontSize: 13, fontWeight: '800', fontVariant: ['tabular-nums'] },
-  planTitle: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
+  planTime: { width: 44, color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
+  planTitle: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
   inlineButtons: { flexDirection: 'row', gap: 4 },
   progressBox: { gap: 6 },
   progressTrack: { height: 8, borderRadius: 999, overflow: 'hidden', backgroundColor: homeColors.surfaceSecondary },
@@ -588,5 +588,5 @@ const styles = StyleSheet.create({
   modalOverlay: { flex: 1, justifyContent: 'center', padding: 16, backgroundColor: homeColors.backdrop },
   modalCard: { maxHeight: '90%', borderRadius: uiRadius.xl, backgroundColor: homeColors.surface, borderWidth: 1, borderColor: homeColors.border },
   modalContent: { gap: 12, padding: 18 },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });

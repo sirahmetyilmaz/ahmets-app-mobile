@@ -45,7 +45,7 @@ import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -1119,7 +1119,7 @@ const CeviriScreen = () => {
               onPress={handleSwapDirection}
               accessibilityLabel={tx('Çeviri yönünü değiştir', 'Swap translation direction')}
               accessibilityHint={tx('Çeviri giriş alanına taşınır', 'The translation moves into the input')}
-              icon={<Ionicons name="swap-horizontal" size={22} color={uiColors.textPrimary} />}
+              icon={<Ionicons name="swap-horizontal" size={22} color={uiColors.onPrimary} />}
             />
             <View style={styles.langPill}>
               <Text style={styles.langPillLabel}>{tx('Hedef', 'To')}</Text>
@@ -1339,12 +1339,12 @@ const styles = StyleSheet.create({
   langPillLabel: {
     color: langColors.textMuted,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   langPillText: {
     color: langColors.chipActiveText,
     fontSize: 15,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   swapButton: {
     borderRadius: 999,
@@ -1422,14 +1422,14 @@ const styles = StyleSheet.create({
   quickChipText: {
     color: langColors.chipText,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   quickChipCount: {
     minWidth: 22,
     textAlign: 'center',
     color: langColors.chipActiveText,
     fontSize: 11,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 999,
@@ -1445,7 +1445,7 @@ const styles = StyleSheet.create({
   recentSearchesHeader: {
     color: uiColors.textSecondary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   recentSearchesHeaderRow: {
     flexDirection: 'row',
@@ -1466,7 +1466,7 @@ const styles = StyleSheet.create({
   recentClearButtonText: {
     color: langColors.accent,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   recentChip: {
     backgroundColor: langColors.row,
@@ -1482,13 +1482,13 @@ const styles = StyleSheet.create({
   recentChipDirection: {
     color: langColors.accent,
     fontSize: 10,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginBottom: 2,
   },
   recentChipText: {
     color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   recentChipResult: {
     color: uiColors.textSecondary,
@@ -1514,7 +1514,7 @@ const styles = StyleSheet.create({
     borderBottomColor: uiColors.border,
   },
   suggestionText: {
-    color: '#C0C0C0', // Sonuçlardaki ana kelimeden biraz daha sönük bir renk
+    color: uiColors.textSecondary, // Sonuçlardaki ana kelimeden biraz daha sönük bir renk
     fontSize: 16,
   },
   listContentContainer: {
@@ -1537,7 +1537,7 @@ const styles = StyleSheet.create({
   },
   word: {
     fontSize: 16,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
   },
   translation: {

@@ -40,7 +40,7 @@ import { AppIconButton } from '@/components/ui/AppIconButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -103,7 +103,7 @@ const NoteRow = React.memo(function NoteRow({ item, language, onOpen, onTogglePi
             accessibilityState={{ selected: Boolean(item.isPinned) }}
             accessibilityLabel={item.isPinned ? tx('Sabitlemeyi kaldır', 'Unpin note') : tx('Notu sabitle', 'Pin note')}
           >
-            <Ionicons name={item.isPinned ? 'bookmark' : 'bookmark-outline'} size={19} color={item.isPinned ? PIN_COLOR : '#6E6E76'} />
+            <Ionicons name={item.isPinned ? 'bookmark' : 'bookmark-outline'} size={19} color={item.isPinned ? PIN_COLOR : uiColors.textMuted} />
           </TouchableOpacity>
         </View>
         {preview ? (
@@ -117,7 +117,7 @@ const NoteRow = React.memo(function NoteRow({ item, language, onOpen, onTogglePi
           </Text>
           {stats.total ? (
             <View style={[styles.taskChip, stats.done === stats.total ? styles.taskChipDone : null]}>
-              <Ionicons name="checkbox-outline" size={12} color={stats.done === stats.total ? '#8FE3A8' : '#B7C2D6'} />
+              <Ionicons name="checkbox-outline" size={12} color={stats.done === stats.total ? uiColors.success : '#C5C8D3'} />
               <Text style={[styles.taskChipText, stats.done === stats.total ? styles.taskChipTextDone : null]}>{stats.done}/{stats.total}</Text>
             </View>
           ) : null}
@@ -449,7 +449,7 @@ export default function NotDefteriScreen() {
           accessibilityRole="button"
           accessibilityLabel={tx('Kaydedilmemiş taslağa devam et', 'Continue unsaved draft')}
         >
-          <Ionicons name="create-outline" size={18} color="#9CC5FF" />
+          <Ionicons name="create-outline" size={18} color="#F7C77A" />
           <View style={styles.flex}>
             <Text style={styles.draftTitle}>{tx('Kaydedilmemiş taslak', 'Unsaved draft')}</Text>
             <Text style={styles.draftText} numberOfLines={1}>{draft.title.trim() || toPlainPreview(draft.content).split('\n')[0]}</Text>
@@ -504,7 +504,7 @@ export default function NotDefteriScreen() {
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <View style={styles.emptyListContainer}>
-            <Ionicons name="document-text-outline" size={44} color="#5F5F66" />
+            <Ionicons name="document-text-outline" size={44} color={uiColors.textMuted} />
             <Text style={styles.emptyListTitle}>
               {searchQueryNormalized ? tx('Sonuç bulunamadı', 'No results found') : tx('Henüz not yok', 'No notes yet')}
             </Text>
@@ -543,7 +543,7 @@ export default function NotDefteriScreen() {
               <AppIconButton
                 onPress={() => setIsTrashModalVisible(false)}
                 accessibilityLabel={tx('Kapat', 'Close')}
-                icon={<Ionicons name="close" size={24} color="#9A9AA0" />}
+                icon={<Ionicons name="close" size={24} color={uiColors.textSecondary} />}
               />
             </View>
             <FlatList
@@ -566,12 +566,12 @@ export default function NotDefteriScreen() {
                     <AppIconButton
                       onPress={() => void handleRestoreFromTrash(item.id)}
                       accessibilityLabel={tx('Notu geri yükle', 'Restore note')}
-                      icon={<Ionicons name="arrow-undo-outline" size={20} color="#4CAF50" />}
+                      icon={<Ionicons name="arrow-undo-outline" size={20} color={uiColors.success} />}
                     />
                     <AppIconButton
                       onPress={() => handlePermanentDeleteFromTrash(item.id)}
                       accessibilityLabel={tx('Kalıcı olarak sil', 'Delete permanently')}
-                      icon={<Ionicons name="trash-outline" size={20} color="#ff3b30" />}
+                      icon={<Ionicons name="trash-outline" size={20} color={uiColors.danger} />}
                     />
                   </View>
                 );
@@ -583,7 +583,7 @@ export default function NotDefteriScreen() {
                 variant="secondary"
                 onPress={handleClearTrash}
                 style={styles.clearTrashButton}
-                leftIcon={<Ionicons name="trash-outline" size={16} color="#FF8A8A" />}
+                leftIcon={<Ionicons name="trash-outline" size={16} color={uiColors.danger} />}
               />
             ) : null}
           </View>
@@ -622,9 +622,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   countBadgeText: {
-    color: '#FFFFFF',
+    color: uiColors.onPrimary,
     fontSize: 10,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   draftBanner: {
     flexDirection: 'row',
@@ -634,23 +634,23 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderRadius: uiRadius.lg,
     borderWidth: 1,
-    borderColor: '#2C3A4F',
-    backgroundColor: '#141C28',
+    borderColor: '#323849',
+    backgroundColor: uiColors.surface,
   },
   draftTitle: {
-    color: '#E4F0FF',
+    color: uiColors.textPrimary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   draftText: {
-    color: '#9FB0CA',
+    color: uiColors.textSecondary,
     fontSize: 12,
     marginTop: 2,
   },
   draftAction: {
-    color: '#8FB9FF',
+    color: '#F7C77A',
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   searchInput: {
     marginBottom: 10,
@@ -670,22 +670,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#2C3A4F',
-    backgroundColor: '#1A2230',
+    borderColor: '#323849',
+    backgroundColor: uiColors.surfaceSecondary,
     paddingHorizontal: 12,
   },
   sortChipActive: {
-    borderColor: '#5A92D6',
-    backgroundColor: '#1D324D',
+    borderColor: 'rgba(242, 169, 59, 0.45)',
+    backgroundColor: uiColors.primarySoft,
   },
   sortChipText: {
-    color: '#B7C2D6',
+    color: '#C5C8D3',
     fontSize: 12,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   sortChipTextActive: {
-    color: '#E4F0FF',
-    fontWeight: '700',
+    color: '#FBE3BC',
+    fontFamily: uiFonts.bold,
   },
   countText: {
     marginLeft: 'auto',
@@ -725,7 +725,7 @@ const styles = StyleSheet.create({
     flex: 1,
     color: uiColors.textPrimary,
     fontSize: 17,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     lineHeight: 23,
   },
   pinButton: {
@@ -735,7 +735,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   notePreview: {
-    color: '#D1D1D6',
+    color: uiColors.textSecondary,
     fontSize: 15,
     lineHeight: 21,
     marginTop: 2,
@@ -758,18 +758,18 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 8,
     paddingVertical: 2,
-    backgroundColor: '#1A2230',
+    backgroundColor: uiColors.surfaceSecondary,
   },
   taskChipDone: {
     backgroundColor: '#1C3A2A',
   },
   taskChipText: {
-    color: '#B7C2D6',
+    color: '#C5C8D3',
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   taskChipTextDone: {
-    color: '#8FE3A8',
+    color: uiColors.success,
   },
   emptyListContainer: {
     marginTop: 50,
@@ -780,12 +780,12 @@ const styles = StyleSheet.create({
     marginTop: 12,
     color: uiColors.textPrimary,
     fontSize: 18,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
     marginBottom: 6,
   },
   emptyListText: {
     textAlign: 'center',
-    color: '#888A90',
+    color: uiColors.textMuted,
     fontSize: 14,
     lineHeight: 20,
   },
@@ -799,7 +799,7 @@ const styles = StyleSheet.create({
     backgroundColor: uiColors.surface,
     borderRadius: uiRadius.xl,
     borderWidth: 1,
-    borderColor: '#33343A',
+    borderColor: uiColors.border,
     padding: 12,
     maxHeight: '80%',
   },
@@ -809,9 +809,9 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   modalTitle: {
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 18,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   modalSubtitle: {
     color: uiColors.textMuted,
@@ -819,7 +819,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   emptyTrashText: {
-    color: '#9A9AA0',
+    color: uiColors.textSecondary,
     textAlign: 'center',
     marginTop: 14,
     marginBottom: 10,
@@ -838,17 +838,17 @@ const styles = StyleSheet.create({
     marginRight: 6,
   },
   trashTitle: {
-    color: '#FFFFFF',
+    color: uiColors.textPrimary,
     fontSize: 14,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   trashMeta: {
-    color: '#9A9AA0',
+    color: uiColors.textSecondary,
     fontSize: 11,
     marginTop: 3,
   },
   trashPreview: {
-    color: '#D1D1D6',
+    color: uiColors.textSecondary,
     fontSize: 12,
     marginTop: 2,
   },

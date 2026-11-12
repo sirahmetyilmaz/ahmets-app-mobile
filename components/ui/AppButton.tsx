@@ -1,7 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, StyleProp, StyleSheet, Text, TouchableOpacity, View, ViewStyle } from 'react-native';
 
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiSpacing } from '@/constants/uiTheme';
+import { uiColors, uiFonts, uiMaxFontSizeMultiplier, uiRadius, uiSpacing } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 type AppButtonVariant = 'primary' | 'secondary' | 'danger';
@@ -48,12 +48,13 @@ export function AppButton({
       accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
     >
-      {loading ? <ActivityIndicator color={uiColors.textPrimary} /> : (
+      {loading ? <ActivityIndicator color={variantTextColors[variant]} /> : (
         <>
-          {leftIcon ? <View style={styles.leftIcon}>{leftIcon}</View> : null}
+          {leftIcon ? <View style={styles.leftIcon}>{tintIcon(leftIcon, variant)}</View> : null}
           <Text
             style={[
               styles.title,
+              { color: variantTextColors[variant] },
               size === 'sm' ? styles.titleSmall : null,
               !hasLeftIcon ? styles.titleNoIcon : null,
             ]}
@@ -61,11 +62,20 @@ export function AppButton({
           >
             {translatedTitle}
           </Text>
-          {rightIcon ? <View style={styles.rightIcon}>{rightIcon}</View> : null}
+          {rightIcon ? <View style={styles.rightIcon}>{tintIcon(rightIcon, variant)}</View> : null}
         </>
       )}
     </TouchableOpacity>
   );
+}
+
+/**
+ * Filled variants (primary, danger) force the icon colour to match the label, so callers that
+ * still pass a white icon stay readable on the saffron fill. Secondary keeps the caller's colour.
+ */
+function tintIcon(icon: React.ReactNode, variant: AppButtonVariant): React.ReactNode {
+  if (variant === 'secondary' || !React.isValidElement<{ color?: string }>(icon)) return icon;
+  return React.cloneElement(icon, { color: variantTextColors[variant] });
 }
 
 const styles = StyleSheet.create({
@@ -80,7 +90,7 @@ const styles = StyleSheet.create({
   title: {
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '600',
+    fontFamily: uiFonts.bold,
     marginLeft: 8,
   },
   titleSmall: {
@@ -110,9 +120,8 @@ const sizeStyles = StyleSheet.create({
     paddingHorizontal: uiSpacing.md,
   },
   sm: {
-    minHeight: 44,
+    minHeight: 46,
     paddingHorizontal: uiSpacing.sm,
-    borderRadius: uiRadius.sm,
   },
 });
 
@@ -124,6 +133,15 @@ const variantStyles = StyleSheet.create({
     backgroundColor: uiColors.surfaceSecondary,
   },
   danger: {
-    backgroundColor: uiColors.danger,
+    backgroundColor: 'transparent',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 107, 107, 0.45)',
   },
 });
+
+/** Label/spinner colour per variant. Exported so callers can tint their icons to match. */
+export const variantTextColors: Record<AppButtonVariant, string> = {
+  primary: uiColors.onPrimary,
+  secondary: uiColors.textPrimary,
+  danger: uiColors.danger,
+};

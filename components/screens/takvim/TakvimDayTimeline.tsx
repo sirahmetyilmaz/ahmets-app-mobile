@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 import { getLocalDateString } from '@/utils/calendar/dateUtils';
 import type { DisplayEvent } from './TakvimScreenModel';
 import { TakvimSwipeArea } from './TakvimSwipeArea';
@@ -86,7 +86,7 @@ export function TakvimDayTimeline({
       {startHour > 0 ? (
         <Pressable
           onPress={() => setShowEarlyHours(true)}
-          style={styles.earlyToggle}
+          style={({ pressed }) => [styles.earlyToggle, pressed ? { opacity: 0.7 } : null]}
           accessibilityRole="button"
           accessibilityLabel={tx('Gece saatlerini göster', 'Show early hours')}
         >
@@ -167,7 +167,7 @@ const styles = StyleSheet.create({
     width: LABEL_WIDTH - 8,
     color: takvimColors.textMuted,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     paddingTop: 7,
   },
   allDayList: {
@@ -185,7 +185,7 @@ const styles = StyleSheet.create({
   allDayChipText: {
     color: takvimColors.textPrimary,
     fontSize: 13,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
   earlyToggle: {
     flexDirection: 'row',
@@ -198,7 +198,7 @@ const styles = StyleSheet.create({
   earlyToggleText: {
     color: takvimColors.accent,
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   track: {
     position: 'relative',
@@ -221,7 +221,7 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     color: takvimColors.textMuted,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   hourLine: {
     flex: 1,
@@ -232,7 +232,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 0,
     height: 2,
-    backgroundColor: '#FF6B6B',
+    backgroundColor: uiColors.danger,
   },
   nowDot: {
     position: 'absolute',
@@ -241,7 +241,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#FF6B6B',
+    backgroundColor: uiColors.danger,
   },
   block: {
     position: 'absolute',
@@ -254,12 +254,12 @@ const styles = StyleSheet.create({
   blockTitle: {
     color: takvimColors.textPrimary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   blockTime: {
     color: takvimColors.chipText,
     fontSize: 11,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
     marginTop: 2,
   },
   pressed: {

@@ -2,11 +2,11 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { uiColors, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiFonts } from '@/constants/uiTheme';
 
 import { parseNoteBlocks, type InlineSegment, type NoteBlock } from './noteMarkdown';
 
-const ACCENT = '#8FB9FF';
+const ACCENT = '#F7C77A';
 
 const renderInline = (segments: InlineSegment[], baseKey: string) =>
   segments.map((segment, index) => (
@@ -73,7 +73,7 @@ export function NoteMarkdownView({ content, onToggleTask, emptyText, checkboxLab
             <Ionicons
               name={block.checked ? 'checkbox' : 'square-outline'}
               size={22}
-              color={block.checked ? uiColors.success : '#9FB0CA'}
+              color={block.checked ? uiColors.success : uiColors.textSecondary}
               style={styles.checkbox}
             />
             <Text style={[styles.text, styles.rowText, block.checked ? styles.taskDone : null]} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
@@ -139,7 +139,7 @@ const styles = StyleSheet.create({
     color: uiColors.textMuted,
   },
   bold: {
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
   },
   italic: {
     fontStyle: 'italic',
@@ -163,20 +163,20 @@ const styles = StyleSheet.create({
   h1: {
     fontSize: 22,
     lineHeight: 29,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginTop: 6,
   },
   h2: {
     fontSize: 19,
     lineHeight: 26,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     marginTop: 4,
   },
   h3: {
     fontSize: 17,
     lineHeight: 24,
-    fontWeight: '800',
-    color: '#CFE0FB',
+    fontFamily: uiFonts.extrabold,
+    color: uiColors.textSecondary,
   },
   row: {
     flexDirection: 'row',
@@ -199,11 +199,11 @@ const styles = StyleSheet.create({
   marker: {
     minWidth: 20,
     color: ACCENT,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   quote: {
     borderLeftWidth: 3,
-    borderLeftColor: 'rgba(143,185,255,0.5)',
+    borderLeftColor: 'rgba(247, 199, 122, 0.5)',
     paddingLeft: 10,
     marginVertical: 2,
   },

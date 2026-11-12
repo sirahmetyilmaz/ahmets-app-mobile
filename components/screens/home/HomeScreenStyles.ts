@@ -1,7 +1,7 @@
 import { StyleSheet } from 'react-native';
 
 import { HOME_GUTTER, homeColors } from '@/components/screens/home/homeTheme';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 
 const chipBase = {
   flexDirection: 'row' as const,
@@ -28,8 +28,8 @@ export const styles = StyleSheet.create({
   // --- Top block ---
   topBlock: { alignItems: 'center', paddingTop: 8, gap: 4 },
   topTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, maxWidth: '100%' },
-  topTitle: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 26, fontWeight: '700', lineHeight: 32, textAlign: 'center' },
-  topDate: { color: homeColors.textSecondary, fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  topTitle: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 26, fontFamily: uiFonts.bold, lineHeight: 32, textAlign: 'center' },
+  topDate: { color: homeColors.textSecondary, fontSize: 14, fontFamily: uiFonts.semibold, textAlign: 'center' },
   topSubtitle: { color: homeColors.textMuted, fontSize: 13, lineHeight: 18, textAlign: 'center' },
   birthdayBanner: {
     flexDirection: 'row',
@@ -41,17 +41,17 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.warningSoft,
   },
-  birthdayText: { flexShrink: 1, color: homeColors.warningText, fontSize: 14, fontWeight: '700' },
+  birthdayText: { flexShrink: 1, color: homeColors.warningText, fontSize: 14, fontFamily: uiFonts.bold },
   topChipsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 8, maxWidth: '100%' },
   topChip: { ...chipBase, maxWidth: '100%' },
   topChipShrink: { flexShrink: 1 },
-  topChipStrong: { color: homeColors.textPrimary, fontSize: 13, fontWeight: '700' },
-  topChipText: { flexShrink: 1, color: homeColors.chipText, fontSize: 13, fontWeight: '600' },
+  topChipStrong: { color: homeColors.textPrimary, fontSize: 13, fontFamily: uiFonts.bold },
+  topChipText: { flexShrink: 1, color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.semibold },
 
   // --- Cards & section headers ---
   card: { width: '100%', borderRadius: uiRadius.lg, padding: HOME_GUTTER, gap: 10 },
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 44 },
-  sectionTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 19, fontWeight: '700' },
+  sectionTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 19, fontFamily: uiFonts.bold },
   titleWithBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   countBadge: {
@@ -59,7 +59,7 @@ export const styles = StyleSheet.create({
     textAlign: 'center',
     color: homeColors.chipActiveText,
     fontSize: 12,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 999,
@@ -67,7 +67,7 @@ export const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   headerPill: { ...chipBase, minHeight: 34 },
-  headerPillText: { color: homeColors.chipText, fontSize: 12, fontWeight: '700' },
+  headerPillText: { color: homeColors.chipText, fontSize: 12, fontFamily: uiFonts.bold },
   roundButton: {
     width: 40,
     height: 40,
@@ -88,7 +88,7 @@ export const styles = StyleSheet.create({
     borderColor: homeColors.panelBorder,
   },
   disclosureRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, alignSelf: 'flex-start' },
-  disclosureText: { color: homeColors.textSecondary, fontSize: 13, fontWeight: '700' },
+  disclosureText: { color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.bold },
   pressed: { opacity: 0.7 },
   flex1: { flex: 1 },
   listGap: { gap: 8 },
@@ -99,9 +99,9 @@ export const styles = StyleSheet.create({
   chipWrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: chipBase,
   chipActive: { backgroundColor: homeColors.chipActive, borderColor: homeColors.chipActiveBorder },
-  chipText: { color: homeColors.chipText, fontSize: 13, fontWeight: '700', flexShrink: 1 },
+  chipText: { color: homeColors.chipText, fontSize: 13, fontFamily: uiFonts.bold, flexShrink: 1 },
   chipTextActive: { color: homeColors.chipActiveText },
-  chipCount: { color: homeColors.textMuted, fontSize: 12, fontWeight: '700' },
+  chipCount: { color: homeColors.textMuted, fontSize: 12, fontFamily: uiFonts.bold },
   chipShrink: { flexShrink: 1, maxWidth: '100%' },
   chipSelfStart: { alignSelf: 'flex-start' },
   categoryChip: {
@@ -125,7 +125,7 @@ export const styles = StyleSheet.create({
   badge: {
     alignSelf: 'flex-start',
     fontSize: 12,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 8,
@@ -137,10 +137,10 @@ export const styles = StyleSheet.create({
   emptyText: { color: homeColors.textSecondary, fontSize: 14, lineHeight: 20 },
   mutedText: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17 },
   hintText: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17 },
-  linkText: { color: homeColors.accent, fontSize: 13, fontWeight: '700', paddingVertical: 4 },
+  linkText: { color: homeColors.accent, fontSize: 13, fontFamily: uiFonts.bold, paddingVertical: 4 },
   errorText: { color: homeColors.danger },
   noticeText: { color: homeColors.warning, fontSize: 13, lineHeight: 18 },
-  fieldLabel: { color: homeColors.textSecondary, fontSize: 12, fontWeight: '700' },
+  fieldLabel: { color: homeColors.textSecondary, fontSize: 12, fontFamily: uiFonts.bold },
   smallButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -151,7 +151,7 @@ export const styles = StyleSheet.create({
     backgroundColor: homeColors.chip,
     alignSelf: 'flex-start',
   },
-  smallButtonText: { color: homeColors.accent, fontSize: 12, fontWeight: '700' },
+  smallButtonText: { color: homeColors.accent, fontSize: 12, fontFamily: uiFonts.bold },
   stateBox: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -173,17 +173,16 @@ export const styles = StyleSheet.create({
 
   // --- Checklist rows ---
   swipeContainer: { borderRadius: uiRadius.lg },
+  // Same as the web: borderless, slightly tighter rows; overdue = a soft red tint only.
   checkRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 52,
+    minHeight: 48,
     paddingRight: 12,
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.row,
-    borderWidth: 1,
-    borderColor: homeColors.rowBorder,
   },
-  checkRowOverdue: { borderColor: homeColors.overdueBorder, backgroundColor: homeColors.overdueRow },
+  checkRowOverdue: { backgroundColor: 'rgba(255, 107, 107, 0.07)' },
   checkbox: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   checkRowBody: { flex: 1, paddingVertical: 8, gap: 2 },
   checkText: { color: homeColors.textPrimary, fontSize: 15, lineHeight: 20 },
@@ -209,10 +208,10 @@ export const styles = StyleSheet.create({
     backgroundColor: '#1F7A3D',
     borderRadius: uiRadius.lg,
   },
-  swipeCompleteText: { color: homeColors.textPrimary, fontSize: 13, fontWeight: '700' },
+  swipeCompleteText: { color: homeColors.textPrimary, fontSize: 13, fontFamily: uiFonts.bold },
   swipeActionsRow: { flexDirection: 'row' },
   swipeAction: { width: 66, alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 4 },
-  swipeActionText: { fontSize: 12, fontWeight: '700' },
+  swipeActionText: { fontSize: 12, fontFamily: uiFonts.bold },
   historyRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -222,7 +221,7 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.panel,
   },
-  historyTitle: { color: homeColors.textPrimary, fontSize: 13, fontWeight: '600' },
+  historyTitle: { color: homeColors.textPrimary, fontSize: 13, fontFamily: uiFonts.semibold },
   checklistFooter: { gap: 8 },
 
   // --- Sheets & modals ---
@@ -235,9 +234,9 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.xl,
     backgroundColor: homeColors.surfaceRaised,
   },
-  sheetTitle: { color: homeColors.textSecondary, fontSize: 13, fontWeight: '700', paddingHorizontal: 8, paddingVertical: 6 },
+  sheetTitle: { color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.bold, paddingHorizontal: 8, paddingVertical: 6 },
   sheetButton: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48, paddingHorizontal: 8, borderRadius: uiRadius.md },
-  sheetButtonText: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  sheetButtonText: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   modalOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: HOME_GUTTER, backgroundColor: homeColors.backdrop },
   modalCard: {
     width: '100%',
@@ -247,7 +246,7 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.xl,
     backgroundColor: homeColors.surface,
   },
-  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontWeight: '700', textAlign: 'center' },
+  modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
   modalInput: { fontSize: 16 },
   modalPickerRow: { flexDirection: 'row', gap: 8 },
   modalPickerButton: {
@@ -260,7 +259,7 @@ export const styles = StyleSheet.create({
     backgroundColor: homeColors.surfaceSecondary,
   },
   modalPickerButtonWide: { flex: 1 },
-  modalPickerText: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  modalPickerText: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   modalButtonRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
   modalButtonHalf: { flex: 1 },
 
@@ -274,16 +273,16 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.warningSoft,
   },
-  todayEventText: { flex: 1, color: homeColors.warningText, fontSize: 14, fontWeight: '600', lineHeight: 19 },
+  todayEventText: { flex: 1, color: homeColors.warningText, fontSize: 14, fontFamily: uiFonts.semibold, lineHeight: 19 },
   todayItemRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingRight: 12,
+    paddingRight: 4,
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.row,
-    borderWidth: 1,
-    borderColor: homeColors.rowBorder,
   },
+  todayEditButton: { width: 36, height: 36, borderRadius: 999, alignItems: 'center', justifyContent: 'center' },
+  todayMoreButton: { alignSelf: 'flex-start', minHeight: 32, justifyContent: 'center' },
 
   // --- Countdowns ---
   countdownRow: {
@@ -299,9 +298,9 @@ export const styles = StyleSheet.create({
   },
   countdownRowExpired: { opacity: 0.75 },
   countdownRowMain: { flex: 1, gap: 2, paddingVertical: 2 },
-  countdownTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  countdownTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   countdownMeta: { color: homeColors.textMuted, fontSize: 12 },
-  countdownRemaining: { color: homeColors.success, fontSize: 17, fontWeight: '700' },
+  countdownRemaining: { color: homeColors.success, fontSize: 17, fontFamily: uiFonts.bold },
 
   // --- Upcoming ---
   upcomingScrollContent: { gap: 10, paddingRight: 8 },
@@ -316,9 +315,9 @@ export const styles = StyleSheet.create({
     borderColor: homeColors.rowBorder,
   },
   upcomingCardTop: { gap: 2 },
-  upcomingDate: { color: homeColors.chipActiveText, fontSize: 13, fontWeight: '700' },
-  upcomingWindow: { color: homeColors.accent, fontSize: 12, fontWeight: '700' },
-  upcomingTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 14, fontWeight: '600', lineHeight: 19 },
+  upcomingDate: { color: homeColors.chipActiveText, fontSize: 13, fontFamily: uiFonts.bold },
+  upcomingWindow: { color: homeColors.accent, fontSize: 12, fontFamily: uiFonts.bold },
+  upcomingTitle: { flex: 1, color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold, lineHeight: 19 },
   upcomingFooter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   sourceGoogle: { backgroundColor: '#172A46', color: '#93C5FD' },
   sourcePersonal: { backgroundColor: '#281447', color: '#DDD6FE' },
@@ -335,11 +334,11 @@ export const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: homeColors.chip,
   },
-  seasonChipText: { color: homeColors.accentMuted, fontSize: 12, fontWeight: '700' },
+  seasonChipText: { color: homeColors.accentMuted, fontSize: 12, fontFamily: uiFonts.bold },
   weatherHero: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   weatherHeroText: { flex: 1 },
-  weatherTemp: { color: homeColors.textPrimary, fontSize: 40, fontWeight: '700', lineHeight: 46 },
-  weatherDescription: { color: homeColors.textSecondary, fontSize: 15, fontWeight: '600' },
+  weatherTemp: { color: homeColors.textPrimary, fontSize: 40, fontFamily: uiFonts.bold, lineHeight: 46 },
+  weatherDescription: { color: homeColors.textSecondary, fontSize: 15, fontFamily: uiFonts.semibold },
   weatherTiles: { flexDirection: 'row', gap: 8 },
   weatherTile: {
     flex: 1,
@@ -350,8 +349,8 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 2,
   },
-  weatherTileLabel: { color: homeColors.textMuted, fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  weatherTileValue: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700', textAlign: 'center' },
+  weatherTileLabel: { color: homeColors.textMuted, fontSize: 12, fontFamily: uiFonts.semibold, textAlign: 'center' },
+  weatherTileValue: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold, textAlign: 'center' },
   outfitRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
   outfitText: { flex: 1, color: homeColors.textSecondary, fontSize: 13, lineHeight: 19 },
   hourlyScroll: { flexGrow: 0 },
@@ -364,9 +363,9 @@ export const styles = StyleSheet.create({
     borderRadius: uiRadius.lg,
     backgroundColor: homeColors.surfaceSecondary,
   },
-  hourlyTime: { color: homeColors.textSecondary, fontSize: 12, fontWeight: '700' },
-  hourlyTemp: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
-  hourlyRain: { color: homeColors.accent, fontSize: 12, fontWeight: '600' },
+  hourlyTime: { color: homeColors.textSecondary, fontSize: 12, fontFamily: uiFonts.bold },
+  hourlyTemp: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
+  hourlyRain: { color: homeColors.accent, fontSize: 12, fontFamily: uiFonts.semibold },
 
   // --- Daily picks ---
   pickRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
@@ -387,6 +386,6 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: homeColors.chipActive,
   },
-  pickLabel: { color: homeColors.textMuted, fontSize: 12, fontWeight: '700' },
-  pickTitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  pickLabel: { color: homeColors.textMuted, fontSize: 12, fontFamily: uiFonts.bold },
+  pickTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
 });

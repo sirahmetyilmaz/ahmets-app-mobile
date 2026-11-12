@@ -6,7 +6,7 @@ import { ScrollView, Share, StyleSheet, Text, TouchableOpacity, View } from 'rea
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
   },
   senderText: {
     fontSize: 16,
-    fontWeight: 'bold',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
     marginBottom: 5,
   },
@@ -149,6 +149,6 @@ const styles = StyleSheet.create({
   actionButtonText: {
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
 });

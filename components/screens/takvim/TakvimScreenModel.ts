@@ -35,6 +35,7 @@ import type {
   ImportantDayMarking,
   ReminderUnit,
 } from '@/utils/calendar/types';
+import { dedupeManagedSpecialEvents } from '@/utils/calendar/dedupeSpecialEvents';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId } from '@/utils/calendar/types';
 import { transactManagedJsonValue } from '@/utils/cloudSync';
 import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
@@ -199,7 +200,8 @@ export const buildDefaultManagedSpecialEvents = (): ManagedSpecialEvent[] => {
 
 export const upgradeManagedSpecialEventRules = (events: ManagedSpecialEvent[]): ManagedSpecialEvent[] => {
   const seedYear = new Date().getFullYear();
-  return events.map((event) => {
+  // Drop duplicate copies left by older sync merges.
+  return dedupeManagedSpecialEvents(events).map((event) => {
     if (typeof event.usesBuiltInRule === 'boolean') return event;
     const builtInEvent = resolveBuiltInSpecialDayForSourceId(event.sourceId, seedYear);
     if (!builtInEvent || builtInEvent.title !== event.title) return event;

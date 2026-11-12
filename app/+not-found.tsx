@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Link, Stack } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 export default function NotFoundScreen() {
@@ -42,7 +42,7 @@ const styles = StyleSheet.create({
   title: {
     marginTop: 16,
     fontSize: 22,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
     color: uiColors.textPrimary,
     textAlign: 'center',
   },
@@ -55,8 +55,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   linkText: {
-    color: '#FFFFFF',
+    color: uiColors.onPrimary,
     fontSize: 16,
-    fontWeight: '600',
+    fontFamily: uiFonts.semibold,
   },
 });

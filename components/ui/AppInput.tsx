@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, TextInput, TextInputProps } from 'react-native';
 
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiFonts, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 
 export function AppInput(props: TextInputProps) {
@@ -26,5 +26,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 16,
+    fontFamily: uiFonts.medium,
   },
 });

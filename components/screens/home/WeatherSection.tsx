@@ -165,7 +165,7 @@ function WeatherSectionComponent({
           </View>
           {!authRequired ? (
             <Pressable
-              style={styles.roundButton}
+              style={({ pressed }) => [styles.roundButton, pressed ? { opacity: 0.7 } : null]}
               onPress={onRefresh}
               disabled={loading || !source}
               hitSlop={6}
@@ -191,7 +191,7 @@ function WeatherSectionComponent({
         <>
           <View style={styles.chipWrapRow}>
             <Pressable
-              style={[styles.chip, source === 'location' ? styles.chipActive : null]}
+              style={({ pressed }) => [[styles.chip, source === 'location' ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
               onPress={() => { setCityEditorOpen(false); onUseLocation(); }}
               accessibilityRole="button"
               accessibilityState={{ selected: source === 'location' }}
@@ -200,7 +200,7 @@ function WeatherSectionComponent({
               <HText style={[styles.chipText, source === 'location' ? styles.chipTextActive : null]}>{tx('Konumumu kullan', 'Use my location')}</HText>
             </Pressable>
             <Pressable
-              style={[styles.chip, styles.chipShrink, source === 'city' ? styles.chipActive : null]}
+              style={({ pressed }) => [[styles.chip, styles.chipShrink, source === 'city' ? styles.chipActive : null], pressed ? { opacity: 0.7 } : null]}
               onPress={() => { setCityInput(savedCity); setCityEditorOpen((open) => !open); }}
               accessibilityRole="button"
               accessibilityState={{ selected: source === 'city', expanded: cityEditorOpen }}
@@ -299,7 +299,7 @@ function WeatherSectionComponent({
       {current && weather ? (
         <View style={styles.subsection}>
           <Pressable
-            style={styles.disclosureRow}
+            style={({ pressed }) => [styles.disclosureRow, pressed ? { opacity: 0.7 } : null]}
             onPress={onTogglePlanner}
             accessibilityRole="button"
             accessibilityState={{ expanded: plannerOpen }}

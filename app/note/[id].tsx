@@ -42,7 +42,7 @@ import {
 } from '@/components/screens/notes/noteUtils';
 import { shareText } from '@/components/screens/notes/saveTextFile';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -801,7 +801,7 @@ const styles = StyleSheet.create({
   titleInput: {
     color: uiColors.textPrimary,
     fontSize: 22,
-    fontWeight: '800',
+    fontFamily: uiFonts.extrabold,
     paddingVertical: 6,
     paddingHorizontal: 0,
   },
@@ -838,15 +838,15 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(48, 209, 88, 0.12)',
   },
   savePillPending: {
-    backgroundColor: 'rgba(10, 111, 245, 0.18)',
+    backgroundColor: uiColors.primarySoft,
   },
   savePillText: {
-    color: '#8FE3A8',
+    color: uiColors.success,
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   savePillTextPending: {
-    color: '#9CC5FF',
+    color: '#F7C77A',
   },
   toolbar: {
     flexDirection: 'row',
@@ -873,15 +873,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   segmentButtonActive: {
-    backgroundColor: '#1D324D',
+    backgroundColor: uiColors.primarySoft,
   },
   segmentText: {
     color: uiColors.textSecondary,
     fontSize: 13,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   segmentTextActive: {
-    color: '#E4F0FF',
+    color: uiColors.textPrimary,
   },
   formatButtons: {
     flexDirection: 'row',
@@ -900,10 +900,10 @@ const styles = StyleSheet.create({
   formatButtonText: {
     color: uiColors.textPrimary,
     fontSize: 16,
-    fontWeight: '700',
+    fontFamily: uiFonts.bold,
   },
   formatButtonBold: {
-    fontWeight: '900',
+    fontFamily: uiFonts.extrabold,
   },
   contentInput: {
     flex: 1,

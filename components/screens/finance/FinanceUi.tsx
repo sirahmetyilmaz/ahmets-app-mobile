@@ -6,7 +6,7 @@ import { formatIsoDateTr, type CardRateInfo, type RateTier } from '@/components/
 import { rateStatusText } from '@/components/screens/finance/useFinanceData';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { AppInput } from '@/components/ui/AppInput';
-import { uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 import { formatAmountInput, formatNumberTr, formatTry } from '@/utils/numberFormat';
@@ -98,7 +98,7 @@ export function ResultRow({ label, value, hint, total, tone }: { label: string; 
   return (
     <View style={[fStyles.row, total ? fStyles.rowTotal : null]}>
       <View style={fStyles.rowLabelBox}>
-        <FText style={[fStyles.rowLabel, total ? { color: valueColor, fontWeight: '800' } : null]}>{label}</FText>
+        <FText style={[fStyles.rowLabel, total ? { color: valueColor, fontFamily: uiFonts.extrabold } : null]}>{label}</FText>
         {hint ? <FText style={fStyles.rowHint}>{hint}</FText> : null}
       </View>
       <FText style={[fStyles.rowValue, { color: valueColor }, total ? fStyles.rowValueTotal : null]} selectable>{value}</FText>
@@ -358,12 +358,12 @@ export const fStyles = StyleSheet.create({
   },
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, minHeight: 36 },
   cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
-  cardTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 18, fontWeight: '700' },
+  cardTitle: { flexShrink: 1, color: homeColors.primary, fontSize: 18, fontFamily: uiFonts.bold },
   cardActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   field: { gap: 6 },
-  fieldLabel: { color: homeColors.textSecondary, fontSize: 13, fontWeight: '700' },
+  fieldLabel: { color: homeColors.textSecondary, fontSize: 13, fontFamily: uiFonts.bold },
   fieldHint: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17 },
-  fieldError: { color: homeColors.danger, fontSize: 12, fontWeight: '700', lineHeight: 17 },
+  fieldError: { color: homeColors.danger, fontSize: 12, fontFamily: uiFonts.bold, lineHeight: 17 },
   input: { fontSize: 16 },
   inputError: { borderWidth: 1, borderColor: homeColors.danger },
   twoCol: { flexDirection: 'row', gap: 10 },
@@ -373,8 +373,8 @@ export const fStyles = StyleSheet.create({
   rowLabelBox: { flexShrink: 1, gap: 2 },
   rowLabel: { color: homeColors.textSecondary, fontSize: 14 },
   rowHint: { color: homeColors.textMuted, fontSize: 12, lineHeight: 16 },
-  rowValue: { fontSize: 15, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  rowValueTotal: { fontSize: 17, fontWeight: '800' },
+  rowValue: { fontSize: 15, fontFamily: uiFonts.bold, fontVariant: ['tabular-nums'] },
+  rowValueTotal: { fontSize: 17, fontFamily: uiFonts.extrabold },
   kpiRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   kpi: {
     flexGrow: 1,
@@ -390,12 +390,12 @@ export const fStyles = StyleSheet.create({
   kpiGood: { borderColor: '#1F7A3D' },
   kpiBad: { borderColor: homeColors.overdueBorder },
   kpiWarn: { borderColor: '#7A5A1A' },
-  kpiLabel: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
-  kpiValue: { fontSize: 20, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  kpiLabel: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, letterSpacing: 0.6, textTransform: 'uppercase' },
+  kpiValue: { fontSize: 20, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   kpiSub: { color: homeColors.textSecondary, fontSize: 12, lineHeight: 16 },
   hero: { gap: 4, padding: 14, borderRadius: uiRadius.lg, backgroundColor: homeColors.panel, borderWidth: 1, borderColor: homeColors.panelBorder, alignItems: 'flex-start' },
-  heroLabel: { color: homeColors.accentMuted, fontSize: 12, fontWeight: '800', letterSpacing: 0.6, textTransform: 'uppercase' },
-  heroValue: { color: homeColors.textPrimary, fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  heroLabel: { color: homeColors.accentMuted, fontSize: 12, fontFamily: uiFonts.extrabold, letterSpacing: 0.6, textTransform: 'uppercase' },
+  heroValue: { color: homeColors.textPrimary, fontSize: 30, fontFamily: uiFonts.extrabold, fontVariant: ['tabular-nums'] },
   heroSub: { color: homeColors.textSecondary, fontSize: 12, lineHeight: 17 },
   note: { padding: 10, borderRadius: uiRadius.md, borderWidth: 1 },
   noteInfo: { backgroundColor: homeColors.chip, borderColor: homeColors.chipBorder },
@@ -404,7 +404,7 @@ export const fStyles = StyleSheet.create({
   noteText: { color: homeColors.textPrimary, fontSize: 13, lineHeight: 19 },
   disclosure: { borderTopWidth: 1, borderTopColor: homeColors.border, paddingTop: 2 },
   disclosureRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 44 },
-  disclosureText: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 14, fontWeight: '700' },
+  disclosureText: { flexShrink: 1, color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.bold },
   disclosureBody: { gap: 8, paddingBottom: 6 },
   bulletRow: { flexDirection: 'row', gap: 6 },
   bulletDot: { color: homeColors.textMuted, fontSize: 13, lineHeight: 19 },
@@ -426,7 +426,7 @@ export const fStyles = StyleSheet.create({
   chipOk: { backgroundColor: homeColors.successSoft, borderColor: '#1F7A3D' },
   chipWarn: { backgroundColor: homeColors.warningSoft, borderColor: '#7A5A1A' },
   chipInfo: { backgroundColor: homeColors.chip, borderColor: homeColors.chipBorder },
-  chipText: { flexShrink: 1, color: homeColors.chipText, fontSize: 12, fontWeight: '700' },
+  chipText: { flexShrink: 1, color: homeColors.chipText, fontSize: 12, fontFamily: uiFonts.bold },
   chipTextActive: { color: homeColors.chipActiveText },
   smallButton: {
     flexDirection: 'row',
@@ -438,29 +438,29 @@ export const fStyles = StyleSheet.create({
     backgroundColor: homeColors.chip,
     alignSelf: 'flex-start',
   },
-  smallButtonText: { color: homeColors.accent, fontSize: 13, fontWeight: '700' },
+  smallButtonText: { color: homeColors.accent, fontSize: 13, fontFamily: uiFonts.bold },
   panel: { gap: 8, padding: 12, borderRadius: uiRadius.lg, backgroundColor: homeColors.panel, borderWidth: 1, borderColor: homeColors.panelBorder },
   panelActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   mutedText: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17 },
   emptyText: { color: homeColors.textSecondary, fontSize: 14, lineHeight: 20 },
-  subtitle: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '800' },
+  subtitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.extrabold },
   buttonRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   buttonFlex: { flexGrow: 1, flexBasis: 120 },
   verdict: { gap: 4, padding: 12, borderRadius: uiRadius.lg, borderWidth: 1 },
   verdictGood: { backgroundColor: homeColors.successSoft, borderColor: '#1F7A3D' },
   verdictBad: { backgroundColor: homeColors.dangerSoft, borderColor: homeColors.overdueBorder },
-  verdictTitle: { fontSize: 16, fontWeight: '800' },
+  verdictTitle: { fontSize: 16, fontFamily: uiFonts.extrabold },
   verdictText: { color: homeColors.textPrimary, fontSize: 13, lineHeight: 19 },
   tableWrap: { borderRadius: uiRadius.md, borderWidth: 1, borderColor: homeColors.border, overflow: 'hidden' },
-  tableCaption: { color: homeColors.textPrimary, fontSize: 14, fontWeight: '800', paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4 },
+  tableCaption: { color: homeColors.textPrimary, fontSize: 14, fontFamily: uiFonts.extrabold, paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4 },
   tableRow: { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: homeColors.border },
   tableHeaderRow: { backgroundColor: homeColors.surfaceSecondary },
   tableRowActive: { backgroundColor: homeColors.chipActive },
   tableRowWarn: { backgroundColor: homeColors.warningSoft },
   tableFooterRow: { borderTopWidth: 2, borderTopColor: homeColors.chipActiveBorder, borderBottomWidth: 0 },
   cell: { paddingHorizontal: 8, paddingVertical: 8, color: homeColors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
-  headerCell: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', textTransform: 'uppercase' },
-  boldCell: { color: homeColors.textPrimary, fontWeight: '700' },
+  headerCell: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, textTransform: 'uppercase' },
+  boldCell: { color: homeColors.textPrimary, fontFamily: uiFonts.bold },
   disclaimer: { color: homeColors.textMuted, fontSize: 12, lineHeight: 17, textAlign: 'center', paddingHorizontal: 8 },
   pressed: { opacity: 0.7 },
   disabled: { opacity: 0.5 },

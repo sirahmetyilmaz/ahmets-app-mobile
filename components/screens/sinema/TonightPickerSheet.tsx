@@ -32,7 +32,7 @@ import {
   type TonightType,
 } from '@/components/screens/sinema/tonightPicker';
 import { AppButton } from '@/components/ui/AppButton';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
@@ -216,12 +216,12 @@ export function TonightPickerSheet({ visible, items, onClose, onStart, onOpenDet
 
   const footer = step === 'filters' ? (
     <View style={local.footerRow}>
-      <AppButton title={tx('Sıfırla', 'Reset')} variant="secondary" size="sm" onPress={() => setFilters({ ...DEFAULT_TONIGHT_FILTERS })} />
+      <AppButton title={tx('Sıfırla', 'Reset')} variant="secondary" onPress={() => setFilters({ ...DEFAULT_TONIGHT_FILTERS })} />
       <AppButton title={tx('Çarkı hazırla', 'Build the wheel')} onPress={prepareWheel} disabled={!result.candidates.length} style={local.flex1} />
     </View>
   ) : (
     <View style={local.footerRow}>
-      <AppButton title={tx('Filtreler', 'Filters')} variant="secondary" size="sm" onPress={backToFilters} />
+      <AppButton title={tx('Filtreler', 'Filters')} variant="secondary" onPress={backToFilters} />
       <AppButton title={winner ? tx('Tekrar çevir', 'Spin again') : tx('Çevir', 'Spin')} onPress={() => spin()} disabled={spinning || wheelItems.length === 0} style={local.flex1} />
     </View>
   );
@@ -315,11 +315,11 @@ function Group({ label, children }: { label: string; children: React.ReactNode }
 const local = StyleSheet.create({
   body: { gap: 16, paddingBottom: 8 },
   group: { gap: 8 },
-  groupLabel: { color: sinemaColors.textSecondary, fontSize: 13, fontWeight: '700' },
+  groupLabel: { color: sinemaColors.textSecondary, fontSize: 13, fontFamily: uiFonts.bold },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   countBox: { gap: 2, padding: 12, borderRadius: uiRadius.md, borderWidth: 1, borderColor: sinemaColors.chipActiveBorder, backgroundColor: sinemaColors.chipActive },
   countBoxEmpty: { borderColor: sinemaColors.chipBorder, backgroundColor: sinemaColors.chip },
-  countTitle: { color: sinemaColors.textPrimary, fontSize: 18, fontWeight: '800' },
+  countTitle: { color: sinemaColors.textPrimary, fontSize: 18, fontFamily: uiFonts.extrabold },
   muted: { color: sinemaColors.textMuted, fontSize: 13, lineHeight: 18 },
   footerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   flex1: { flex: 1 },
@@ -327,6 +327,6 @@ const local = StyleSheet.create({
   result: { flexDirection: 'row', gap: 12, padding: 12, borderRadius: uiRadius.lg, borderWidth: 1, borderColor: 'rgba(253, 230, 138, 0.38)', backgroundColor: 'rgba(253, 230, 138, 0.07)' },
   cover: { width: 72, height: 108, borderRadius: 10, backgroundColor: sinemaColors.chip },
   resultText: { flex: 1, minWidth: 0, gap: 3 },
-  resultTitle: { color: sinemaColors.textPrimary, fontSize: 17, fontWeight: '800' },
+  resultTitle: { color: sinemaColors.textPrimary, fontSize: 17, fontFamily: uiFonts.extrabold },
   resultActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

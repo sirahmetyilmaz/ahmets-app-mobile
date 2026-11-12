@@ -3,7 +3,7 @@ import { useRouter, type Href } from 'expo-router';
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-import { uiColors, uiMaxFontSizeMultiplier, uiRadius } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { moveFavorite, toggleFavorite, useQuickAccess } from '@/utils/quickAccess';
 
@@ -70,15 +70,15 @@ export function QuickAccessSections({ manage = false }: Props) {
 
 const styles = StyleSheet.create({
   wrap: { marginBottom: 16 },
-  title: { color: uiColors.textPrimary, fontSize: 15, fontWeight: '700', marginBottom: 8 },
+  title: { color: uiColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold, marginBottom: 8 },
   hint: { color: uiColors.textSecondary, fontSize: 13 },
   list: { gap: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: uiColors.surface, borderRadius: uiRadius.md, borderWidth: 1, borderColor: uiColors.border, paddingVertical: 6, paddingLeft: 10, paddingRight: 6 },
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 36, minWidth: 0 },
-  rowText: { flex: 1, color: uiColors.textPrimary, fontSize: 14, fontWeight: '600' },
+  rowText: { flex: 1, color: uiColors.textPrimary, fontSize: 14, fontFamily: uiFonts.semibold },
   iconBtn: { width: 34, height: 34, borderRadius: uiRadius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: uiColors.surfaceSecondary },
   iconBtnDisabled: { opacity: 0.35 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%', backgroundColor: uiColors.surface, borderRadius: 999, borderWidth: 1, borderColor: uiColors.border, paddingVertical: 8, paddingHorizontal: 12 },
-  chipText: { flexShrink: 1, color: uiColors.textPrimary, fontSize: 13, fontWeight: '600' },
+  chipText: { flexShrink: 1, color: uiColors.textPrimary, fontSize: 13, fontFamily: uiFonts.semibold },
 });

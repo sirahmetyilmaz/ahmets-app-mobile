@@ -19,7 +19,7 @@ import { homeColors } from '@/components/screens/home/homeTheme';
 import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiRadius } from '@/constants/uiTheme';
+import { uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { formatNumberTr } from '@/utils/numberFormat';
 
@@ -360,13 +360,13 @@ const localStyles = StyleSheet.create({
   },
   courseRowWarn: { borderColor: '#7A5A1A', backgroundColor: homeColors.warningSoft },
   courseMain: { flex: 1, gap: 2 },
-  courseName: { color: homeColors.textPrimary, fontSize: 15, fontWeight: '600' },
+  courseName: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.semibold },
   bandHeader: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  bandHeaderText: { color: homeColors.textMuted, fontSize: 11, fontWeight: '800', textTransform: 'uppercase' },
+  bandHeaderText: { color: homeColors.textMuted, fontSize: 11, fontFamily: uiFonts.extrabold, textTransform: 'uppercase' },
   bandRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   bandInput: { paddingVertical: 8, paddingHorizontal: 10, fontSize: 15, textAlign: 'center' },
   bandLetter: { width: 72 },
   bandCell: { flex: 1 },
   bandDelete: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 999 },
-  bandDeleteText: { color: homeColors.danger, fontSize: 20, fontWeight: '700' },
+  bandDeleteText: { color: homeColors.danger, fontSize: 20, fontFamily: uiFonts.bold },
 });

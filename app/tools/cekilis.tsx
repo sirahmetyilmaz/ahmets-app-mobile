@@ -68,7 +68,7 @@ import { AppButton } from '@/components/ui/AppButton';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppScreen } from '@/components/ui/AppScreen';
 import { useSnackbar } from '@/components/ui/Snackbar';
-import { uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
+import { uiColors, uiMaxFontSizeMultiplier } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCloudDataReload } from '@/hooks/useCloudDataReload';
 import { haptic } from '@/utils/haptics';
@@ -988,7 +988,7 @@ export default function CekilisScreen() {
               accessibilityState={{ disabled: primaryDisabled, busy: spinning }}
               style={({ pressed }) => [styles.primaryButton, primaryDisabled && styles.disabled, pressed && styles.pressed]}
             >
-              <Ionicons name={state.drawMode === 'wheel' ? 'sync-outline' : 'shuffle-outline'} size={20} color="#fff" />
+              <Ionicons name={state.drawMode === 'wheel' ? 'sync-outline' : 'shuffle-outline'} size={20} color={uiColors.onPrimary} />
               <Text style={styles.primaryButtonText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{primaryLabel}</Text>
             </Pressable>
 
