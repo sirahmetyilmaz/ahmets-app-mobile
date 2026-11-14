@@ -287,6 +287,8 @@ export const styles = StyleSheet.create({
   detailsSection: { gap: 8, padding: 12, borderRadius: uiRadius.lg, backgroundColor: sinemaColors.panel, borderWidth: 1, borderColor: sinemaColors.panelBorder },
   castRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   castPhoto: { width: 34, height: 34, borderRadius: 17, backgroundColor: sinemaColors.surfaceSecondary },
+  personPhoto: { width: 56, height: 56, borderRadius: 28, backgroundColor: sinemaColors.surfaceSecondary },
+  directorLink: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, backgroundColor: sinemaColors.chip, borderWidth: 1, borderColor: sinemaColors.chipBorder },
   providerChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingRight: 10, paddingLeft: 3, paddingVertical: 3, borderRadius: 999, backgroundColor: sinemaColors.chip, borderWidth: 1, borderColor: sinemaColors.chipBorder },
   providerLogo: { width: 24, height: 24, borderRadius: 6 },
 

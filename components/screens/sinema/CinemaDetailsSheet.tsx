@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { AppButton } from '@/components/ui/AppButton';
 import { AppInput } from '@/components/ui/AppInput';
@@ -30,11 +30,14 @@ import {
   statusEnglish,
   translateGenreText,
   type CinemaItem,
+  type CinemaPersonCredit,
+  type CinemaPersonRole,
   type CinemaProgress,
   type CinemaProvider,
   type CinemaTmdbDetails,
   type TmdbSearchResult,
 } from './cinemaModel';
+import { CinemaPersonView, type CinemaPersonTarget } from './CinemaPersonView';
 import { CinemaSheet, FieldLabel, SText, StatusPill } from './SinemaUi';
 import { sinemaColors, styles } from './sinemaStyles';
 
@@ -66,8 +69,14 @@ function ProviderGroup({ label, providers }: { label: string; providers: CinemaP
   );
 }
 
-export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStatus, onSetProgress }: {
+export function CinemaDetailsSheet({ item, allItems, onClose, onPatch, onEdit, onCycleStatus, onSetProgress, onOpenItem, onQuickAdd }: {
   item: CinemaItem | null;
+  /** The whole list (the person view shows which of their works are already in it). */
+  allItems: CinemaItem[];
+  /** Opens another list item's details (from the person view). */
+  onOpenItem: (item: CinemaItem) => void;
+  /** One-tap "+ İzleyeceğim" of a person's other work. */
+  onQuickAdd: (credit: CinemaPersonCredit) => void;
   onClose: () => void;
   onPatch: (id: string, patch: Partial<CinemaItem>, message?: string) => void;
   onEdit: (item: CinemaItem) => void;
@@ -91,6 +100,7 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
     setEpisodeDraft(episode);
     setProgressError('');
   }, [progressItemId, storedProgressKey]);
+  const [person, setPerson] = useState<CinemaPersonTarget | null>(null);
   const [ratingDraft, setRatingDraft] = useState('');
   const ratingDraftRef = useRef(ratingDraft);
   ratingDraftRef.current = ratingDraft;
@@ -155,6 +165,7 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
     noteDraftRef.current = current?.note || '';
     noteBaseRef.current = current?.note || '';
     noteOwnerRef.current = itemId;
+    setPerson(null);
     setMatchOpen(false);
     setMatchQuery(current?.title || '');
     setMatch({ loading: false, message: '', results: [] });
@@ -301,6 +312,46 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
     totalsForHint.totalSeasons ? tx(`${totalsForHint.totalSeasons} sezon`, `${totalsForHint.totalSeasons} seasons`) : '',
     totalsForHint.totalEpisodes ? tx(`${totalsForHint.totalEpisodes} bölüm`, `${totalsForHint.totalEpisodes} episodes`) : '',
   ].filter(Boolean).join(' · ');
+
+  if (person) {
+    return (
+      <CinemaSheet
+        visible
+        title={person.name}
+        onClose={close}
+        footer={(
+          <>
+            <AppButton title={`‹ ${item.title}`} variant="secondary" onPress={() => setPerson(null)} style={styles.flex1} />
+            <AppButton title={tx('Kapat', 'Close')} onPress={close} style={styles.flex1} />
+          </>
+        )}
+      >
+        <CinemaPersonView
+          target={person}
+          items={allItems}
+          onOpenItem={(next) => {
+            if (next.id === item.id) setPerson(null);
+            else onOpenItem(next);
+          }}
+          onQuickAdd={onQuickAdd}
+        />
+      </CinemaSheet>
+    );
+  }
+
+  const personLink = (entry: { id?: number; name: string }, role: CinemaPersonRole, children: React.ReactNode, style: StyleProp<ViewStyle>) => (
+    entry.id ? (
+      <Pressable
+        onPress={() => setPerson({ id: entry.id as number, name: entry.name, role })}
+        style={({ pressed }) => [style, pressed ? styles.pressed : null]}
+        accessibilityRole="button"
+        accessibilityLabel={entry.name}
+        accessibilityHint={tx('Listendeki ve diğer işlerini göster', 'Show works in your list and others')}
+      >
+        {children}
+      </Pressable>
+    ) : <View style={style}>{children}</View>
+  );
 
   return (
     <CinemaSheet
@@ -518,18 +569,44 @@ export function CinemaDetailsSheet({ item, onClose, onPatch, onEdit, onCycleStat
             ) : <SText style={styles.muted}>{tx('Özet bulunamadı.', 'No overview.')}</SText>}
             {formatTmdbLength(details, tx) ? <SText style={styles.muted}>{tx('Süre', 'Length')}: {formatTmdbLength(details, tx)}</SText> : null}
             {details.genres.length ? <SText style={styles.muted}>{tx('Tür', 'Genre')}: {details.genres.join(', ')}</SText> : null}
+            {details.directors.length ? (
+              <View style={{ gap: 6 }}>
+                <SText style={styles.inputLabel}>{details.tmdbType === 'tv' ? tx('Yaratıcı', 'Creator') : tx('Yönetmen', 'Director')}</SText>
+                {/* Same row as a cast member (photo + name + role), so it reads as a person, not plain text. */}
+                {details.directors.map((director) => (
+                  <React.Fragment key={`${director.id || director.name}`}>
+                    {personLink(director, 'director', (
+                      <>
+                        {director.profileUrl ? <ExpoImage source={{ uri: director.profileUrl }} style={styles.castPhoto} contentFit="cover" /> : <View style={styles.castPhoto} />}
+                        <View style={styles.flex1}>
+                          <SText style={styles.resultTitle}>{director.name}</SText>
+                          <SText style={styles.resultMeta} numberOfLines={1}>{details.tmdbType === 'tv' ? tx('Yaratıcı', 'Creator') : tx('Yönetmen', 'Director')}</SText>
+                        </View>
+                      </>
+                    ), styles.castRow)}
+                  </React.Fragment>
+                ))}
+              </View>
+            ) : null}
             {details.cast.length ? (
               <View style={{ gap: 6 }}>
                 <SText style={styles.inputLabel}>{tx('Oyuncular', 'Cast')}</SText>
-                {details.cast.map((person) => (
-                  <View key={`${person.name}-${person.character || ''}`} style={styles.castRow}>
-                    {person.profileUrl ? <ExpoImage source={{ uri: person.profileUrl }} style={styles.castPhoto} contentFit="cover" /> : <View style={styles.castPhoto} />}
-                    <View style={styles.flex1}>
-                      <SText style={styles.resultTitle}>{person.name}</SText>
-                      {person.character ? <SText style={styles.resultMeta} numberOfLines={1}>{person.character}</SText> : null}
-                    </View>
-                  </View>
+                {details.cast.map((member) => (
+                  <React.Fragment key={`${member.name}-${member.character || ''}`}>
+                    {personLink(member, 'cast', (
+                      <>
+                        {member.profileUrl ? <ExpoImage source={{ uri: member.profileUrl }} style={styles.castPhoto} contentFit="cover" /> : <View style={styles.castPhoto} />}
+                        <View style={styles.flex1}>
+                          <SText style={styles.resultTitle}>{member.name}</SText>
+                          {member.character ? <SText style={styles.resultMeta} numberOfLines={1}>{member.character}</SText> : null}
+                        </View>
+                      </>
+                    ), styles.castRow)}
+                  </React.Fragment>
                 ))}
+                {details.cast.some((member) => member.id) || details.directors.some((director) => director.id) ? (
+                  <SText style={styles.hint}>{tx('Bir isme dokun: listendeki ve diğer işleri.', 'Tap a name: works in your list and others.')}</SText>
+                ) : null}
               </View>
             ) : null}
             <View style={{ gap: 8 }}>

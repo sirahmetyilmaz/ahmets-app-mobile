@@ -729,7 +729,9 @@ export type CinemaTmdbDetails = {
   seasonEpisodes?: { season: number; episodes: number }[];
   episodeRuntime?: number;
   genres: string[];
-  cast: { name: string; character?: string; profileUrl?: string }[];
+  cast: { id?: number; name: string; character?: string; profileUrl?: string }[];
+  /** Films: directors; series: creators. Empty until the worker is deployed with this field. */
+  directors: { id?: number; name: string; profileUrl?: string }[];
   posterUrl?: string;
   voteAverage?: number;
   providers: { region: string; link?: string; flatrate: CinemaProvider[]; rent: CinemaProvider[]; buy: CinemaProvider[] };
@@ -748,6 +750,7 @@ export const fetchTmdbDetails = async (target: { tmdbId?: number; tmdbType?: 'mo
     ...payload,
     genres: list(payload.genres),
     cast: list(payload.cast),
+    directors: list(payload.directors),
     providers: {
       region: String(payload.providers?.region || 'TR'),
       link: payload.providers?.link,
@@ -756,6 +759,84 @@ export const fetchTmdbDetails = async (target: { tmdbId?: number; tmdbType?: 'mo
       buy: list(payload.providers?.buy),
     },
   } as CinemaTmdbDetails;
+};
+
+/* ---- Person filmography (director / actor view) ---- */
+
+export type CinemaPersonRole = 'director' | 'cast';
+
+export type CinemaPersonCredit = {
+  tmdbId: number;
+  tmdbType: 'movie' | 'tv';
+  title: string;
+  originalTitle?: string;
+  year?: string;
+  posterUrl?: string;
+  voteAverage?: number;
+  /** Character names (actors) or job (directors), at most 3. */
+  roles: string[];
+};
+
+export type CinemaPersonCredits = {
+  person: { id: number; name: string; profileUrl?: string; knownFor?: string };
+  role: CinemaPersonRole;
+  /** Most popular first. */
+  credits: CinemaPersonCredit[];
+};
+
+export const fetchTmdbPerson = async (personId: number, role: CinemaPersonRole, tx: Tx): Promise<CinemaPersonCredits> => {
+  if (!TMDB_BASE_URL) throw new CinemaServiceError('config', tx('TMDb servisi tanımlı değil.', 'TMDb service is not configured.'));
+  if (!Number.isInteger(personId) || personId <= 0) throw new CinemaServiceError('not-found', tx('Kişi bulunamadı.', 'Person not found.'));
+  const payload = await requestWorkerJson(`${TMDB_BASE_URL}/person?${buildQuery({ id: personId, role })}`, tx);
+  if (!payload || typeof payload.person?.id !== 'number') throw new CinemaServiceError('server', tx('TMDb yanıtı anlaşılamadı.', 'Unexpected TMDb response.'));
+  return {
+    person: payload.person,
+    role: payload.role === 'director' ? 'director' : 'cast',
+    credits: Array.isArray(payload.credits) ? payload.credits.filter((credit: CinemaPersonCredit) => credit && typeof credit.tmdbId === 'number' && credit.title) : [],
+  };
+};
+
+export const foldTitle = (value: string | undefined) => (value || '')
+  .toLocaleLowerCase('tr-TR')
+  .normalize('NFKD')
+  .replace(/[̀-ͯ]/g, '')
+  .replace(/[^a-z0-9ğüşıöç]+/g, ' ')
+  .trim();
+
+/**
+ * Splits a person's credits into the ones already in the user's list (with the stored item) and the
+ * rest. Matching: TMDb id + type first (exact); items without a TMDb id fall back to the same
+ * category + title (or original title) + year. Read-only: nothing is written.
+ */
+export const matchPersonCredits = (credits: CinemaPersonCredit[], items: CinemaItem[]) => {
+  const byTmdb = new Map<string, CinemaItem>();
+  items.forEach((item) => {
+    if (item.tmdbId && item.tmdbType) byTmdb.set(`${item.tmdbType}:${item.tmdbId}`, item);
+  });
+  const unmatched = items.filter((item) => !item.tmdbId);
+  const usedIds = new Set<string>();
+  const inList: { credit: CinemaPersonCredit; item: CinemaItem }[] = [];
+  const others: CinemaPersonCredit[] = [];
+  credits.forEach((credit) => {
+    let item = byTmdb.get(`${credit.tmdbType}:${credit.tmdbId}`);
+    if (!item) {
+      const category = credit.tmdbType === 'tv' ? 'Dizi' : 'Film';
+      const titles = [foldTitle(credit.title), foldTitle(credit.originalTitle)].filter(Boolean);
+      item = unmatched.find((candidate) => (
+        !usedIds.has(candidate.id)
+        && candidate.category === category
+        && titles.includes(foldTitle(candidate.title))
+        && (!candidate.year || !credit.year || candidate.year.slice(0, 4) === credit.year)
+      ));
+    }
+    if (item && !usedIds.has(item.id)) {
+      usedIds.add(item.id);
+      inList.push({ credit, item });
+    } else if (!item) {
+      others.push(credit);
+    }
+  });
+  return { inList, others };
 };
 
 export type TmdbSearchResult = { tmdbId: number; tmdbType: 'movie' | 'tv'; title: string; originalTitle?: string; year?: string; posterUrl?: string };

@@ -44,6 +44,7 @@ import {
   translateGenreToken,
   type CinemaItem,
   type CinemaMergeResult,
+  type CinemaPersonCredit,
   type CinemaStatus,
   type CinemaSuggestion,
   type CinemaUiPrefs,
@@ -587,6 +588,40 @@ export default function SinemaScreen() {
     });
   };
 
+  /** One-tap "+ İzleyeceğim" from a director / actor view; undoable while the item is untouched. */
+  const quickAddCredit = (credit: CinemaPersonCredit) => {
+    const category = credit.tmdbType === 'tv' ? 'Dizi' : 'Film';
+    const existing = findExisting({ key: `tmdb-${credit.tmdbType}-${credit.tmdbId}`, source: 'tmdb', title: credit.title, category, year: credit.year, tmdbId: credit.tmdbId, tmdbType: credit.tmdbType });
+    if (existing) {
+      showSnackbar(tx(`“${existing.title}” zaten listende (${existing.status}).`, `“${existing.title}” is already in your list (${statusEnglish(existing.status)}).`));
+      return;
+    }
+    const now = Date.now();
+    const added = normalizeCinemaItem({
+      id: `${now}`,
+      createdAt: now,
+      title: credit.title,
+      category,
+      year: credit.year,
+      coverUrl: credit.posterUrl,
+      tmdbId: credit.tmdbId,
+      tmdbType: credit.tmdbType,
+      status: 'İzleyeceğim',
+    });
+    if (!added) return;
+    if (!saveItems([added, ...itemsRef.current])) return;
+    haptic('selection');
+    showSnackbar({
+      message: tx(`“${added.title}” İzleyeceğim listesine eklendi.`, `“${added.title}” added to your watchlist.`),
+      tone: 'success',
+      action: {
+        label: tx('Geri al', 'Undo'),
+        // Only removes it if nothing was changed on it since (never drops later edits).
+        onAction: () => applyListChange((list) => list.filter((entryItem) => entryItem?.id !== added.id || JSON.stringify(entryItem) !== JSON.stringify(added))),
+      },
+    });
+  };
+
   const openEntry = (editing: CinemaItem | null) => setEntry({ visible: true, editing, prefill: null });
 
   const handleConfirmDate = (date: Date) => {
@@ -828,6 +863,9 @@ export default function SinemaScreen() {
 
       <CinemaDetailsSheet
         item={entry.visible ? null : detailsItem}
+        allItems={items}
+        onOpenItem={(next) => setDetailsId(next.id)}
+        onQuickAdd={quickAddCredit}
         onClose={() => setDetailsId(null)}
         onPatch={(id, patch, message) => {
           patchItem(id, patch);
