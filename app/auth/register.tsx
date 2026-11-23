@@ -1,6 +1,7 @@
-import { Link } from 'expo-router';
+import { Ionicons } from '@expo/vector-icons';
+import { Link, useRouter, type Href } from 'expo-router';
 import React, { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/AppButton';
 import { AppCard } from '@/components/ui/AppCard';
@@ -19,6 +20,8 @@ export default function RegisterScreen() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [consentChecked, setConsentChecked] = useState(false);
+  const router = useRouter();
 
   const handleRegister = async () => {
     const normalizedEmail = email.trim().toLowerCase();
@@ -37,6 +40,11 @@ export default function RegisterScreen() {
     }
     if (password !== confirmPassword) {
       Alert.alert(tx('Şifre Hatası', 'Password Error'), tx('Şifreler birbiriyle aynı değil.', 'Passwords do not match.'));
+      return;
+    }
+
+    if (!consentChecked) {
+      Alert.alert(tx('Onay Gerekli', 'Consent Required'), 'Kayıt için Aydınlatma Metni ve Kullanım Koşulları onayını işaretleyin.');
       return;
     }
 
@@ -137,6 +145,25 @@ export default function RegisterScreen() {
               onSubmitEditing={handleRegister}
             />
 
+            <View style={styles.consentRow}>
+              <Pressable
+                onPress={() => setConsentChecked((prev) => !prev)}
+                hitSlop={8}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: consentChecked }}
+                accessibilityLabel="Aydınlatma Metni ve Kullanım Koşulları onayı"
+                style={[styles.checkbox, consentChecked ? styles.checkboxChecked : null]}
+              >
+                {consentChecked ? <Ionicons name="checkmark" size={16} color={uiColors.onPrimary} /> : null}
+              </Pressable>
+              <Text style={styles.consentText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                <Text style={styles.consentLink} onPress={() => router.push('/auth/gizlilik' as Href)} accessibilityRole="link">Aydınlatma Metni</Text>
+                {'’ni okudum ve '}
+                <Text style={styles.consentLink} onPress={() => router.push('/auth/kosullar' as Href)} accessibilityRole="link">Kullanım Koşulları</Text>
+                {'’nı kabul ediyorum. Girdiğim verilerin (ilaç gibi sağlıkla ilgili bilgiler dahil) hizmet için yurt dışındaki sunucularda işlenmesine açık rıza veriyorum.'}
+              </Text>
+            </View>
+
             <AppButton title={t('register_button')} onPress={handleRegister} loading={isLoading} style={styles.primaryButton} />
 
             <View style={styles.footerRow}>
@@ -209,6 +236,38 @@ const styles = StyleSheet.create({
   },
   input: {
     marginBottom: 12,
+  },
+  consentRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 4,
+    marginBottom: 6,
+  },
+  checkbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: uiColors.border,
+    backgroundColor: uiColors.surfaceSecondary,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  checkboxChecked: {
+    borderColor: uiColors.primary,
+    backgroundColor: uiColors.primary,
+  },
+  consentText: {
+    flex: 1,
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  consentLink: {
+    color: uiColors.primary,
+    fontFamily: uiFonts.semibold,
   },
   primaryButton: {
     marginTop: 6,

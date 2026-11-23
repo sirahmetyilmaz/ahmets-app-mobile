@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Link } from 'expo-router';
+import { Link, useRouter, type Href } from 'expo-router';
 import React, { useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
@@ -13,6 +13,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 
 export default function LoginScreen() {
+  const router = useRouter();
   const { login, continueAsGuest, forgotPassword } = useAuth();
   const { language, setLanguage, t, tx } = useLanguage();
   const [email, setEmail] = useState('');
@@ -167,6 +168,16 @@ export default function LoginScreen() {
                 </TouchableOpacity>
               </Link>
             </View>
+
+            <View style={styles.legalRow}>
+              <TouchableOpacity hitSlop={8} accessibilityRole="link" onPress={() => router.push('/auth/gizlilik' as Href)}>
+                <Text style={styles.legalLink} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>Gizlilik</Text>
+              </TouchableOpacity>
+              <Text style={styles.legalSep} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}> · </Text>
+              <TouchableOpacity hitSlop={8} accessibilityRole="link" onPress={() => router.push('/auth/kosullar' as Href)}>
+                <Text style={styles.legalLink} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>Kullanım Koşulları</Text>
+              </TouchableOpacity>
+            </View>
           </AppCard>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -271,6 +282,21 @@ const styles = StyleSheet.create({
   footerText: {
     color: uiColors.textSecondary,
     fontSize: 14,
+  },
+  legalRow: {
+    marginTop: 12,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  legalLink: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    fontFamily: uiFonts.semibold,
+  },
+  legalSep: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
   },
   linkText: {
     color: uiColors.primary,

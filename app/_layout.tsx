@@ -121,7 +121,9 @@ function RootNavigator() {
       router.replace('/auth/login');
       return;
     }
-    if (Boolean(user) && inAuthFlow) {
+    // Legal screens live under /auth so they work logged out; keep them reachable when logged in too.
+    const inLegalScreen = inAuthFlow && ['gizlilik', 'kosullar'].includes(String(segments[1]));
+    if (Boolean(user) && inAuthFlow && !inLegalScreen) {
       router.replace('/(tabs)');
     }
   }, [loading, segments, user, isGuest, router, rootNavigationState?.key]);

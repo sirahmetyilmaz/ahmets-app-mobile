@@ -117,6 +117,12 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
 const DESCRIPTOR_BY_KEY = new Map<SyncStorageKey, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [descriptor.key, descriptor]));
 const DESCRIPTOR_BY_PATH = new Map<string, CloudSyncDescriptor>(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => [`${descriptor.collectionId}/${descriptor.docId}`, descriptor]));
 const UNIQUE_COLLECTION_IDS = [...new Set(CLOUD_SYNC_DESCRIPTORS.map((descriptor) => descriptor.collectionId))];
+
+/** Every Firestore location this app writes under users/{uid} (used by account deletion). */
+export const getAccountDataLocations = () => ({
+  collectionIds: [...UNIQUE_COLLECTION_IDS, 'appData', 'appMeta'],
+  keyVersionDocIds: [...new Set<string>([...SYNC_STORAGE_KEYS, ...CLOUD_SYNC_DESCRIPTORS.map((descriptor) => descriptor.key)])].map((key) => keyToDocId(key)),
+});
 const RESTORABLE_BACKUP_RETENTION_COUNT = 30;
 const PROTECTED_BACKUP_RETENTION_COUNT = 20;
 const KEY_VERSION_RETENTION_COUNT = 30;

@@ -1,8 +1,8 @@
 import NetInfo from '@react-native-community/netinfo';
 import { router } from 'expo-router';
-import { createUserWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, User } from 'firebase/auth';
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createUserWithEmailAndPassword, deleteUser, EmailAuthProvider, onAuthStateChanged, reauthenticateWithCredential, sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updateProfile, User } from 'firebase/auth';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 
 import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
@@ -15,6 +15,7 @@ import {
   backupSnapshotToAppMeta,
   buildSyncDecisionEntries,
   clearCloudBaseHashes,
+  getAccountDataLocations,
   fetchCloudValuesForKeys,
   fetchLegacyAppDataSnapshot,
   fetchModularCloudSnapshot,
@@ -42,6 +43,7 @@ import {
   setStorageItem,
   subscribeToStorageChanges,
 } from '@/utils/storage';
+import { deleteUserCloudData } from '@/utils/accountDeletionCore';
 
 const ACTIVE_USER_ID_KEY = '@Auth:activeUserId';
 const GUEST_MODE_KEY = '@Auth:guestMode';
@@ -81,6 +83,8 @@ interface AuthContextType {
   updateProfileName: (userName: string) => Promise<void>;
   changePassword: () => Promise<void>;
   logout: () => Promise<void>;
+  /** Irreversible: deletes the cloud data and the Firebase account, then wipes this device. */
+  deleteAccount: (password: string, onProgress?: (deleted: number, total: number) => void) => Promise<void>;
   syncNow: () => Promise<void>;
   /** The Worker features can require a verified e-mail (REQUIRE_EMAIL_VERIFIED). */
   emailVerified: boolean;
@@ -411,6 +415,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState(true);
   const userRef = useRef<User | null>(null);
   const suppressAutoSyncRef = useRef(false);
+  const deletingRef = useRef(false);
   const wasOfflineRef = useRef(false);
   const autoSyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scheduleManagedSyncRef = useRef<(reason: string) => void>(() => undefined);
@@ -487,6 +492,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Caller must hold the sync lock.
   const performUpload = useCallback(async (userId: string, options?: UploadOptions) => {
+    // Account deletion in progress: a queued upload must not recreate cloud data.
+    if (deletingRef.current) return false;
     setIsSyncing(true);
     let succeeded = false;
     try {
@@ -525,7 +532,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const scheduleManagedSync = useCallback((reason: string) => {
-    if (suppressAutoSyncRef.current) return;
+    if (suppressAutoSyncRef.current || deletingRef.current) return;
     const activeUser = userRef.current;
     if (!activeUser) return;
 
@@ -538,6 +545,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   scheduleManagedSyncRef.current = scheduleManagedSync;
 
   const performHydration = useCallback(async (userId: string) => {
+    // Account deletion in progress: never pull (or re-seed) cloud data.
+    if (deletingRef.current) return;
     setIsSyncing(true);
     try {
       const [previousUserId, guestModeFlag] = await Promise.all([
@@ -649,6 +658,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Concurrent triggers (interval, foreground, reconnect, manual button) share one hydration run per account.
   const hydrateLocalFromCloudIfNeeded = useCallback((userId: string, options?: { automatic?: boolean }) => {
+    if (deletingRef.current) return Promise.resolve();
     if (hydrationRef.current?.userId === userId) return hydrationRef.current.promise;
     if (options?.automatic && Date.now() - lastHydratedAtRef.current < MIN_AUTO_HYDRATION_INTERVAL_MS) {
       return Promise.resolve();
@@ -960,6 +970,63 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     router.replace('/auth/login');
   }, [clearScheduledSync, isGuest, runManagedSync]);
 
+  const deleteAccount = useCallback(
+    async (password: string, onProgress?: (deleted: number, total: number) => void) => {
+      const currentUser = auth?.currentUser;
+      if (!firebaseReady || !currentUser?.email) throw new Error('Hesap silmek için oturum gerekli.');
+      const netState = await NetInfo.fetch();
+      if (netState.isConnected === false || netState.isInternetReachable === false) {
+        throw new Error('Hesap silmek için internet bağlantısı gerekli.');
+      }
+      // Wrong password stops here, before anything is touched.
+      await reauthenticateWithCredential(currentUser, EmailAuthProvider.credential(currentUser.email, password));
+      deletingRef.current = true;
+      clearScheduledSync();
+      try {
+        // Waits for a sync already in flight, then deletes.
+        await withSyncLock(() => deleteUserCloudData(firestoreDB, currentUser.uid, getAccountDataLocations(), onProgress));
+        await deleteUser(currentUser);
+      } catch (error) {
+        deletingRef.current = false;
+        // The cloud copy may be partly gone: this device still has everything, so mark it all
+        // pending and upload it back.
+        try {
+          const localSnapshot = await readLocalSnapshot();
+          for (const key of SYNC_STORAGE_KEYS) {
+            if (typeof localSnapshot[key] === 'string') await markPendingSyncKey(key);
+          }
+          setPendingSyncCount((await readPendingSyncKeys()).size);
+        } catch (markError) {
+          console.error('Silme sonrası bekleyen anahtarlar işaretlenemedi.', markError);
+        }
+        void runManagedSync(currentUser.uid, { reason: 'account-delete-rollback' });
+        throw error;
+      }
+
+      // The account is gone: cancel local notifications and wipe this device's copy.
+      suppressAutoSyncRef.current = true;
+      try {
+        try {
+          const notifications = await import('expo-notifications');
+          await notifications.cancelAllScheduledNotificationsAsync();
+        } catch (notificationError) {
+          console.warn('Planlı bildirimler iptal edilemedi.', notificationError);
+        }
+        await AsyncStorage.clear();
+      } finally {
+        suppressAutoSyncRef.current = false;
+        deletingRef.current = false;
+      }
+      setPendingSyncCount(0);
+      setLastSyncAt(null);
+      setSyncError(null);
+      setIsGuest(false);
+      setUser(null);
+      router.replace('/auth/login');
+    },
+    [clearScheduledSync, runManagedSync, withSyncLock],
+  );
+
   const changePassword = useCallback(async () => {
     if (!firebaseReady || !auth.currentUser?.email) {
       Alert.alert('Şifre Değiştirilemedi', 'Şifre değiştirmek için oturum açık bir hesap gerekli.');
@@ -1022,11 +1089,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateProfileName,
       changePassword,
       logout,
+      deleteAccount,
       syncNow,
     }),
     // verifyTick: the Firebase user object is updated in place by reload().
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [user, isGuest, loading, isSyncing, lastSyncAt, pendingSyncCount, syncError, isOnline, getSyncCenterSnapshot, continueAsGuest, login, forgotPassword, register, updateProfileName, changePassword, logout, syncNow, sendVerificationEmail, refreshEmailVerification, verifyTick],
+    [user, isGuest, loading, isSyncing, lastSyncAt, pendingSyncCount, syncError, isOnline, getSyncCenterSnapshot, continueAsGuest, login, forgotPassword, register, updateProfileName, changePassword, logout, deleteAccount, syncNow, sendVerificationEmail, refreshEmailVerification, verifyTick],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

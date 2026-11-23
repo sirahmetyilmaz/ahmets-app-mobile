@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, type Href } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 import { QuickAccessSections } from '@/components/quickAccess/QuickAccessSections';
 import { TabBarEditorModal } from '@/components/quickAccess/TabBarEditorModal';
@@ -10,6 +10,8 @@ import { AppCard } from '@/components/ui/AppCard';
 import { AppHeader } from '@/components/ui/AppHeader';
 import { AppInput } from '@/components/ui/AppInput';
 import { AppScreen } from '@/components/ui/AppScreen';
+import { getFirebaseAuthErrorMessage } from '@/constants/firebaseAuthErrorMessages';
+import { LEGAL_CONTROLLER } from '@/constants/legalTexts';
 import { STACK_TOOLS, TAB_SCREEN_TOOLS } from '@/constants/quickTools';
 import { uiColors, uiMaxFontSizeMultiplier, uiRadius, uiFonts } from '@/constants/uiTheme';
 import { useAuth } from '@/context/AuthContext';
@@ -43,6 +45,126 @@ function SettingRow({ label, description, children, danger }: { label: string; d
       </View>
       {children ? <View style={styles.rowAction}>{children}</View> : null}
     </View>
+  );
+}
+
+const describeDeleteError = (error: unknown) => {
+  const code = String((error as { code?: unknown } | null)?.code || '');
+  if (code.includes('auth/invalid-credential') || code.includes('auth/wrong-password')) return 'Şifre hatalı.';
+  if (code.startsWith('auth/')) return getFirebaseAuthErrorMessage('login', error);
+  if (code === 'unavailable') return 'Sunucuya ulaşılamadı; internet bağlantını kontrol edip tekrar dene.';
+  return error instanceof Error && !code
+    ? error.message
+    : 'Hesap silinemedi. Verilerin bu cihazda duruyor ve tekrar buluta yükleniyor; biraz sonra yeniden dene.';
+};
+
+/** Hesabı sil: open panel, backup hint, understand checkbox + password, final confirm. */
+function DeleteAccountCard() {
+  const router = useRouter();
+  const { deleteAccount } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [understood, setUnderstood] = useState(false);
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const [error, setError] = useState('');
+
+  const close = () => {
+    setOpen(false);
+    setUnderstood(false);
+    setPassword('');
+    setError('');
+  };
+
+  const run = async () => {
+    setBusy(true);
+    setError('');
+    setProgress('Şifre kontrol ediliyor...');
+    try {
+      await deleteAccount(password, (deleted, total) => setProgress(`Veriler siliniyor... ${deleted}/${total}`));
+      // The auth listener / deleteAccount send the signed-out app to the login screen.
+    } catch (deleteError: unknown) {
+      setError(describeDeleteError(deleteError));
+      setProgress('');
+      setBusy(false);
+    }
+  };
+
+  const submit = () => {
+    if (busy) return;
+    if (!understood) {
+      setError('Devam etmek için onay kutusunu işaretle.');
+      return;
+    }
+    if (!password) {
+      setError('Şifreni yaz.');
+      return;
+    }
+    Alert.alert('Hesabı sil', 'Son onay: hesabın ve bütün verilerin kalıcı olarak silinecek. Bu geri alınamaz. Silinsin mi?', [
+      { text: 'Vazgeç', style: 'cancel' },
+      { text: 'Sil', style: 'destructive', onPress: () => { void run(); } },
+    ]);
+  };
+
+  return (
+    <AppCard style={styles.card}>
+      <Text style={styles.cardTitle}>Hesabı sil</Text>
+      {!open ? (
+        <SettingRow label="Hesabımı sil" description="Hesabın ve buluttaki bütün verilerin kalıcı olarak silinir." danger>
+          <AppButton title="Hesabımı sil" size="sm" variant="danger" onPress={() => setOpen(true)} />
+        </SettingRow>
+      ) : (
+        <View style={styles.deleteBox}>
+          <Text style={styles.verifyText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            Bu işlem geri alınamaz. Notların, takvimin, listelerin, finans kayıtların, ilaç kayıtların, sohbetlerin ve buluttaki yedeklerin dahil
+            her şey silinir; bu cihazdaki kopya da temizlenir. Diğer cihazlarında oturum kapanır.
+          </Text>
+          <Text style={styles.rowDesc} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            Önce verilerinin bir kopyasını almak istersen{' '}
+            <Text style={styles.link} onPress={() => router.push('/tools/yedekler' as Href)}>Yedekler</Text> ekranından indirebilirsin.
+          </Text>
+          <TouchableOpacity
+            style={styles.checkRow}
+            activeOpacity={0.7}
+            disabled={busy}
+            onPress={() => setUnderstood((value) => !value)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: understood, disabled: busy }}
+          >
+            <Ionicons name={understood ? 'checkbox' : 'square-outline'} size={24} color={understood ? uiColors.danger : uiColors.textSecondary} />
+            <Text style={styles.checkText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+              Hesabımın ve bütün verilerimin kalıcı olarak silineceğini anlıyorum.
+            </Text>
+          </TouchableOpacity>
+          <AppInput
+            placeholder="Şifren"
+            secureTextEntry
+            autoComplete="current-password"
+            textContentType="password"
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!busy}
+            value={password}
+            onChangeText={(value) => {
+              setPassword(value);
+              if (error) setError('');
+            }}
+          />
+          {error ? <Text style={styles.deleteError} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{error}</Text> : null}
+          {progress && !error ? <Text style={styles.rowDesc} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>{progress}</Text> : null}
+          <View style={styles.inlineActions}>
+            <AppButton title="Vazgeç" size="sm" variant="secondary" disabled={busy} onPress={close} />
+            <AppButton
+              title={busy ? 'Siliniyor...' : 'Hesabımı kalıcı olarak sil'}
+              size="sm"
+              variant="danger"
+              disabled={busy || !understood || !password}
+              onPress={submit}
+            />
+          </View>
+        </View>
+      )}
+    </AppCard>
   );
 }
 
@@ -300,6 +422,21 @@ export default function AyarlarScreen() {
             })}
           </View>
         </AppCard>
+
+        <AppCard style={styles.card}>
+          <Text style={styles.cardTitle}>Gizlilik ve yasal</Text>
+          <SettingRow label="Aydınlatma Metni" description="Kişisel verilerinin nasıl işlendiği.">
+            <AppButton title="Aç" size="sm" variant="secondary" onPress={() => router.push('/auth/gizlilik' as Href)} />
+          </SettingRow>
+          <SettingRow label="Kullanım Koşulları">
+            <AppButton title="Aç" size="sm" variant="secondary" onPress={() => router.push('/auth/kosullar' as Href)} />
+          </SettingRow>
+          <SettingRow label="Veri talepleri" description={`Verilerinle ilgili talepler için: ${LEGAL_CONTROLLER.email}`}>
+            <AppButton title="E-posta" size="sm" variant="secondary" onPress={() => { void Linking.openURL(`mailto:${LEGAL_CONTROLLER.email}`); }} />
+          </SettingRow>
+        </AppCard>
+
+        {user && !isGuest ? <DeleteAccountCard /> : null}
       </ScrollView>
 
       <TabBarEditorModal visible={isTabEditorVisible} onClose={() => setTabEditorVisible(false)} />
@@ -343,6 +480,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(245, 173, 68, 0.1)',
     borderRadius: uiRadius.sm,
   },
+  deleteBox: { gap: 10, paddingTop: 6 },
+  link: { color: uiColors.primary, fontFamily: uiFonts.semibold, textDecorationLine: 'underline' },
+  checkRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
+  checkText: { flex: 1, minWidth: 0, color: uiColors.textPrimary, fontSize: 13, lineHeight: 18 },
+  deleteError: { color: uiColors.danger, fontSize: 13, lineHeight: 18 },
   verifyText: { color: uiColors.textPrimary, fontSize: 13, lineHeight: 18 },
   toolGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   toolItem: {
