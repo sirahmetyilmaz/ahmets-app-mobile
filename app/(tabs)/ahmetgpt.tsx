@@ -124,11 +124,24 @@ const getAiErrorMessage = (error: unknown, tx: (tr: string, en: string) => strin
   return tx('Mesaj gönderilemedi. Lütfen tekrar dene.', 'The message could not be sent. Please try again.');
 };
 
+// AI service picker: "auto" tries Gemini -> Groq -> OpenRouter. Device-local choice (never synced).
+type AiProviderChoice = 'auto' | 'gemini' | 'groq' | 'openrouter';
+const AI_PROVIDER_KEY = 'ui:aiProvider';
+const AI_PROVIDER_OPTIONS: { id: AiProviderChoice; tr: string; en: string }[] = [
+  { id: 'auto', tr: 'Otomatik', en: 'Auto' },
+  { id: 'gemini', tr: 'Gemini', en: 'Gemini' },
+  { id: 'groq', tr: 'Groq', en: 'Groq' },
+  { id: 'openrouter', tr: 'OpenRouter', en: 'OpenRouter' },
+];
+
 interface Message {
   id: string;
   text: string;
   sender: 'user' | 'gemini';
   timestamp: number;
+  provider?: string;
+  providerLabel?: string;
+  model?: string;
 }
 
 interface ChatSession {
@@ -183,6 +196,9 @@ export default function AhmetGptScreen() {
   const [failedRequest, setFailedRequest] = useState<{ chatId: string; message: string; canRetry: boolean } | null>(null);
   const [renameChatId, setRenameChatId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [aiProvider, setAiProvider] = useState<AiProviderChoice>('auto');
+  // Which services the Worker has keys for (null until known).
+  const [providerAvailability, setProviderAvailability] = useState<Record<string, boolean> | null>(null);
   const inputRef = useRef<TextInput>(null);
   const abortRef = useRef<AbortController | null>(null);
   const isLoadingRef = useRef(false);
@@ -248,6 +264,35 @@ export default function AhmetGptScreen() {
   }, [tx]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Saved service choice (read once) and which services are set up on the Worker (ignore failures).
+  useEffect(() => {
+    let alive = true;
+    AsyncStorage.getItem(AI_PROVIDER_KEY)
+      .then((stored) => {
+        if (alive && AI_PROVIDER_OPTIONS.some((option) => option.id === stored)) setAiProvider(stored as AiProviderChoice);
+      })
+      .catch(() => undefined);
+    if (AI_CHAT_API_URL) {
+      fetchWithWorkerAuth(AI_CHAT_API_URL, { method: 'GET' })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload: { providers?: { id: string; available: boolean }[] } | null) => {
+          if (!alive || !Array.isArray(payload?.providers)) return;
+          setProviderAvailability(Object.fromEntries(payload.providers.map((entry) => [entry.id, Boolean(entry.available)])));
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const chooseAiProvider = (next: AiProviderChoice) => {
+    if (next === aiProvider) return;
+    haptic('selection');
+    setAiProvider(next);
+    AsyncStorage.setItem(AI_PROVIDER_KEY, next).catch(() => undefined);
+  };
 
   // Kayıtlı Sohbetleri Yükleme
   useEffect(() => {
@@ -403,6 +448,7 @@ export default function AhmetGptScreen() {
         messages: buildRequestMessages(messages, HIDDEN_ROLE_PROMPT),
         temperature: 0.7,
         max_tokens: 2048,
+        provider: aiProvider,
       };
 
       const response = await fetchWithWorkerAuth(AI_CHAT_API_URL, {
@@ -430,11 +476,15 @@ export default function AhmetGptScreen() {
         throw new Error('Model yanıtı boş döndü.');
       }
 
+      const meta = payload as { provider?: unknown; providerLabel?: unknown; model?: unknown } | null;
       const geminiMessage: Message = {
         id: Date.now().toString() + '-gemini',
         text: geminiResponseText,
         sender: 'gemini',
         timestamp: Date.now(),
+        ...(typeof meta?.provider === 'string' ? { provider: meta.provider.slice(0, 40) } : {}),
+        ...(typeof meta?.providerLabel === 'string' ? { providerLabel: meta.providerLabel.slice(0, 40) } : {}),
+        ...(typeof meta?.model === 'string' ? { model: meta.model.slice(0, 80) } : {}),
       };
 
       setChats((prev) => {
@@ -624,6 +674,7 @@ export default function AhmetGptScreen() {
               )}
               <Text style={[styles.messageTimestamp, isUser ? styles.messageTimestampUser : null]}>
                 {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {!isUser && item.providerLabel ? ` · ${item.providerLabel}` : ''}
               </Text>
             </View>
           </MenuTrigger>
@@ -693,7 +744,7 @@ export default function AhmetGptScreen() {
               {currentChatId && chats[currentChatId] ? getChatDisplayName(chats[currentChatId].name) : 'AhmetGPT'}
             </Text>
             <Text style={styles.headerSubtitle} numberOfLines={1}>
-              {isWaitingHere ? tx('AhmetGPT yazıyor…', 'AhmetGPT is typing…') : tx('AhmetGPT • ücretsiz model', 'AhmetGPT • free model')}
+              {isWaitingHere ? tx('AhmetGPT yazıyor…', 'AhmetGPT is typing…') : tx('AhmetGPT • ücretsiz modeller', 'AhmetGPT • free models')}
             </Text>
           </View>
           <AppIconButton
@@ -702,6 +753,32 @@ export default function AhmetGptScreen() {
             accessibilityLabel={tx('Yeni sohbet', 'New chat')}
             icon={<Ionicons name="create-outline" size={22} color={uiColors.textPrimary} />}
           />
+        </View>
+
+        <View style={styles.providerRow} accessibilityRole="radiogroup">
+          {AI_PROVIDER_OPTIONS.map((option) => {
+            const selected = option.id === aiProvider;
+            const unavailable = option.id !== 'auto' && providerAvailability !== null && providerAvailability[option.id] === false;
+            const label = tx(option.tr, option.en) + (unavailable ? ` ${tx('(ayarlı değil)', '(not set up)')}` : '');
+            return (
+              <TouchableOpacity
+                key={option.id}
+                onPress={() => chooseAiProvider(option.id)}
+                style={[styles.providerChip, selected && styles.providerChipActive, unavailable && !selected && styles.providerChipUnavailable]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected }}
+                accessibilityLabel={label}
+              >
+                <Text
+                  style={[styles.providerChipText, selected && styles.providerChipTextActive]}
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={uiMaxFontSizeMultiplier}
+                >
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         {currentMessages.length === 0 && !isWaitingHere ? (
@@ -800,6 +877,12 @@ export default function AhmetGptScreen() {
               </TouchableOpacity>
             )}
           </View>
+          <Text style={styles.privacyNote} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+            {tx(
+              'Yanıtlar ücretsiz yapay zekâ servislerinden (Google Gemini, Groq, OpenRouter) gelir; mesajların bu servislere iletilir ve sağlayıcı tarafından saklanabilir veya model eğitiminde kullanılabilir. Kişisel, sağlık, finans veya başka hassas bilgi yazma. Yanıtlar hatalı olabilir; önemli konularda doğrula.',
+              "Replies come from free AI services (Google Gemini, Groq, OpenRouter); your messages are sent to them and may be stored or used for training by the provider. Don't share personal, health, financial or other sensitive information. Replies can be wrong; verify important things."
+            )}
+          </Text>
         </View>
       </KeyboardAvoidingView>
 
@@ -930,6 +1013,45 @@ const styles = StyleSheet.create({
     marginTop: 1,
     fontSize: 12,
     color: uiColors.textMuted,
+    textAlign: 'center',
+  },
+  providerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  providerChip: {
+    paddingVertical: 5,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: langColors.rowBorder,
+    backgroundColor: langColors.row,
+  },
+  providerChipActive: {
+    backgroundColor: uiColors.primary,
+    borderColor: uiColors.primary,
+  },
+  providerChipUnavailable: {
+    opacity: 0.55,
+  },
+  providerChipText: {
+    color: uiColors.textSecondary,
+    fontSize: 12,
+    fontFamily: uiFonts.semibold,
+  },
+  providerChipTextActive: {
+    color: uiColors.onPrimary,
+  },
+  privacyNote: {
+    marginTop: 6,
+    paddingHorizontal: 6,
+    color: uiColors.textMuted,
+    fontSize: 11,
+    lineHeight: 15,
     textAlign: 'center',
   },
   messageList: {
