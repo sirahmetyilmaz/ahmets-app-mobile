@@ -8,6 +8,8 @@ Takvim, notlar, film ve kitap listeleri, yapay zekâ sohbeti, çeviri ve onlarca
 ![Firebase](https://img.shields.io/badge/Firebase-Auth%20%2B%20Firestore-FFCA28?logo=firebase&logoColor=black)
 ![Android](https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white)
 
+[![APK'yı indir](https://img.shields.io/github/v/release/sirahmetyilmaz/ahmets-app-mobile?label=APK%27y%C4%B1%20indir&logo=android&logoColor=white&color=3DDC84&style=for-the-badge)](https://github.com/sirahmetyilmaz/ahmets-app-mobile/releases/latest)
+
 <table>
   <tr>
     <td><img src="docs/screenshots/mobil-anasayfa.png" alt="Ana sayfa" width="260"></td>

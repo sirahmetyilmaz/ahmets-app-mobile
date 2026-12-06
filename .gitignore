@@ -42,3 +42,8 @@ app-example
 
 # editor
 .vscode/
+
+# release builds (published on GitHub Releases)
+*.apk
+*.aab
+/releases/
