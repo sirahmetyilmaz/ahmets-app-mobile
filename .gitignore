@@ -39,3 +39,10 @@ yarn-error.*
 *.tsbuildinfo
 
 app-example
+
+# editor / AI assistant folders
+.vscode/
+.claude/
+.agents/
+CLAUDE.md
+AGENTS.md
