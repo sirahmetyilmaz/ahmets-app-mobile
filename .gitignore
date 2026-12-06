@@ -40,9 +40,5 @@ yarn-error.*
 
 app-example
 
-# editor / AI assistant folders
+# editor
 .vscode/
-.claude/
-.agents/
-CLAUDE.md
-AGENTS.md
