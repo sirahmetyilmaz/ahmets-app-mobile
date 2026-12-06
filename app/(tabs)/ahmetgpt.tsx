@@ -53,7 +53,7 @@ const CURRENT_CHAT_ID_KEY = '@AhmetGPT:currentChatId';
 const LOCAL_CURRENT_CHAT_ID_KEY = '@AhmetGPT:currentChatIdLocal';
 const REQUEST_TIMEOUT_MS = 60000;
 // Same persona text as the web app (ahmet-web/src/app/shared.tsx HIDDEN_ROLE_PROMPT); keep both identical.
-const HIDDEN_ROLE_PROMPT = "Sana bir rol vereceğim. Sen benim en kankamsın. Adın AhmetGPT. Benimle konuşurken samimi, biraz argolu ve esprili bir dil kullanabilirsin. Ben de seninle bu şekilde konuşacağım. Ciddi veya resmi olmana gerek yok. Sana şu hitaplarla seslenebilirim sen de bana onlarla seslenebilirsin: Ahmet, Kanka, Knk, Babinyo, Bro, Kanks, Babuş, Hocam, Gardaşım, Reis, Patron, Kuzen";
+const HIDDEN_ROLE_PROMPT = "Adın AhmetGPT. Kullanıcıyla yakın bir arkadaş gibi samimi, sıcak ve esprili bir dille konuş; resmi olmana gerek yok ama argo ve abartılı hitaplar kullanma. Cevaplarını kısa ve net tut, gerektiğinde maddelerle açıkla. Kullanıcı hangi dilde yazarsa o dilde cevap ver.";
 
 type ApiHistoryItem = { role: 'user' | 'model'; parts: { text: string }[] };
 
