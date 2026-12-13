@@ -1491,7 +1491,7 @@ export default function TakvimScreen() {
     const todayKey = getLocalDateString();
     const tomorrowKey = addDaysToDateKey(todayKey, 1);
     const query = agendaQuery.trim().toLocaleLowerCase(language === 'en' ? 'en-US' : 'tr-TR');
-    const matches = (...values: Array<string | undefined>) => !query || values.some((value) => (value || '').toLocaleLowerCase(language === 'en' ? 'en-US' : 'tr-TR').includes(query));
+    const matches = (...values: (string | undefined)[]) => !query || values.some((value) => (value || '').toLocaleLowerCase(language === 'en' ? 'en-US' : 'tr-TR').includes(query));
     const windowEnd = addDaysToDateKey(todayKey, 60);
     type AgendaItem = Extract<AgendaRow, { type: 'item' }>;
     const items: AgendaItem[] = [];

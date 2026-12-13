@@ -38,7 +38,7 @@ const LEGACY_DIGEST_PREFIXES = ['calendar-today-', 'calendar-tomorrow-'];
 const OWNED_IDENTIFIER_PREFIXES = [CALENDAR_EVENT_REMINDER_PREFIX, CALENDAR_DIGEST_PREFIX, ...LEGACY_DIGEST_PREFIXES];
 
 /** Morning and midday digest times (local). */
-const DIGEST_TIMES: ReadonlyArray<{ hour: number; minute: number }> = [
+const DIGEST_TIMES: readonly { hour: number; minute: number }[] = [
   { hour: 8, minute: 30 },
   { hour: 12, minute: 0 },
 ];
@@ -460,7 +460,7 @@ const runCalendarNotificationSync = async (input: CalendarNotificationSyncInput)
 // input), so interleaved cancel/schedule passes can never leave stale or duplicate notifications.
 let activeSync: Promise<boolean> | null = null;
 let queuedInput: CalendarNotificationSyncInput | null = null;
-let queuedWaiters: Array<(value: boolean) => void> = [];
+let queuedWaiters: ((value: boolean) => void)[] = [];
 
 const drainQueue = async (): Promise<boolean> => {
   let lastResult = false;

@@ -1,45 +1,17 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
 import { isRunningInExpoGo } from 'expo';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, Dimensions, Keyboard, LogBox, PanResponder, Platform, Text, View } from 'react-native';
-import { DateData, LocaleConfig } from 'react-native-calendars';
+import { LocaleConfig } from 'react-native-calendars';
 
-import { AppIconButton } from '@/components/ui/AppIconButton';
-import { useAuth } from '@/context/AuthContext';
-import { useLanguage } from '@/context/LanguageContext';
-import { firebaseEnabled } from '@/firebaseConfig';
-import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
 import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
 import {
   addDaysToDateKey,
-  buildMonthGridDateKeys,
-  formatShortCalendarDate,
   getDayDifference,
   getEventOccurrenceSpansInWindow,
   getRawRecurrenceStartsThrough,
-  getLocalDateString,
-  isCustomEventActiveOnDate,
   normalizeCustomEvent,
   parseDateKey,
-  parseTimeToMinutes
 } from '@/utils/calendar/dateUtils';
-import type {
-  CalendarCollectionId,
-  CalendarVisualMode,
-  CustomEvent,
-  CustomMarking,
-  EventNotification,
-  EventReminder,
-  FixedAnnualEvent,
-  ImportantDayMarking,
-  ReminderUnit,
-} from '@/utils/calendar/types';
+import type { CalendarCollectionId, CustomEvent, EventNotification, EventReminder, ImportantDayMarking } from '@/utils/calendar/types';
 import { dedupeManagedSpecialEvents } from '@/utils/calendar/dedupeSpecialEvents';
-import { CALENDAR_COLLECTIONS, isCalendarCollectionId } from '@/utils/calendar/types';
-import { transactManagedJsonValue } from '@/utils/cloudSync';
-import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL } from '@/utils/workerApi';
 // Türkçe Takvim Ayarları
 LocaleConfig.locales['tr'] = {
   monthNames: ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'],
@@ -225,7 +197,7 @@ export const mergeNewDefaultManagedSpecialEvents = (events: ManagedSpecialEvent[
   return nextEvents;
 };
 
-export const RECURRENCE_PRESET_OPTIONS: Array<{ value: RecurrencePreset; labelTr: string; labelEn: string }> = [
+export const RECURRENCE_PRESET_OPTIONS: { value: RecurrencePreset; labelTr: string; labelEn: string }[] = [
   { value: 'none', labelTr: 'Tekrarlanmaz', labelEn: 'Does not repeat' },
   { value: 'daily', labelTr: 'Her gün', labelEn: 'Every day' },
   { value: 'weeklyCurrentDay', labelTr: 'Her hafta seçilen gün', labelEn: 'Every selected weekday' },

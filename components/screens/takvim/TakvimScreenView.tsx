@@ -81,7 +81,7 @@ type ListRow =
   | { rowType: 'event'; key: string; item: DisplayEvent }
   | { rowType: 'agenda'; key: string; item: AgendaRow };
 
-const VIEW_MODES: Array<{ key: CalendarVisualMode; tr: string; en: string }> = [
+const VIEW_MODES: { key: CalendarVisualMode; tr: string; en: string }[] = [
   { key: 'month', tr: 'Ay', en: 'Month' },
   { key: 'week', tr: 'Hafta', en: 'Week' },
   { key: 'day', tr: 'Gün', en: 'Day' },

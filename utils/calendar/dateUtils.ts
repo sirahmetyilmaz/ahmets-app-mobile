@@ -324,7 +324,7 @@ export const getEventOccurrenceSpansInWindow = (
   windowEnd: string,
   maxOccurrences = 800,
   options?: { ignoreExdates?: boolean },
-): Array<{ start: string; end: string }> => {
+): { start: string; end: string }[] => {
   const safeWindowStart = windowStart <= windowEnd ? windowStart : windowEnd;
   const safeWindowEnd = windowEnd >= windowStart ? windowEnd : windowStart;
   const recurrence = normalizeCanonicalRecurrence(event.date, event.recurrence);
@@ -342,7 +342,7 @@ export const getEventOccurrenceSpansInWindow = (
   const exceptionSet = options?.ignoreExdates
     ? new Set<string>()
     : new Set((recurrence?.exdates || recurrence?.exceptions || []).filter((dateKey) => /^\d{4}-\d{2}-\d{2}$/.test(dateKey)));
-  const result: Array<{ start: string; end: string }> = [];
+  const result: { start: string; end: string }[] = [];
   const fromDate = addDaysToDateKey(safeWindowStart, -durationDays);
 
   walkRecurrenceStarts(event.date, recurrenceJson, untilIso, fromDate, safeWindowEnd, (start) => {

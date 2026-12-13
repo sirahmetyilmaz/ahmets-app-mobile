@@ -1,61 +1,40 @@
-import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from '@react-navigation/native';
-import { isRunningInExpoGo } from 'expo';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Animated, Dimensions, Keyboard, LogBox, PanResponder, Platform, Text, View } from 'react-native';
-import { DateData, LocaleConfig } from 'react-native-calendars';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 
-import { AppIconButton } from '@/components/ui/AppIconButton';
-import { useAuth } from '@/context/AuthContext';
-import { useLanguage } from '@/context/LanguageContext';
-import { firebaseEnabled } from '@/firebaseConfig';
-import { appendArchiveItems, createArchiveItem } from '@/utils/archive';
-import { collapseBuiltInSpecialDaysForList, resolveBuiltInSpecialDayForSourceId, resolveBuiltInSpecialDaysForYears } from '@/utils/builtInSpecialDays';
-import {
-  addDaysToDateKey,
-  buildMonthGridDateKeys,
-  formatShortCalendarDate,
-  getEventOccurrenceSpansInWindow,
-  getLocalDateString,
-  isCustomEventActiveOnDate,
-  normalizeCustomEvent,
-  parseDateKey,
-  parseTimeToMinutes
-} from '@/utils/calendar/dateUtils';
-import type {
-  CalendarCollectionId,
-  CalendarVisualMode,
-  CustomEvent,
-  CustomMarking,
-  EventNotification,
-  EventReminder,
-  FixedAnnualEvent,
-  ImportantDayMarking,
-  ReminderUnit,
-} from '@/utils/calendar/types';
+import { formatShortCalendarDate, getLocalDateString, normalizeCustomEvent, parseDateKey } from '@/utils/calendar/dateUtils';
+import type { CalendarCollectionId, CustomEvent, EventNotification, EventReminder, ReminderUnit } from '@/utils/calendar/types';
 import { CALENDAR_COLLECTIONS, isCalendarCollectionId } from '@/utils/calendar/types';
 import { canonicalizeRecurrenceJson } from '@/utils/calendar/normalize';
-import { transactManagedJsonValue } from '@/utils/cloudSync';
-import { getStorageItem, setStorageItem, setStorageJson } from '@/utils/storage';
-import { fetchWithWorkerAuth, GOOGLE_CALENDAR_API_URL } from '@/utils/workerApi';
 
 import {
-  CUSTOM_EVENTS_KEY, FIXED_ANNUAL_EVENTS_KEY, SPECIAL_EVENTS_KEY, BUILT_IN_SPECIAL_OVERRIDES_KEY,
-  SPECIAL_EVENTS_DEFAULT_MERGE_KEY, SPECIAL_EVENTS_DEFAULT_MERGE_VERSION, NEW_DEFAULT_SPECIAL_SOURCE_IDS, TURKISH_HOLIDAYS_CALENDAR_ID,
-  NotificationsModule, loadNotificationsModule, staticImportantDays, googleApiHolidayColor,
-  fixedAnnualEventColor, customEventColor, formatCalendarDateInput, parseCalendarDateInput,
-  formatHourMinuteInput, isValidHourMinute, parseEventTimeRange, getDefaultEndTime,
-  RecurrencePreset, RecurrenceUnit, RecurrenceEndMode, MonthlyRecurrenceMode,
-  NotificationCustomTimedUnit, NotificationCustomAllDayUnit, ManagedSpecialEvent, EditableManagedSpecialEvent,
-  formatCalendarMonthDayInput, parseCalendarMonthDayInput, getAnnualSpecialDateForYear, getAnnualBuiltInSpecialSourceId,
-  buildDefaultManagedSpecialEvents, upgradeManagedSpecialEventRules, mergeNewDefaultManagedSpecialEvents, RECURRENCE_PRESET_OPTIONS,
-  CUSTOM_RECURRENCE_WEEKDAY_OPTIONS, DEFAULT_TIMED_NOTIFICATION, DEFAULT_ALL_DAY_NOTIFICATION, UNTITLED_EVENT_LABEL,
-  getCalendarWeekdayLabel, getRRuleWeekdayCode, sortRecurrenceWeekdays, getMonthlyWeekOrderLabel,
-  getNthWeekdayOfMonth, buildRRuleString, isTimedNotification, isAllDayNotification,
-  buildTimedNotificationFromUnit, buildAllDayNotificationFromUnit, getTimedNotificationPresetValue, getAllDayNotificationPresetValue,
-  buildTimedNotificationPreset, buildAllDayNotificationPreset, convertNotificationToAllDay, convertNotificationToTimed,
-  RecurringSeriesActionMode, RecurringSeriesActionScope, uniqSortedIsoDates, buildDetachedOccurrenceEvent,
-  buildRecurrenceWithExdates, getFiniteRecurringOccurrenceDates, buildSeriesBeforeRecurrence, buildSeriesFollowingRecurrence
+  formatCalendarDateInput,
+  parseCalendarDateInput,
+  isValidHourMinute,
+  parseEventTimeRange,
+  getDefaultEndTime,
+  RecurrencePreset,
+  RecurrenceUnit,
+  RecurrenceEndMode,
+  MonthlyRecurrenceMode,
+  NotificationCustomTimedUnit,
+  NotificationCustomAllDayUnit,
+  CUSTOM_RECURRENCE_WEEKDAY_OPTIONS,
+  DEFAULT_TIMED_NOTIFICATION,
+  DEFAULT_ALL_DAY_NOTIFICATION,
+  getCalendarWeekdayLabel,
+  getRRuleWeekdayCode,
+  sortRecurrenceWeekdays,
+  getMonthlyWeekOrderLabel,
+  getNthWeekdayOfMonth,
+  buildRRuleString,
+  isTimedNotification,
+  isAllDayNotification,
+  buildTimedNotificationFromUnit,
+  buildAllDayNotificationFromUnit,
+  buildTimedNotificationPreset,
+  buildAllDayNotificationPreset,
+  convertNotificationToAllDay,
+  convertNotificationToTimed,
+  RecurringSeriesActionMode,
 } from '@/components/screens/takvim/TakvimScreenModel';
 
 type EditorRecurrenceJson = NonNullable<NonNullable<CustomEvent['recurrence']>['json']>;
@@ -541,7 +520,7 @@ export function useTakvimEventEditor({ selectedDate, setSelectedDate, language, 
 
     resetNotificationCustomState();
     setModalVisible(true);
-  }, [resetCustomRecurrenceState, resetNotificationCustomState]);
+  }, [resetCustomRecurrenceState, resetNotificationCustomState, setSelectedDate]);
   const reminderUnitLabel = useCallback((unit: ReminderUnit) => {
     if (unit === 'minute') return tx('dk', 'min');
     if (unit === 'hour') return tx('sa', 'hr');

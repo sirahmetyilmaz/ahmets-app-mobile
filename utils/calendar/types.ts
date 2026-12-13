@@ -114,7 +114,7 @@ export interface CustomMarking {
   dots?: DotStyle[];
 }
 
-export const CALENDAR_COLLECTIONS: Array<{ id: CalendarCollectionId; color: string; labelTr: string; labelEn: string }> = [
+export const CALENDAR_COLLECTIONS: { id: CalendarCollectionId; color: string; labelTr: string; labelEn: string }[] = [
   { id: 'personal', color: '#8B5CF6', labelTr: 'Kişisel', labelEn: 'Personal' },
   { id: 'family', color: '#FB7185', labelTr: 'Aile', labelEn: 'Family' },
   { id: 'work', color: '#F59E0B', labelTr: 'İş', labelEn: 'Work' },
