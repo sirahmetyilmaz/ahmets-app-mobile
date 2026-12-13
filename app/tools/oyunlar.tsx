@@ -157,9 +157,19 @@ export default function OyunlarScreen() {
     });
   };
 
+  /** One tap on a row: saved at once, with "Geri al" restoring the game exactly as it was. */
   const quickStatus = (game: GameItem, status: GameStatus) => {
+    if (game.status === status || unreadable) return;
     haptic('selection');
-    mutate((current) => current.map((item) => (item.id === game.id ? applyGameStatus(item, status) : item)));
+    mutate((current) => current.map((item) => (item.id === game.id ? { ...applyGameStatus(item, status), updatedAt: Date.now() } : item)));
+    showSnackbar({
+      message: `“${game.title}” → ${statusLabel(status, en)}`,
+      tone: 'success',
+      action: {
+        label: tx('Geri al', 'Undo'),
+        onAction: () => mutate((current) => current.map((item) => (item.id === game.id ? game : item))),
+      },
+    });
   };
 
   const pickFromSearch = (igdb: IgdbGame) => {
@@ -375,15 +385,43 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus }: { game: GameItem;
           </View>
           {game.rating ? <FText style={styles.stars}>{formatRatingStars(game.rating)}</FText> : null}
         </View>
-        {game.status === 'backlog' || game.status === 'wishlist' ? (
-          <View style={styles.rowAction}><SmallButton label={tx('Oynamaya başla', 'Start playing')} icon="play-outline" onPress={() => onStatus('playing')} disabled={disabled} /></View>
-        ) : game.status === 'playing' ? (
-          <View style={styles.rowAction}><SmallButton label={tx('Bitirdim', 'Finished')} icon="checkmark-done-outline" onPress={() => onStatus('played')} disabled={disabled} /></View>
-        ) : null}
+        <View style={styles.quick} accessibilityRole="toolbar" accessibilityLabel={tx('Durumu değiştir', 'Change status')}>
+          {QUICK_STATUSES.map((item) => {
+            const active = game.status === item.id;
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() => onStatus(item.id)}
+                disabled={disabled}
+                hitSlop={4}
+                style={({ pressed }) => [styles.quickBtn, active ? QUICK_ACTIVE[item.id] : null, pressed ? fStyles.pressed : null]}
+                accessibilityRole="button"
+                accessibilityLabel={statusLabel(item.id, en)}
+                accessibilityState={{ selected: active, disabled }}
+              >
+                <Ionicons name={active ? item.iconActive : item.icon} size={17} color={active ? QUICK_COLORS[item.id] : homeColors.textSecondary} />
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
     </Pressable>
   );
 }
+
+const QUICK_STATUSES: { id: GameStatus; icon: React.ComponentProps<typeof Ionicons>['name']; iconActive: React.ComponentProps<typeof Ionicons>['name'] }[] = [
+  { id: 'playing', icon: 'play-outline', iconActive: 'play' },
+  { id: 'backlog', icon: 'time-outline', iconActive: 'time' },
+  { id: 'wishlist', icon: 'bookmark-outline', iconActive: 'bookmark' },
+  { id: 'played', icon: 'checkmark-done-outline', iconActive: 'checkmark-done' },
+];
+
+const QUICK_COLORS: Record<GameStatus, string> = {
+  playing: homeColors.chipActiveText,
+  backlog: homeColors.accent,
+  wishlist: '#C3C9FF',
+  played: homeColors.successText,
+};
 
 function SheetModal({ title, children, onClose, footer }: { title: string; children: React.ReactNode; onClose: () => void; footer?: React.ReactNode }) {
   return (
@@ -773,7 +811,12 @@ const styles = StyleSheet.create({
   rowMain: { flex: 1, minWidth: 0, gap: 4 },
   rowTitle: { color: homeColors.textPrimary, fontSize: 15, fontFamily: uiFonts.bold },
   rowFoot: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
-  rowAction: { flexDirection: 'row', marginTop: 2 },
+  quick: { flexDirection: 'row', gap: 6, marginTop: 4 },
+  quickBtn: { flex: 1, maxWidth: 56, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: uiRadius.sm, borderWidth: 1, borderColor: homeColors.chipBorder, backgroundColor: homeColors.chip },
+  quickPlaying: { borderColor: homeColors.chipActiveBorder, backgroundColor: homeColors.chipActive },
+  quickBacklog: { borderColor: homeColors.accent, backgroundColor: 'rgba(247, 199, 122, 0.14)' },
+  quickWishlist: { borderColor: 'rgba(126, 140, 255, 0.4)', backgroundColor: 'rgba(126, 140, 255, 0.14)' },
+  quickPlayed: { borderColor: 'rgba(76, 201, 160, 0.4)', backgroundColor: homeColors.successSoft },
   fav: { color: '#FF6B8A', fontSize: 14 },
   status: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: homeColors.chipBorder, backgroundColor: homeColors.chip },
   statusText: { color: homeColors.chipText, fontSize: 11, fontFamily: uiFonts.bold },
@@ -803,3 +846,10 @@ const styles = StyleSheet.create({
   modalFooter: { paddingHorizontal: 18, paddingVertical: 12, borderTopWidth: 1, borderTopColor: homeColors.border },
   modalTitle: { color: homeColors.textPrimary, fontSize: 20, fontFamily: uiFonts.bold, textAlign: 'center' },
 });
+
+const QUICK_ACTIVE: Record<GameStatus, object> = {
+  playing: styles.quickPlaying,
+  backlog: styles.quickBacklog,
+  wishlist: styles.quickWishlist,
+  played: styles.quickPlayed,
+};
