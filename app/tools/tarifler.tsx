@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image as ExpoImage } from 'expo-image';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { Chip, ChipRow, Field, FinanceSection, FText, fStyles, Note, SmallButton } from '@/components/screens/finance/FinanceUi';
 import { usePersistentJson } from '@/components/screens/finance/useFinanceData';
@@ -214,7 +215,8 @@ export default function TariflerScreen() {
 function RecipeImage({ url, style }: { url?: string; style: object }) {
   const [failed, setFailed] = useState(false);
   if (!isSafeHttpsUrl(url) || failed) return null;
-  return <Image source={{ uri: url }} style={style} resizeMode="cover" onError={() => setFailed(true)} accessibilityIgnoresInvertColors />;
+  // expo-image keeps a disk cache, so pictures aren't downloaded again on every visit.
+  return <ExpoImage source={{ uri: url }} style={style} contentFit="cover" transition={150} onError={() => setFailed(true)} accessibilityIgnoresInvertColors />;
 }
 
 function RecipeCard({ recipe, tx, english, disabled, onOpen, onToggleFavorite }: { recipe: Recipe; tx: Tx; english: boolean; disabled: boolean; onOpen: () => void; onToggleFavorite: () => void }) {

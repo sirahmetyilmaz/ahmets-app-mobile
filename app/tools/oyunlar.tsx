@@ -3,8 +3,8 @@ import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Image as ExpoImage } from 'expo-image';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 
 import { Chip, ChipRow, Field, FinanceSection, FText, fStyles, Kpi, KpiRow, Note, SmallButton } from '@/components/screens/finance/FinanceUi';
 import { usePersistentJson } from '@/components/screens/finance/useFinanceData';
@@ -167,9 +167,11 @@ export default function OyunlarScreen() {
   const statusFilter = prefsStore.value.statusFilter || 'all';
   const sortBy = prefsStore.value.sortBy || 'newest';
   const stats = useMemo(() => computeGameStats(games), [games]);
+  // Filtering a long list on every keystroke is deferred so typing stays smooth.
+  const deferredQuery = useDeferredValue(query);
   const visible = useMemo(
-    () => sortGames(games.filter((game) => (statusFilter === 'all' || game.status === statusFilter) && gameMatchesSearch(game, query)), sortBy),
-    [games, statusFilter, sortBy, query],
+    () => sortGames(games.filter((game) => (statusFilter === 'all' || game.status === statusFilter) && gameMatchesSearch(game, deferredQuery)), sortBy),
+    [games, statusFilter, sortBy, deferredQuery],
   );
   const missingCovers = useMemo(() => countGamesMissingCover(games), [games]);
   const upcoming = useMemo(() => listUpcomingGames(games), [games]);
@@ -373,6 +375,13 @@ export default function OyunlarScreen() {
     if (fresh.length) void syncFromIgdb(false);
   };
 
+  // Stable callbacks for the memoized rows; they always call the latest handlers.
+  const rowHandlersRef = useRef({ quickStatus, toggleFavorite });
+  rowHandlersRef.current = { quickStatus, toggleFavorite };
+  const openRow = useCallback((game: GameItem) => setDialog({ mode: 'edit', game }), []);
+  const statusRow = useCallback((game: GameItem, status: GameStatus) => rowHandlersRef.current.quickStatus(game, status), []);
+  const favoriteRow = useCallback((game: GameItem) => rowHandlersRef.current.toggleFavorite(game), []);
+
   const startPlaying = (game: GameItem) => {
     setPickerOpen(false);
     quickStatus(game, 'playing');
@@ -405,7 +414,18 @@ export default function OyunlarScreen() {
 
   return (
     <AppScreen>
-      <ScrollView contentContainerStyle={fStyles.scrollContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FlatList
+        data={visible}
+        keyExtractor={(game) => game.id}
+        renderItem={({ item }) => <GameRow game={item} en={en} tx={tx} disabled={locked} onOpen={openRow} onStatus={statusRow} onFavorite={favoriteRow} />}
+        contentContainerStyle={fStyles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        ListHeaderComponent={(
+      <View style={styles.listHeader}>
         <AppHeader title={tx('Oyunlar', 'Games')} icon="game-controller-outline" subtitle={tx('Oynadığın ve oynayacağın oyunlar; Backloggd içe aktarma.', 'Games you play and want to play; Backloggd import.')} />
 
         {unreadable ? (
@@ -509,11 +529,10 @@ export default function OyunlarScreen() {
             </View>
           ) : null}
           {games.length > 0 && visible.length === 0 ? <FText style={fStyles.mutedText}>{tx('Bu filtreyle eşleşen oyun yok.', 'No games match this filter.')}</FText> : null}
-          {visible.map((game) => (
-            <GameRow key={game.id} game={game} en={en} tx={tx} disabled={locked} onOpen={() => setDialog({ mode: 'edit', game })} onStatus={(status) => quickStatus(game, status)} onFavorite={() => toggleFavorite(game)} />
-          ))}
         </FinanceSection>
-      </ScrollView>
+      </View>
+        )}
+      />
 
       {searchOpen ? <SearchModal tx={tx} onClose={() => setSearchOpen(false)} onPick={pickFromSearch} onManual={addManually} /> : null}
       {dialog ? (
@@ -571,14 +590,15 @@ function GameCover({ game, size }: { game: Pick<GameItem, 'title' | 'coverUrl'>;
   );
 }
 
-function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
+/** Memoized: a status change or a search keystroke only re-renders the rows that changed. */
+const GameRow = memo(function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
   game: GameItem;
   en: boolean;
   tx: Tx;
   disabled: boolean;
-  onOpen: () => void;
-  onStatus: (status: GameStatus) => void;
-  onFavorite: () => void;
+  onOpen: (game: GameItem) => void;
+  onStatus: (game: GameItem, status: GameStatus) => void;
+  onFavorite: (game: GameItem) => void;
 }) {
   const meta = [game.year ? String(game.year) : '', game.platform || '', game.hours ? formatGameHours(game.hours, en) : ''].filter(Boolean).join(' · ');
   const upcoming = isUpcomingGame(game);
@@ -590,7 +610,7 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
   const statusTone = game.status === 'played' ? styles.statusPlayed : game.status === 'playing' ? styles.statusPlaying : game.status === 'wishlist' ? styles.statusWishlist : null;
   return (
     <Pressable
-      onPress={onOpen}
+      onPress={() => onOpen(game)}
       disabled={disabled}
       style={({ pressed }) => [styles.row, pressed ? fStyles.pressed : null]}
       accessibilityRole="button"
@@ -617,7 +637,7 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
             return (
               <Pressable
                 key={item.id}
-                onPress={() => onStatus(item.id)}
+                onPress={() => onStatus(game, item.id)}
                 disabled={disabled}
                 hitSlop={4}
                 style={({ pressed }) => [styles.quickBtn, active ? QUICK_ACTIVE[item.id] : null, pressed ? fStyles.pressed : null]}
@@ -630,7 +650,7 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
             );
           })}
           <Pressable
-            onPress={onFavorite}
+            onPress={() => onFavorite(game)}
             disabled={disabled}
             hitSlop={4}
             style={({ pressed }) => [styles.quickBtn, game.isFavorite ? styles.quickFav : null, pressed ? fStyles.pressed : null]}
@@ -644,7 +664,7 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
       </View>
     </Pressable>
   );
-}
+});
 
 const QUICK_STATUSES: { id: GameStatus; icon: React.ComponentProps<typeof Ionicons>['name']; iconActive: React.ComponentProps<typeof Ionicons>['name'] }[] = [
   { id: 'playing', icon: 'play-outline', iconActive: 'play' },
@@ -1530,6 +1550,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   chipScroll: { gap: 6, paddingVertical: 2 },
+  listHeader: { gap: 14 },
   banner: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: uiRadius.md, borderWidth: 1, borderStyle: 'dashed', borderColor: homeColors.border },
   bannerText: { flex: 1, color: homeColors.textSecondary, fontSize: 13 },
   empty: { gap: 10 },

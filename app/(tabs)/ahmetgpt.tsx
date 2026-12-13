@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
 import { useRouter } from 'expo-router'; // useRouter eklendi
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Alert,
@@ -650,57 +650,18 @@ export default function AhmetGptScreen() {
     });
   };
 
-  const renderMessageItem = ({ item }: { item: Message }) => {
-    const isUser = item.sender === 'user';
-    return (
-      <View style={[styles.messageRow, isUser ? styles.messageRowUser : styles.messageRowBot]}>
-        {!isUser ? (
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>A</Text>
-          </View>
-        ) : null}
-        <Menu style={isUser ? styles.menuUser : styles.menuBot}>
-          {/* Long-press opens the menu (taps no longer pop it up while scrolling/reading). Text selection
-              lives on the "Metin Seç" detail page, so the bubble text is not selectable here (it would
-              swallow the long-press). */}
-          <MenuTrigger triggerOnLongPress>
-            <View style={[styles.messageBubble, isUser ? styles.userMessage : styles.geminiMessage]}>
-              {isUser ? (
-                <Text style={styles.messageText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
-                  {item.text}
-                </Text>
-              ) : (
-                <Markdown rules={customMarkdownRules} style={markdownStylesWithImage} onLinkPress={handleMarkdownLinkPress}>{item.text}</Markdown>
-              )}
-              <Text style={[styles.messageTimestamp, isUser ? styles.messageTimestampUser : null]}>
-                {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {!isUser && item.providerLabel ? ` · ${item.providerLabel}` : ''}
-              </Text>
-            </View>
-          </MenuTrigger>
-          <MenuOptions
-            customStyles={{
-              optionsContainer: {
-                backgroundColor: uiColors.surfaceRaised,
-                borderRadius: uiRadius.lg,
-                padding: 5,
-              },
-            }}
-          >
-            <MenuOption onSelect={() => copyToClipboard(item.text)} style={styles.menuOption}>
-              <Text style={styles.menuOptionText}>{tx('Tamamını Kopyala', 'Copy All')}</Text>
-              <Ionicons name="copy-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
-            </MenuOption>
-            <MenuOption onSelect={() => handleSelectTextAction(item)} style={styles.menuOption}>
-              <Text style={styles.menuOptionText}>{tx('Metin Seç', 'Select Text')}</Text>
-               <Ionicons name="text-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
-            </MenuOption>
-          </MenuOptions>
-        </Menu>
-      </View>
-    );
-  };
-
+  // Stable handlers for the memoized rows; they always call the latest functions.
+  const messageHandlersRef = useRef({ copyToClipboard, handleSelectTextAction, handleMarkdownLinkPress });
+  messageHandlersRef.current = { copyToClipboard, handleSelectTextAction, handleMarkdownLinkPress };
+  const onCopyMessage = useCallback((text: string) => { void messageHandlersRef.current.copyToClipboard(text); }, []);
+  const onSelectMessageText = useCallback((item: Message) => messageHandlersRef.current.handleSelectTextAction(item), []);
+  const onMessageLinkPress = useCallback((url: string) => messageHandlersRef.current.handleMarkdownLinkPress(url), []);
+  const renderMessageItem = useCallback(
+    ({ item }: { item: Message }) => (
+      <MessageRow item={item} tx={tx} onCopy={onCopyMessage} onSelectText={onSelectMessageText} onLinkPress={onMessageLinkPress} />
+    ),
+    [tx, onCopyMessage, onSelectMessageText, onMessageLinkPress],
+  );
 
   const sortedChatsForSidebar = useMemo(() => {
     return Object.values(chats).sort((a, b) => b.lastModified - a.lastModified);
@@ -979,6 +940,67 @@ export default function AhmetGptScreen() {
     </SafeAreaView>
   );
 }
+
+/**
+ * One chat bubble. Memoized so typing in the input doesn't re-render (and re-parse the Markdown of)
+ * every visible message.
+ */
+const MessageRow = memo(function MessageRow({ item, tx, onCopy, onSelectText, onLinkPress }: {
+  item: Message;
+  tx: (tr: string, en: string) => string;
+  onCopy: (text: string) => void;
+  onSelectText: (item: Message) => void;
+  onLinkPress: (url: string) => boolean;
+}) {
+  const isUser = item.sender === 'user';
+  return (
+    <View style={[styles.messageRow, isUser ? styles.messageRowUser : styles.messageRowBot]}>
+      {!isUser ? (
+        <View style={styles.avatar}>
+          <Text style={styles.avatarText}>A</Text>
+        </View>
+      ) : null}
+      <Menu style={isUser ? styles.menuUser : styles.menuBot}>
+        {/* Long-press opens the menu (taps no longer pop it up while scrolling/reading). Text selection
+            lives on the "Metin Seç" detail page, so the bubble text is not selectable here (it would
+            swallow the long-press). */}
+        <MenuTrigger triggerOnLongPress>
+          <View style={[styles.messageBubble, isUser ? styles.userMessage : styles.geminiMessage]}>
+            {isUser ? (
+              <Text style={styles.messageText} maxFontSizeMultiplier={uiMaxFontSizeMultiplier}>
+                {item.text}
+              </Text>
+            ) : (
+              <Markdown rules={customMarkdownRules} style={markdownStylesWithImage} onLinkPress={onLinkPress}>{item.text}</Markdown>
+            )}
+            <Text style={[styles.messageTimestamp, isUser ? styles.messageTimestampUser : null]}>
+              {new Date(item.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {!isUser && item.providerLabel ? ` · ${item.providerLabel}` : ''}
+            </Text>
+          </View>
+        </MenuTrigger>
+        <MenuOptions
+          customStyles={{
+            optionsContainer: {
+              backgroundColor: uiColors.surfaceRaised,
+              borderRadius: uiRadius.lg,
+              padding: 5,
+            },
+          }}
+        >
+          <MenuOption onSelect={() => onCopy(item.text)} style={styles.menuOption}>
+            <Text style={styles.menuOptionText}>{tx('Tamamını Kopyala', 'Copy All')}</Text>
+            <Ionicons name="copy-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
+          </MenuOption>
+          <MenuOption onSelect={() => onSelectText(item)} style={styles.menuOption}>
+            <Text style={styles.menuOptionText}>{tx('Metin Seç', 'Select Text')}</Text>
+             <Ionicons name="text-outline" size={20} color={uiColors.textPrimary} style={styles.menuIcon} />
+          </MenuOption>
+        </MenuOptions>
+      </Menu>
+    </View>
+  );
+});
 
 const styles = StyleSheet.create({
   container: {
