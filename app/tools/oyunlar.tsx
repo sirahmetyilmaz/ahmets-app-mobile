@@ -678,7 +678,7 @@ function ImportModal({ tx, onClose, onImport }: { tx: Tx; onClose: () => void; o
       if (item.status) byStatus[item.status] += 1;
     });
     const parts = GAME_STATUSES.filter((status) => byStatus[status.id]).map((status) => `${byStatus[status.id]} ${tx(status.label, status.labelEn).toLocaleLowerCase('tr-TR')}`);
-    const source = result.format === 'own' ? tx('Oyunlar yedeği', 'Games backup') : result.format === 'json' ? tx('JSON dosyası', 'JSON file') : tx('CSV dosyası', 'CSV file');
+    const source = result.format === 'own' ? tx('Oyunlar yedeği', 'Games backup') : result.format === 'backloggd' ? tx('Backloggd dosyası', 'Backloggd file') : result.format === 'json' ? tx('JSON dosyası', 'JSON file') : tx('CSV dosyası', 'CSV file');
     return `${source}: ${result.items.length} ${tx('oyun', 'games')} (${parts.join(', ')})${result.skipped ? tx(`; ${result.skipped} satır adı olmadığı için atlanacak`, `; ${result.skipped} rows without a title are skipped`) : ''}.`;
   }, [result, tx]);
 
@@ -735,8 +735,8 @@ function ImportModal({ tx, onClose, onImport }: { tx: Tx; onClose: () => void; o
     >
       <FText style={fStyles.mutedText}>
         {tx(
-          'Backloggd’un kendi dışa aktarma özelliği yok. Bilgisayarda tarayıcına Toolkittd eklentisini kurup Backloggd’da Settings → Data’dan listeni CSV ya da JSON olarak indir, dosyayı telefona at ve burada seç. Bu ekranın dışa aktarma yedeği de buradan geri yüklenir.',
-          'Backloggd has no export of its own. Install the Toolkittd browser extension, download your list as CSV or JSON from Backloggd → Settings → Data, and pick the file here.',
+          'Backloggd’un kendi dışa aktarma özelliği yok. En kolayı bilgisayarda: web uygulamasında Oyunlar → İçe aktar’daki “Betiği kopyala” adımlarıyla listeni indirip orada yükle; oyunlar senkronla buraya da gelir. İndirdiğin .json dosyasını telefona atıp burada da seçebilirsin. Toolkittd eklentisinin dosyaları ve bu ekranın dışa aktarma yedeği de buradan yüklenir.',
+          'Backloggd has no export of its own. Easiest on a computer: in the web app go to Games → Import, follow the “Copy script” steps and import there; the games sync here. You can also pick the downloaded .json file here.',
         )}
       </FText>
       <View style={styles.inlineActions}>

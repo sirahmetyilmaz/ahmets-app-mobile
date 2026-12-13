@@ -609,7 +609,219 @@ const findRecordList = (value: unknown, depth = 0): AnyRecord[] | null => {
   return null;
 };
 
-export type GamesImportFormat = 'own' | 'json' | 'csv';
+// ---- Backloggd export: our console script (BACKLOGGD_EXPORT_SCRIPT) or the Toolkittd extension (JSON / CSV) ----
+// Both read backloggd.com/u/{user}/games/added/type:…/ (list pages) and /log/edit/{gameId} (one JSON per game).
+// Ratings are stored 0–10 (half stars); the list comes as is_play / is_playing / is_backlog / is_wishlist flags.
+
+type BackloggdFields = {
+  title: string;
+  url?: string;
+  isPlay: boolean;
+  isPlaying: boolean;
+  isBacklog: boolean;
+  isWishlist: boolean;
+  liked: boolean;
+  /** 0–10 */
+  rating: number;
+  playType?: string;
+  mastered: boolean;
+  startDate?: unknown;
+  finishDate?: unknown;
+  hours: number;
+  review: string;
+};
+
+const toNumber = (value: unknown) => {
+  const numeric = typeof value === 'number' ? value : Number(str(value).trim().replace(',', '.'));
+  return Number.isFinite(numeric) ? numeric : 0;
+};
+
+const isBackloggdJsonRecord = (record: AnyRecord) => isRecord(record.game_log) || isRecord(record.playthroughs);
+
+const readBackloggdJsonRecord = (record: AnyRecord): BackloggdFields => {
+  const log = isRecord(record.game_log) ? record.game_log : {};
+  const playthroughs = isRecord(record.playthroughs) ? Object.values(record.playthroughs).filter(isRecord) : [];
+  const recent = playthroughs.find((item) => item.id === record.most_recent_playthrough_id) || playthroughs[0] || {};
+  const dated = recent.start_date || recent.finish_date ? recent : playthroughs.find((item) => item.start_date || item.finish_date) || recent;
+  const logHours = toNumber(log.total_hours) + toNumber(log.total_minutes) / 60;
+  return {
+    title: str(record.name) || str(record.title),
+    url: str(record.url) || undefined,
+    isPlay: log.is_play === true,
+    isPlaying: log.is_playing === true,
+    isBacklog: log.is_backlog === true,
+    isWishlist: log.is_wishlist === true,
+    liked: log.game_liked === true,
+    rating: toNumber(log.rating) || toNumber(recent.rating),
+    playType: str(log.status) || undefined,
+    mastered: playthroughs.some((item) => item.is_master === true),
+    startDate: dated.start_date,
+    finishDate: dated.finish_date,
+    hours: logHours || toNumber(recent.hours_played) + toNumber(recent.mins_played) / 60,
+    review: [recent, ...playthroughs].map((item) => str(item.review).trim()).find(Boolean) || '',
+  };
+};
+
+const isBackloggdCsv = (headers: string[]) => headers.includes('currently playing') && headers.includes('in backlog');
+
+const readBackloggdCsvRow = (headers: string[], cells: string[]): BackloggdFields => {
+  const col = (name: string) => {
+    const index = headers.indexOf(name);
+    return index >= 0 ? (cells[index] || '').trim() : '';
+  };
+  const totalHours = toNumber(col('total hours')) + toNumber(col('total minutes')) / 60;
+  return {
+    title: col('game name') || col('name'),
+    url: col('backloggd url') || undefined,
+    isPlay: isTruthyFlag(col('played')),
+    isPlaying: isTruthyFlag(col('currently playing')),
+    isBacklog: isTruthyFlag(col('in backlog')),
+    isWishlist: isTruthyFlag(col('in wishlist')),
+    liked: isTruthyFlag(col('liked')),
+    rating: toNumber(col('rating')),
+    mastered: isTruthyFlag(col('mastered')),
+    startDate: col('start date'),
+    finishDate: col('finish date'),
+    hours: totalHours || toNumber(col('playthrough hours')) + toNumber(col('playthrough minutes')) / 60,
+    review: col('review'),
+  };
+};
+
+const BACKLOGGD_PLAY_TYPES = /^(completed|played|retired|shelved|abandoned)$/;
+
+const backloggdToGame = (fields: BackloggdFields, trustPlayType: boolean): Partial<GameItem> | null => {
+  const title = fields.title.trim();
+  if (!title) return null;
+  const started = parseImportDate(fields.startDate);
+  const finished = parseImportDate(fields.finishDate);
+  const review = fields.review.trim();
+  const status: GameStatus = fields.isPlaying ? 'playing'
+    : fields.isPlay ? 'played'
+      : fields.isBacklog ? 'backlog'
+        : fields.isWishlist ? 'wishlist'
+          : fields.rating > 0 || review || finished ? 'played' : 'backlog';
+  const game: Partial<GameItem> = { title: title.slice(0, 200), status };
+  if (status === 'played') {
+    const type = (fields.playType || '').trim().toLowerCase();
+    game.playedType = fields.mastered ? 'completed' : trustPlayType && BACKLOGGD_PLAY_TYPES.test(type) ? (type as GamePlayedType) : 'played';
+  }
+  if (fields.rating > 0 && fields.rating <= 10) game.rating = normalizeGameRating(fields.rating / 2);
+  const slug = slugFromUrl(fields.url);
+  if (slug) game.slug = slug;
+  if ((status === 'playing' || status === 'played') && started) game.startedAt = started;
+  if (status === 'played' && finished) game.finishedAt = finished;
+  const hours = fields.hours > 0 ? normalizeGameHours(Math.round(fields.hours * 10) / 10) : undefined;
+  if (hours) game.hours = hours;
+  if (review) game.note = review.slice(0, 4000);
+  if (fields.liked) game.isFavorite = true;
+  return game;
+};
+
+/**
+ * Backloggd's own log "status" is "completed" for nearly every game (Toolkittd notes this), so it is used
+ * only when the file holds more than that one value; otherwise played games come in as plain "Oynadım".
+ */
+const toBackloggdGames = (rows: BackloggdFields[]) => {
+  const types = new Set(rows.filter((row) => row.isPlay && !row.isPlaying).map((row) => (row.playType || '').trim().toLowerCase()).filter(Boolean));
+  const trustPlayType = types.size > 1 || (types.size === 1 && !types.has('completed'));
+  const items: Partial<GameItem>[] = [];
+  let skipped = 0;
+  rows.forEach((row) => {
+    const game = backloggdToGame(row, trustPlayType);
+    if (game) items.push(game);
+    else skipped += 1;
+  });
+  return { items, skipped };
+};
+
+/**
+ * Pasted into the browser console on backloggd.com while signed in. Read-only: walks the user's
+ * Played / Playing / Backlog / Wishlist pages and /log/edit/{id}, then downloads one JSON file
+ * (Toolkittd's JSON shape + the game's Backloggd URL) that parseGamesImport reads.
+ * Plain ES2017, no template literals (this is a String.raw literal).
+ */
+export const BACKLOGGD_EXPORT_SCRIPT = String.raw`(async () => {
+  // Ahmet's App - Backloggd listesini indirir. Yalnızca okur, hesabında hiçbir şeyi değiştirmez.
+  if (!/(^|\.)backloggd\.com$/.test(location.hostname)) { alert('Bu betiği backloggd.com sekmesinde çalıştır.'); return; }
+  const nav = document.getElementById('navbarDropdown');
+  const user = nav && nav.childNodes[0] && (nav.childNodes[0].textContent || '').trim();
+  if (!user) { alert('Önce Backloggd hesabına giriş yap.'); return; }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const get = async (url, asJson) => {
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: asJson ? 'application/json' : 'text/html' } });
+      if (res.ok) return asJson ? res.json() : res.text();
+      if (res.status !== 429 && res.status < 500) throw new Error(url + ' -> HTTP ' + res.status);
+      await sleep(3000 * attempt);
+    }
+    throw new Error(url + ' -> yanıt alınamadı');
+  };
+  const readPage = (html) => {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    let cards = doc.querySelectorAll('#user_games .card.game-cover[game_id], #user-games-library-container .card.game-cover[game_id]');
+    if (!cards.length) cards = doc.querySelectorAll('.card.game-cover[game_id]');
+    const games = Array.from(cards).map((card) => {
+      const text = card.querySelector('.game-text-centered');
+      const img = card.querySelector('img.card-img') || card.querySelector('img');
+      const link = card.querySelector('a.cover-link') || card.querySelector('a[href^="/games/"]');
+      return {
+        id: card.getAttribute('game_id'),
+        name: ((text && text.textContent) || (img && img.getAttribute('alt')) || '').trim(),
+        url: link ? new URL(link.getAttribute('href'), location.origin).href : '',
+      };
+    });
+    let total = 0;
+    doc.querySelectorAll('.subtitle-text').forEach((el) => {
+      const match = /([\d,.]+)\s+games?\b/i.exec(el.textContent || '');
+      if (match && !total) total = Number(match[1].replace(/[,.]/g, ''));
+    });
+    return { games, total };
+  };
+  try {
+    const listUrl = '/u/' + encodeURIComponent(user) + '/games/added/type:played,playing,backlog,wishlist/?page=';
+    console.log('Backloggd: ' + user + ' listesi okunuyor...');
+    const first = readPage(await get(listUrl + '1', false));
+    if (!first.games.length) { alert('Listede oyun bulunamadı. Backloggd sayfa yapısı değişmiş olabilir.'); return; }
+    const pages = Math.min(200, Math.max(1, Math.ceil((first.total || first.games.length) / first.games.length)));
+    const byId = new Map();
+    first.games.forEach((game) => byId.set(game.id, game));
+    for (let page = 2; page <= pages; page++) {
+      await sleep(400);
+      const next = readPage(await get(listUrl + page, false));
+      if (!next.games.length) break;
+      next.games.forEach((game) => { if (!byId.has(game.id)) byId.set(game.id, game); });
+      console.log('Sayfa ' + page + '/' + pages);
+    }
+    const games = Array.from(byId.values());
+    const out = [];
+    let failed = 0;
+    for (let i = 0; i < games.length; i++) {
+      try {
+        const log = await get('/log/edit/' + encodeURIComponent(games[i].id), true);
+        out.push(Object.assign({}, games[i], log));
+      } catch (error) {
+        failed++;
+        console.warn(games[i].name + ': ' + error.message);
+      }
+      if ((i + 1) % 10 === 0 || i === games.length - 1) console.log('Oyun ' + (i + 1) + '/' + games.length);
+      await sleep(150);
+    }
+    const blob = new Blob([JSON.stringify(out, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'backloggd-' + user + '-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    alert(out.length + ' oyun indirildi' + (failed ? ', ' + failed + ' oyun okunamadı (konsola bak)' : '') + '. Dosyayı Oyunlar → İçe aktar ile yükle.');
+  } catch (error) {
+    console.error(error);
+    alert('İndirme yarıda kaldı: ' + error.message);
+  }
+})();`;
+
+export type GamesImportFormat = 'own' | 'backloggd' | 'json' | 'csv';
 export type GamesImportResult = { format: GamesImportFormat; items: Partial<GameItem>[]; skipped: number };
 
 /** Reads our own JSON backup, a Backloggd JSON export or a CSV export. Null when nothing usable was found. */
@@ -629,12 +841,21 @@ export const parseGamesImport = (text: string): GamesImportResult | null => {
     }
     const list = findRecordList(parsed);
     if (!list) return null;
+    if (list.some(isBackloggdJsonRecord)) {
+      const backloggd = toBackloggdGames(list.map(readBackloggdJsonRecord));
+      return backloggd.items.length ? { format: 'backloggd', ...backloggd } : null;
+    }
     const { items, skipped } = toGames(list.map((record) => mapRecord(flattenRecord(record))));
     return items.length ? { format: 'json', items, skipped } : null;
   }
   const rows = parseCsv(trimmed);
   if (rows.length < 2) return null;
   const headers = rows[0].map((cell) => cell.trim());
+  const normalizedHeaders = headers.map(normalizeHeader);
+  if (isBackloggdCsv(normalizedHeaders)) {
+    const backloggd = toBackloggdGames(rows.slice(1).map((cells) => readBackloggdCsvRow(normalizedHeaders, cells)));
+    return backloggd.items.length ? { format: 'backloggd', ...backloggd } : null;
+  }
   if (!headers.some((header) => fieldForHeader(header) === 'title')) return null;
   const records = rows.slice(1).map((cells) => {
     const record: Record<string, unknown> = {};
