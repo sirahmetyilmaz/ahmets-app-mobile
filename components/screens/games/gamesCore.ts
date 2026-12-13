@@ -5,7 +5,9 @@
 //   GameItem = { id, title, status: 'playing'|'backlog'|'wishlist'|'played', playedType? (yalnız 'played'),
 //                rating? (0.5–5, yarım yıldız), platform? (oynadığın), hours?, startedAt?, finishedAt?, note?,
 //                isFavorite?, igdbId?, slug? (IGDB = Backloggd slug), coverUrl? (yalnız https), year?,
-//                genres?, platforms? (oyunun çıktığı), summary?, createdAt, updatedAt? }
+//                genres?, platforms? (oyunun çıktığı), summary?, releaseDate? (ms), releaseText? ("Q4 2026", "TBD"),
+//                ttb? { hastily, normally, completely } (saat, IGDB "bitirme süresi"), platformId? (IGDB platform id,
+//                Backloggd'dan), steamAppId?, igdbSyncedAt?, createdAt, updatedAt? }
 // Durumlar Backloggd ile aynıdır (Played/Playing/Backlog/Wishlist + Completed/Retired/Shelved/Abandoned).
 // Bilinmeyen alanlar korunur.
 
@@ -51,9 +53,22 @@ export type GameItem = {
   genres?: string[];
   platforms?: string[];
   summary?: string;
+  /** IGDB first release date (ms). */
+  releaseDate?: number;
+  /** IGDB's own label when the date is vague: "TBD", "2027", "Q3 2026". */
+  releaseText?: string;
+  ttb?: GameTimeToBeat;
+  /** IGDB platform id of the platform played on (Backloggd import); turned into `platform` once resolved. */
+  platformId?: number;
+  steamAppId?: number;
+  /** Last IGDB refresh (cover, release date, time to beat). */
+  igdbSyncedAt?: number;
   createdAt: number;
   updatedAt?: number;
 };
+
+/** IGDB "time to beat" in hours: story only / with extras / 100%. */
+export type GameTimeToBeat = { hastily?: number; normally?: number; completely?: number };
 
 /** One game as the Worker's /igdb/search and /igdb/lookup return it. */
 export type IgdbGame = {
@@ -65,6 +80,9 @@ export type IgdbGame = {
   platforms: string[];
   genres: string[];
   summary?: string;
+  releaseDate?: number;
+  releaseText?: string;
+  ttb?: GameTimeToBeat;
 };
 
 type AnyRecord = Record<string, unknown>;
@@ -140,6 +158,24 @@ const normalizeNameList = (value: unknown, limit: number): string[] | undefined 
   return names.length ? names.slice(0, limit) : undefined;
 };
 
+const normalizePositiveInt = (value: unknown): number | undefined =>
+  (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined);
+
+const normalizeTtbHours = (value: unknown): number | undefined =>
+  (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 10000 ? Math.round(value * 2) / 2 || 0.5 : undefined);
+
+export const normalizeGameTtb = (value: unknown): GameTimeToBeat | undefined => {
+  if (!isRecord(value)) return undefined;
+  const ttb: GameTimeToBeat = {};
+  (['hastily', 'normally', 'completely'] as const).forEach((key) => {
+    const hours = normalizeTtbHours(value[key]);
+    if (hours) ttb[key] = hours;
+  });
+  return Object.keys(ttb).length ? ttb : undefined;
+};
+
+const normalizeReleaseText = (value: unknown) => str(value).trim().slice(0, 40) || undefined;
+
 const setOrDelete = (target: AnyRecord, key: string, value: unknown) => {
   if (value === undefined) delete target[key];
   else target[key] = value;
@@ -173,6 +209,12 @@ export const normalizeGame = (raw: unknown, index = 0): GameItem | null => {
   setOrDelete(game, 'genres', normalizeNameList(raw.genres, 6));
   setOrDelete(game, 'platforms', normalizeNameList(raw.platforms, 16));
   setOrDelete(game, 'summary', str(raw.summary).trim() ? str(raw.summary).trim().slice(0, 1200) : undefined);
+  setOrDelete(game, 'releaseDate', normalizeTimestamp(raw.releaseDate));
+  setOrDelete(game, 'releaseText', normalizeReleaseText(raw.releaseText));
+  setOrDelete(game, 'ttb', normalizeGameTtb(raw.ttb));
+  setOrDelete(game, 'platformId', normalizePositiveInt(raw.platformId));
+  setOrDelete(game, 'steamAppId', normalizePositiveInt(raw.steamAppId));
+  setOrDelete(game, 'igdbSyncedAt', normalizeTimestamp(raw.igdbSyncedAt));
   setOrDelete(game, 'updatedAt', normalizeTimestamp(raw.updatedAt));
   return game as GameItem;
 };
@@ -192,6 +234,9 @@ export const normalizeIgdbGame = (raw: unknown): IgdbGame | null => {
     platforms: normalizeNameList(raw.platforms, 16) || [],
     genres: normalizeNameList(raw.genres, 6) || [],
     summary: str(raw.summary).trim() ? str(raw.summary).trim().slice(0, 1200) : undefined,
+    releaseDate: normalizeTimestamp(raw.releaseDate),
+    releaseText: normalizeReleaseText(raw.releaseText),
+    ttb: normalizeGameTtb(raw.ttb),
   };
 };
 
@@ -255,6 +300,13 @@ export const applyIgdbMatch = (game: GameItem, igdb: IgdbGame, relink = false): 
   fill('genres', igdb.genres);
   fill('platforms', igdb.platforms);
   fill('summary', igdb.summary);
+  // Release info and time to beat change over time (delays, more player submissions): IGDB's current value wins.
+  if (relink || igdb.releaseDate !== undefined || igdb.releaseText !== undefined) {
+    setOrDelete(next, 'releaseDate', igdb.releaseDate);
+    setOrDelete(next, 'releaseText', igdb.releaseText);
+    if (igdb.year !== undefined) next.year = igdb.year;
+  }
+  if (relink || igdb.ttb) setOrDelete(next, 'ttb', igdb.ttb);
   return next as GameItem;
 };
 
@@ -289,7 +341,7 @@ export const gameMatchesSearch = (game: GameItem, query: string) => {
   return [game.title, game.platform, game.note, ...(game.genres || [])].filter(Boolean).join(' ').toLocaleLowerCase('tr-TR').includes(q);
 };
 
-export type GameSortMode = 'newest' | 'title' | 'ratingDesc' | 'yearDesc' | 'finishedDesc' | 'hoursDesc';
+export type GameSortMode = 'newest' | 'title' | 'ratingDesc' | 'yearDesc' | 'finishedDesc' | 'hoursDesc' | 'ttbAsc' | 'releaseAsc';
 export const GAME_SORT_MODES: { id: GameSortMode; label: string; labelEn: string }[] = [
   { id: 'newest', label: 'Son eklenen', labelEn: 'Recently added' },
   { id: 'title', label: 'Ada göre', labelEn: 'Title' },
@@ -297,6 +349,8 @@ export const GAME_SORT_MODES: { id: GameSortMode; label: string; labelEn: string
   { id: 'finishedDesc', label: 'Bitirme tarihi', labelEn: 'Finish date' },
   { id: 'yearDesc', label: 'Çıkış yılı', labelEn: 'Release year' },
   { id: 'hoursDesc', label: 'Oynama süresi', labelEn: 'Hours played' },
+  { id: 'ttbAsc', label: 'En kısa oyun önce', labelEn: 'Shortest first' },
+  { id: 'releaseAsc', label: 'Yaklaşan çıkışlar', labelEn: 'Upcoming releases' },
 ];
 
 export const sortGames = (games: GameItem[], sortBy: GameSortMode) => [...games].sort((a, b) => {
@@ -305,16 +359,126 @@ export const sortGames = (games: GameItem[], sortBy: GameSortMode) => [...games]
   if (sortBy === 'finishedDesc') return (b.finishedAt || 0) - (a.finishedAt || 0) || b.createdAt - a.createdAt;
   if (sortBy === 'yearDesc') return (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'tr');
   if (sortBy === 'hoursDesc') return (b.hours || 0) - (a.hours || 0) || b.createdAt - a.createdAt;
+  if (sortBy === 'ttbAsc') return (gameTtbHours(a) || Infinity) - (gameTtbHours(b) || Infinity) || a.title.localeCompare(b.title, 'tr');
+  if (sortBy === 'releaseAsc') return releaseSortKey(a) - releaseSortKey(b) || a.title.localeCompare(b.title, 'tr');
   return b.createdAt - a.createdAt;
 });
 
-export type GamesUiPrefs = { statusFilter?: 'all' | GameStatus; sortBy?: GameSortMode };
+// ---------- time to beat & release dates ----------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Typical length in hours: "with extras", else story only, else 100%. */
+export const gameTtbHours = (game: Pick<GameItem, 'ttb'>) => game.ttb?.normally || game.ttb?.hastily || game.ttb?.completely;
+
+/** "~25 sa" / "~25 h"; '' without data. */
+export const formatTtb = (hours?: number, en = false) => {
+  if (!hours) return '';
+  const value = hours.toLocaleString(en ? 'en-US' : 'tr-TR', { maximumFractionDigits: 1 });
+  return en ? `~${value} h` : `~${value} sa`;
+};
+
+/** Not out yet (a future date, or only a vague "TBD"/"2027" label) and not played. */
+export const isUpcomingGame = (game: Pick<GameItem, 'status' | 'releaseDate' | 'releaseText'>, now = Date.now()) =>
+  (game.status === 'backlog' || game.status === 'wishlist')
+  && (game.releaseDate ? game.releaseDate > now : Boolean(game.releaseText));
+
+/** IGDB's vague labels ("TBD", "2027", "Q3 2026", "March 2027"): no exact day is known. */
+const isVagueReleaseText = (text?: string) => !!text && /^(tbd|tba|q[1-4]\s+\d{4}|\d{4}|[a-z]{3,9}\s+\d{4})$/i.test(text.trim());
+
+export const hasExactReleaseDay = (game: Pick<GameItem, 'releaseDate' | 'releaseText'>) => !!game.releaseDate && !isVagueReleaseText(game.releaseText);
+
+/** Upcoming games first (soonest, vague ones after dated ones), released games after them (newest first). */
+const releaseSortKey = (game: GameItem) => {
+  const now = Date.now();
+  if (isUpcomingGame(game, now)) return game.releaseDate ? game.releaseDate - 1e13 : -1;
+  return game.releaseDate ? 1e13 - game.releaseDate : 2e13;
+};
+
+/** "3 Mar 2027", or IGDB's vague label ("2027", "Q3 2026", "Tarih belli değil"). */
+export const formatReleaseLabel = (game: Pick<GameItem, 'releaseDate' | 'releaseText'>, en = false) => {
+  if (game.releaseText && (isVagueReleaseText(game.releaseText) || !game.releaseDate)) {
+    if (/^(tbd|tba)$/i.test(game.releaseText.trim())) return en ? 'Date TBA' : 'Tarih belli değil';
+    const quarter = /^q([1-4])\s+(\d{4})$/i.exec(game.releaseText.trim());
+    if (quarter && !en) return `${quarter[2]} ${quarter[1]}. çeyrek`;
+    return game.releaseText;
+  }
+  if (!game.releaseDate) return '';
+  return new Date(game.releaseDate).toLocaleDateString(en ? 'en-GB' : 'tr-TR', { day: 'numeric', month: 'short', year: 'numeric' });
+};
+
+/** "Bugün", "Yarın", "12 gün kaldı", "3 ay kaldı"; '' when the day is not known or already past. */
+export const formatReleaseCountdown = (game: Pick<GameItem, 'releaseDate' | 'releaseText'>, now = Date.now(), en = false) => {
+  if (!hasExactReleaseDay(game) || !game.releaseDate) return '';
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const release = new Date(game.releaseDate);
+  release.setHours(0, 0, 0, 0);
+  const days = Math.round((release.getTime() - today.getTime()) / DAY_MS);
+  if (days < 0) return '';
+  if (days === 0) return en ? 'Out today' : 'Bugün çıkıyor';
+  if (days === 1) return en ? 'Tomorrow' : 'Yarın çıkıyor';
+  if (days < 60) return en ? `in ${days} days` : `${days} gün kaldı`;
+  const months = Math.round(days / 30);
+  return en ? `in ${months} months` : `${months} ay kaldı`;
+};
+
+/** Upcoming backlog/wishlist games, soonest first (vague dates last). */
+export const listUpcomingGames = (games: GameItem[], now = Date.now()) =>
+  games.filter((game) => isUpcomingGame(game, now)).sort((a, b) => releaseSortKey(a) - releaseSortKey(b) || a.title.localeCompare(b.title, 'tr'));
+
+// ---------- "Ne oynasam?" ----------
+
+export type GameLengthFilter = 'any' | 'short' | 'medium' | 'long';
+export const GAME_LENGTH_FILTERS: { id: GameLengthFilter; label: string; labelEn: string }[] = [
+  { id: 'any', label: 'Fark etmez', labelEn: 'Any length' },
+  { id: 'short', label: 'Kısa (≤ 10 sa)', labelEn: 'Short (≤ 10 h)' },
+  { id: 'medium', label: 'Orta (10–30 sa)', labelEn: 'Medium (10–30 h)' },
+  { id: 'long', label: 'Uzun (30+ sa)', labelEn: 'Long (30+ h)' },
+];
+
+export type PickFilters = { includeWishlist: boolean; length: GameLengthFilter; platform?: string };
+
+const lengthMatches = (game: GameItem, length: GameLengthFilter) => {
+  if (length === 'any') return true;
+  const hours = gameTtbHours(game);
+  if (!hours) return false;
+  if (length === 'short') return hours <= 10;
+  if (length === 'medium') return hours > 10 && hours <= 30;
+  return hours > 30;
+};
+
+/** Backlog games (and released wishlist games when asked) that fit the filters. */
+export const pickCandidates = (games: GameItem[], filters: PickFilters, now = Date.now()) => games.filter((game) =>
+  (game.status === 'backlog' || (filters.includeWishlist && game.status === 'wishlist'))
+  && !isUpcomingGame(game, now)
+  && lengthMatches(game, filters.length)
+  && (!filters.platform || game.platform === filters.platform || (game.platforms || []).includes(filters.platform)));
+
+/** A random candidate, avoiding the one just shown when there is a choice. */
+export const pickRandomGame = (candidates: GameItem[], excludeId?: string, random = Math.random): GameItem | undefined => {
+  const pool = candidates.length > 1 && excludeId ? candidates.filter((game) => game.id !== excludeId) : candidates;
+  return pool.length ? pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))] : undefined;
+};
+
+/** Platforms worth offering in the picker (most common among backlog + wishlist first). */
+export const pickerPlatforms = (games: GameItem[], limit = 12) => {
+  const counts = new Map<string, number>();
+  games.filter((game) => game.status === 'backlog' || game.status === 'wishlist').forEach((game) => {
+    new Set([game.platform, ...(game.platforms || [])].filter((name): name is string => !!name)).forEach((name) => counts.set(name, (counts.get(name) || 0) + 1));
+  });
+  return Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'tr')).slice(0, limit).map(([name]) => name);
+};
+
+export type GamesUiPrefs = { statusFilter?: 'all' | GameStatus; sortBy?: GameSortMode; steamProfile?: string };
 
 export const parseGamesUiPrefs = (raw: unknown): GamesUiPrefs => {
   if (!isRecord(raw)) return {};
   const prefs: GamesUiPrefs = {};
   if (raw.statusFilter === 'all' || (typeof raw.statusFilter === 'string' && STATUS_IDS.has(raw.statusFilter))) prefs.statusFilter = raw.statusFilter as GamesUiPrefs['statusFilter'];
   if (GAME_SORT_MODES.some((mode) => mode.id === raw.sortBy)) prefs.sortBy = raw.sortBy as GameSortMode;
+  const steamProfile = str(raw.steamProfile).trim().slice(0, 200);
+  if (steamProfile) prefs.steamProfile = steamProfile;
   return prefs;
 };
 
@@ -328,12 +492,14 @@ export const computeGameStats = (games: GameItem[], now = new Date()) => {
   let hours = 0;
   let ratingSum = 0;
   let ratingCount = 0;
+  let backlogTtb = 0;
   const platformTotals = new Map<string, number>();
   games.forEach((game) => {
     byStatus[game.status] += 1;
     if (game.status === 'played' && game.finishedAt && new Date(game.finishedAt).getFullYear() === year) finishedThisYear += 1;
     if (game.status === 'played' && game.playedType === 'completed') completedTotal += 1;
     if (game.hours) hours += game.hours;
+    if (game.status === 'backlog') backlogTtb += gameTtbHours(game) || 0;
     if (game.rating) {
       ratingSum += game.rating;
       ratingCount += 1;
@@ -354,6 +520,8 @@ export const computeGameStats = (games: GameItem[], now = new Date()) => {
     averageRating: ratingCount ? Math.round((ratingSum / ratingCount) * 10) / 10 : null,
     ratingCount,
     topPlatforms,
+    /** Sum of the backlog's typical lengths (games without data not counted). */
+    backlogTtb: Math.round(backlogTtb),
   };
 };
 
@@ -629,6 +797,8 @@ type BackloggdFields = {
   finishDate?: unknown;
   hours: number;
   review: string;
+  /** IGDB platform id of the playthrough (Backloggd uses IGDB's ids). */
+  platformId?: number;
 };
 
 const toNumber = (value: unknown) => {
@@ -659,6 +829,8 @@ const readBackloggdJsonRecord = (record: AnyRecord): BackloggdFields => {
     finishDate: dated.finish_date,
     hours: logHours || toNumber(recent.hours_played) + toNumber(recent.mins_played) / 60,
     review: [recent, ...playthroughs].map((item) => str(item.review).trim()).find(Boolean) || '',
+    platformId: normalizePositiveInt(recent.played_platform) || normalizePositiveInt(recent.platform)
+      || playthroughs.map((item) => normalizePositiveInt(item.played_platform) || normalizePositiveInt(item.platform)).find(Boolean),
   };
 };
 
@@ -714,6 +886,7 @@ const backloggdToGame = (fields: BackloggdFields, trustPlayType: boolean): Parti
   if (hours) game.hours = hours;
   if (review) game.note = review.slice(0, 4000);
   if (fields.liked) game.isFavorite = true;
+  if (fields.platformId) game.platformId = fields.platformId;
   return game;
 };
 
@@ -921,19 +1094,146 @@ export const mergeImportedGames = (current: GameItem[], incoming: Partial<GameIt
 export const buildGamesJsonExport = (games: GameItem[]) =>
   JSON.stringify({ type: GAMES_JSON_TYPE, version: 1, exportedAt: new Date().toISOString(), count: games.length, games }, null, 2);
 
-/** Games that can get IGDB data in one /igdb/lookup call (have an id or slug, miss the cover). */
-export const pickGamesToEnrich = (games: GameItem[], limit = 50) =>
-  games.filter((game) => !game.coverUrl && (game.igdbId || game.slug)).slice(0, limit);
+/**
+ * Games whose IGDB data should be (re)fetched: never synced; upcoming and checked over a day ago
+ * (release dates move); anything else monthly (time-to-beat data grows, covers get added).
+ */
+export const pickGamesToSync = (games: GameItem[], now = Date.now()) => games.filter((game) => {
+  if (!game.igdbId && !game.slug) return false;
+  if (!game.igdbSyncedAt) return true;
+  const age = now - game.igdbSyncedAt;
+  return (isUpcomingGame(game, now) && age > DAY_MS) || age > 30 * DAY_MS;
+});
 
-/** Applies /igdb/lookup results to the matching games (by id, then slug); returns the count changed. */
-export const applyIgdbLookup = (games: GameItem[], results: IgdbGame[]): { next: GameItem[]; changed: number } => {
+/** Games still missing a cover that IGDB could fill (shown as a hint). */
+export const countGamesMissingCover = (games: GameItem[]) => games.filter((game) => !game.coverUrl && (game.igdbId || game.slug)).length;
+
+const withoutSyncStamp = (game: GameItem) => {
+  const copy: AnyRecord = { ...game };
+  delete copy.igdbSyncedAt;
+  return JSON.stringify(copy);
+};
+
+/**
+ * Applies /igdb/lookup results to the matching games (by id, then slug). Every game in `queriedIds`
+ * gets igdbSyncedAt = now, matched or not, so it is not asked again right away. `changed` counts real data changes.
+ */
+export const applyIgdbLookup = (games: GameItem[], results: IgdbGame[], queriedIds?: Set<string>, now = Date.now()): { next: GameItem[]; changed: number } => {
   let changed = 0;
   const next = games.map((game) => {
     const match = results.find((item) => (game.igdbId && item.igdbId === game.igdbId) || (game.slug && item.slug === game.slug));
-    if (!match) return game;
-    const updated = applyIgdbMatch(game, match);
-    if (JSON.stringify(updated) !== JSON.stringify(game)) changed += 1;
+    let updated = match ? applyIgdbMatch(game, match) : game;
+    if (match && withoutSyncStamp(updated) !== withoutSyncStamp(game)) changed += 1;
+    if (queriedIds?.has(game.id)) updated = { ...updated, igdbSyncedAt: now };
     return updated;
   });
   return { next, changed };
+};
+
+// ---------- platform played on (Backloggd import → IGDB platform name) ----------
+
+/** Unique IGDB platform ids still waiting for a name (at most one /igdb/platforms call). */
+export const pickPlatformIdsToResolve = (games: GameItem[], limit = 50) =>
+  Array.from(new Set(games.filter((game) => game.platformId && !game.platform).map((game) => game.platformId as number))).slice(0, limit);
+
+/**
+ * Sets `platform` from resolved names. A name is only used when it is one of the game's own IGDB
+ * platforms (or the game has none listed), so a wrong id can never label a game with a foreign platform.
+ * Ids that were asked about are dropped afterwards either way.
+ */
+export const applyPlatformNames = (games: GameItem[], names: Map<number, string>, askedIds: number[]): { next: GameItem[]; changed: number } => {
+  const asked = new Set(askedIds);
+  let changed = 0;
+  const next = games.map((game) => {
+    if (!game.platformId || game.platform || !asked.has(game.platformId)) return game;
+    const name = names.get(game.platformId);
+    const updated: GameItem = { ...game };
+    delete updated.platformId;
+    if (name && (!game.platforms?.length || game.platforms.includes(name))) {
+      updated.platform = name;
+      changed += 1;
+    }
+    return updated;
+  });
+  return { next, changed };
+};
+
+// ---------- Steam play time ----------
+
+/** One played game as the Worker's /steam/games returns it. */
+export type SteamGame = { appId: number; name: string; minutes: number; lastPlayed?: number; igdbId?: number };
+
+export const normalizeSteamGames = (raw: unknown): SteamGame[] => (Array.isArray(raw) ? raw : []).flatMap((item) => {
+  if (!isRecord(item)) return [];
+  const appId = normalizePositiveInt(item.appId);
+  const name = str(item.name).trim().slice(0, 200);
+  const minutes = typeof item.minutes === 'number' && Number.isFinite(item.minutes) && item.minutes > 0 ? Math.round(item.minutes) : 0;
+  if (!appId || !name || !minutes) return [];
+  return [{ appId, name, minutes, lastPlayed: normalizeTimestamp(item.lastPlayed), igdbId: normalizePositiveInt(item.igdbId) }];
+});
+
+/** Steam names carry ™/®/©; drop them for display and matching. */
+export const steamTitle = (name: string) => name.replace(/[™®©]/g, '').replace(/\s+/g, ' ').trim();
+
+export const steamHours = (minutes: number) => Math.max(0.1, Math.round((minutes / 60) * 10) / 10);
+
+/** Portrait library art; games without it fall back to the initials tile. */
+export const steamCoverUrl = (appId: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900.jpg`;
+
+export type SteamMatch = { gameId: string; title: string; steam: SteamGame; hours: number; currentHours?: number };
+
+/** Steam games ↔ list: Steam app id, then IGDB id, then title. Each list game is used once. */
+export const matchSteamGames = (games: GameItem[], steamGames: SteamGame[]) => {
+  const used = new Set<string>();
+  const matches: SteamMatch[] = [];
+  const unmatched: SteamGame[] = [];
+  const free = (game: GameItem) => !used.has(game.id);
+  steamGames.forEach((steam) => {
+    const key = gameTitleKey(steamTitle(steam.name));
+    const game = games.find((item) => free(item) && item.steamAppId === steam.appId)
+      || (steam.igdbId ? games.find((item) => free(item) && item.igdbId === steam.igdbId) : undefined)
+      || games.find((item) => free(item) && gameTitleKey(item.title) === key);
+    if (!game) {
+      unmatched.push(steam);
+      return;
+    }
+    used.add(game.id);
+    matches.push({ gameId: game.id, title: game.title, steam, hours: steamHours(steam.minutes), currentHours: game.hours });
+  });
+  return { matches, unmatched };
+};
+
+/** Matches whose Steam hours are higher than the list's (hours are never lowered). */
+export const steamMatchesToUpdate = (matches: SteamMatch[]) => matches.filter((match) => match.hours > (match.currentHours || 0));
+
+/** Writes Steam hours (only upwards) and the Steam app id onto the matched games. */
+export const applySteamMatches = (games: GameItem[], matches: SteamMatch[]): { next: GameItem[]; changed: number } => {
+  const byId = new Map(matches.map((match) => [match.gameId, match]));
+  let changed = 0;
+  const next = games.map((game) => {
+    const match = byId.get(game.id);
+    if (!match) return game;
+    const hours = Math.max(game.hours || 0, match.hours);
+    if (hours === game.hours && game.steamAppId === match.steam.appId) return game;
+    if (hours !== game.hours) changed += 1;
+    return { ...game, hours, steamAppId: match.steam.appId };
+  });
+  return { next, changed };
+};
+
+/** A new "Oynadım" entry from a Steam game (IGDB fills the cover later when the id is known). */
+export const gameFromSteam = (steam: SteamGame, now = Date.now()): GameItem => {
+  const game: GameItem = {
+    id: createGameId(),
+    title: steamTitle(steam.name) || steam.name,
+    status: 'played',
+    playedType: 'played',
+    platform: 'PC',
+    hours: steamHours(steam.minutes),
+    steamAppId: steam.appId,
+    createdAt: now,
+  };
+  if (steam.igdbId) game.igdbId = steam.igdbId;
+  else game.coverUrl = steamCoverUrl(steam.appId);
+  return game;
 };

@@ -11,38 +11,60 @@ import { usePersistentJson } from '@/components/screens/finance/useFinanceData';
 import {
   GAMES_KEY,
   GAMES_UI_PREFS_KEY,
+  GAME_LENGTH_FILTERS,
   GAME_PLAYED_TYPES,
   GAME_SORT_MODES,
   GAME_STATUSES,
   applyGameStatus,
   applyIgdbLookup,
   applyIgdbMatch,
+  applyPlatformNames,
   applyPlayedType,
+  applySteamMatches,
   backloggdUrl,
   buildGamesJsonExport,
   computeGameStats,
+  countGamesMissingCover,
   createGameId,
   findSameGame,
   formatGameHours,
   formatRatingStars,
+  formatReleaseCountdown,
+  formatReleaseLabel,
+  formatTtb,
   gameFromIgdb,
+  gameFromSteam,
   gameMatchesSearch,
   gameStateLabel,
+  gameTtbHours,
+  isUpcomingGame,
+  listUpcomingGames,
+  matchSteamGames,
   mergeImportedGames,
   normalizeGame,
   normalizeGameHours,
   normalizeGames,
   parseGamesImport,
   parseGamesUiPrefs,
-  pickGamesToEnrich,
+  pickCandidates,
+  pickerPlatforms,
+  pickGamesToSync,
+  pickPlatformIdsToResolve,
+  pickRandomGame,
   sortGames,
   statusLabel,
+  steamHours,
+  steamMatchesToUpdate,
+  steamTitle,
   type GameItem,
+  type GameLengthFilter,
   type GameStatus,
   type GamesImportResult,
   type IgdbGame,
+  type SteamGame,
+  type SteamMatch,
 } from '@/components/screens/games/gamesCore';
-import { GamesServiceError, isIgdbConfigured, lookupIgdbGames, searchIgdbGames } from '@/components/screens/games/igdbClient';
+import { GamesServiceError, fetchSteamGames, isIgdbConfigured, lookupIgdbGames, lookupIgdbPlatforms, searchIgdbGames } from '@/components/screens/games/igdbClient';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { useStoredUnreadable } from '@/components/screens/life/useStoredUnreadable';
 import { saveTextFile } from '@/components/screens/notes/saveTextFile';
@@ -95,15 +117,22 @@ export default function OyunlarScreen() {
   const [dialog, setDialog] = useState<DialogState>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [enriching, setEnriching] = useState<{ done: number; total: number } | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [steamOpen, setSteamOpen] = useState(false);
+  const [syncing, setSyncing] = useState<{ done: number; total: number } | null>(null);
   const mountedRef = useRef(true);
-  const enrichAbortRef = useRef<AbortController | null>(null);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const syncAgainRef = useRef(false);
+  const autoSyncedRef = useRef(false);
+  // Latest list across awaits (store.value of an old render would be stale).
+  const gamesRef = useRef(games);
+  gamesRef.current = games;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      enrichAbortRef.current?.abort();
+      syncAbortRef.current?.abort();
     };
   }, []);
 
@@ -122,7 +151,8 @@ export default function OyunlarScreen() {
     () => sortGames(games.filter((game) => (statusFilter === 'all' || game.status === statusFilter) && gameMatchesSearch(game, query)), sortBy),
     [games, statusFilter, sortBy, query],
   );
-  const missingCovers = useMemo(() => games.filter((game) => !game.coverUrl && (game.igdbId || game.slug)).length, [games]);
+  const missingCovers = useMemo(() => countGamesMissingCover(games), [games]);
+  const upcoming = useMemo(() => listUpcomingGames(games), [games]);
   const counts: Record<'all' | GameStatus, number> = { all: games.length, ...stats.byStatus };
 
   const saveGame = (game: GameItem, mode: 'new' | 'edit') => {
@@ -172,6 +202,17 @@ export default function OyunlarScreen() {
     });
   };
 
+  const toggleFavorite = (game: GameItem) => {
+    haptic('selection');
+    mutate((current) => current.map((item) => {
+      if (item.id !== game.id) return item;
+      const next: GameItem = { ...item, updatedAt: Date.now() };
+      if (item.isFavorite) delete next.isFavorite;
+      else next.isFavorite = true;
+      return next;
+    }));
+  };
+
   const pickFromSearch = (igdb: IgdbGame) => {
     const existing = findSameGame(games, { igdbId: igdb.igdbId, slug: igdb.slug, title: igdb.title, year: igdb.year });
     setSearchOpen(false);
@@ -188,46 +229,117 @@ export default function OyunlarScreen() {
     setDialog({ mode: 'new', game: { id: createGameId(), title: title.trim(), status: 'backlog', createdAt: Date.now() } });
   };
 
-  /** Fills covers/years/genres from IGDB for games with an IGDB id or a Backloggd slug (50 per call). */
-  const enrichFromIgdb = async (source: GameItem[]) => {
-    if (!isIgdbConfigured() || enrichAbortRef.current) return;
-    const targets = source.filter((game) => !game.coverUrl && (game.igdbId || game.slug));
-    if (!targets.length) return;
+  /**
+   * Refreshes IGDB data (cover, release date, time to beat) for games that are due (see pickGamesToSync;
+   * `manual` also retries missing covers), then names the platforms imported from Backloggd. Same as the web page.
+   */
+  const syncFromIgdb = async (manual: boolean) => {
+    if (!isIgdbConfigured() || unreadable) return;
+    if (syncAbortRef.current) {
+      syncAgainRef.current = true;
+      return;
+    }
+    const now = Date.now();
+    const due = new Set(pickGamesToSync(gamesRef.current, now).map((game) => game.id));
+    const targets = gamesRef.current.filter((game) => due.has(game.id) || (manual && !game.coverUrl && (game.igdbId || game.slug)));
+    if (!targets.length && !pickPlatformIdsToResolve(gamesRef.current).length) {
+      if (manual) showSnackbar({ message: tx('Güncellenecek yeni IGDB bilgisi yok.', 'Nothing new to fetch from IGDB.') });
+      return;
+    }
     const controller = new AbortController();
-    enrichAbortRef.current = controller;
-    setEnriching({ done: 0, total: targets.length });
+    syncAbortRef.current = controller;
+    setSyncing({ done: 0, total: targets.length });
     let changedTotal = 0;
+    let platformsSet = 0;
     let failed: unknown = null;
     try {
       for (let offset = 0; offset < targets.length; offset += 50) {
-        const batch = pickGamesToEnrich(targets.slice(offset, offset + 50));
-        const results = await lookupIgdbGames({
+        const batch = targets.slice(offset, offset + 50);
+        const { games: results, complete } = await lookupIgdbGames({
           ids: batch.filter((game) => game.igdbId).map((game) => game.igdbId as number),
           slugs: batch.filter((game) => !game.igdbId && game.slug).map((game) => game.slug as string),
         }, tx, controller.signal);
         if (!mountedRef.current) return;
-        changedTotal += applyIgdbLookup(store.value, results).changed;
-        store.update((current) => {
-          const { next, changed } = applyIgdbLookup(current, results);
-          return changed ? next : current;
-        });
-        setEnriching({ done: Math.min(targets.length, offset + 50), total: targets.length });
+        // An older Worker (no release dates / time to beat yet) must not mark games as done for a month.
+        const queried = complete ? new Set(batch.map((game) => game.id)) : undefined;
+        const stamp = Date.now();
+        const { next, changed } = applyIgdbLookup(gamesRef.current, results, queried, stamp);
+        changedTotal += changed;
+        gamesRef.current = next;
+        store.update((current) => applyIgdbLookup(current, results, queried, stamp).next);
+        setSyncing({ done: Math.min(targets.length, offset + 50), total: targets.length });
+      }
+      const platformIds = pickPlatformIdsToResolve(gamesRef.current);
+      if (platformIds.length) {
+        const names = await lookupIgdbPlatforms(platformIds, tx, controller.signal);
+        if (!mountedRef.current) return;
+        const result = applyPlatformNames(gamesRef.current, names, platformIds);
+        platformsSet = result.changed;
+        gamesRef.current = result.next;
+        store.update((current) => applyPlatformNames(current, names, platformIds).next);
       }
     } catch (error) {
       if ((error as { name?: string } | null)?.name !== 'AbortError') failed = error;
     } finally {
-      enrichAbortRef.current = null;
+      syncAbortRef.current = null;
       if (mountedRef.current) {
-        setEnriching(null);
-        if (failed) showSnackbar({ message: `${tx('Kapaklar tamamlanamadı', 'Could not fill covers')}: ${serviceMessage(failed, tx)}`, tone: 'error' });
-        else showSnackbar({ message: changedTotal ? tx(`${changedTotal} oyunun bilgisi IGDB’den tamamlandı.`, `${changedTotal} games updated from IGDB.`) : tx('IGDB’de eşleşen yeni bilgi bulunamadı.', 'No new IGDB data found.'), tone: changedTotal ? 'success' : undefined });
+        setSyncing(null);
+        const parts = [
+          changedTotal ? tx(`${changedTotal} oyunun bilgisi`, `${changedTotal} games`) : '',
+          platformsSet ? tx(`${platformsSet} oyunun platformu`, `${platformsSet} platforms`) : '',
+        ].filter(Boolean);
+        if (failed) {
+          if (manual) showSnackbar({ message: `${tx('IGDB bilgileri alınamadı', 'Could not reach IGDB')}: ${serviceMessage(failed, tx)}`, tone: 'error' });
+        } else if (manual || parts.length) {
+          showSnackbar({
+            message: parts.length ? tx(`${parts.join(' ve ')} IGDB’den güncellendi.`, `Updated from IGDB: ${parts.join(', ')}.`) : tx('IGDB’de yeni bilgi bulunamadı.', 'No new IGDB data found.'),
+            tone: parts.length ? 'success' : undefined,
+          });
+        }
+        if (syncAgainRef.current && !failed) {
+          syncAgainRef.current = false;
+          void syncFromIgdb(false);
+        }
       }
     }
   };
 
+  // Quiet refresh once the list is loaded (new games, upcoming release dates, monthly time-to-beat update).
+  useEffect(() => {
+    if (!store.hydrated || unreadable || autoSyncedRef.current) return undefined;
+    autoSyncedRef.current = true;
+    const timer = setTimeout(() => void syncFromIgdb(false), 1200);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit, after hydration
+  }, [store.hydrated, unreadable]);
+
+  const applySteam = (matches: SteamMatch[], additions: SteamGame[]) => {
+    if (unreadable) return;
+    const now = Date.now();
+    const { next: updated, changed } = applySteamMatches(gamesRef.current, matches);
+    const fresh = additions.map((steam, index) => gameFromSteam(steam, now - index)).filter((game) => !findSameGame(updated, game));
+    const next = [...fresh, ...updated];
+    gamesRef.current = next;
+    store.update(() => next);
+    setSteamOpen(false);
+    haptic('success');
+    const parts = [
+      changed ? tx(`${changed} oyunun saati güncellendi`, `${changed} games' hours updated`) : '',
+      fresh.length ? tx(`${fresh.length} oyun eklendi`, `${fresh.length} games added`) : '',
+    ].filter(Boolean);
+    showSnackbar({ message: parts.length ? `Steam: ${parts.join(', ')}.` : tx('Steam: değişecek bir şey yok.', 'Steam: nothing to change.'), tone: parts.length ? 'success' : undefined });
+    if (fresh.some((game) => game.igdbId)) void syncFromIgdb(false);
+  };
+
+  const startPlaying = (game: GameItem) => {
+    setPickerOpen(false);
+    quickStatus(game, 'playing');
+  };
+
   const runImport = (result: GamesImportResult) => {
     if (unreadable) return;
-    const merge = mergeImportedGames(store.value, result.items, result.format === 'own');
+    const merge = mergeImportedGames(gamesRef.current, result.items, result.format === 'own');
+    gamesRef.current = merge.next;
     store.update(() => merge.next);
     setImportOpen(false);
     haptic('success');
@@ -237,7 +349,7 @@ export default function OyunlarScreen() {
       merge.skipped ? tx(`${merge.skipped} kayıt zaten vardı`, `${merge.skipped} already existed`) : '',
     ].filter(Boolean);
     showSnackbar({ message: `${parts.join(', ')}.`, tone: 'success', durationMs: 7000 });
-    if (merge.added || merge.merged) void enrichFromIgdb(merge.next);
+    if (merge.added || merge.merged) void syncFromIgdb(false);
   };
 
   const exportJson = async () => {
@@ -263,13 +375,41 @@ export default function OyunlarScreen() {
           <Kpi label={tx('Bu yıl bitirilen', 'Finished this year')} value={String(stats.finishedThisYear)} sub={tx(`toplam ${stats.byStatus.played} oynandı`, `${stats.byStatus.played} played in total`)} />
         </KpiRow>
         <KpiRow>
-          <Kpi label={tx('İstek listesi', 'Wishlist')} value={String(stats.byStatus.wishlist)} />
+          <Kpi
+            label={tx('İstek listesi', 'Wishlist')}
+            value={String(stats.byStatus.wishlist)}
+            sub={stats.backlogTtb ? tx(`sıradakiler ~${stats.backlogTtb} sa`, `backlog ~${stats.backlogTtb} h`) : undefined}
+          />
           <Kpi
             label={tx('Ortalama puanım', 'My average')}
             value={stats.averageRating ? `${stats.averageRating.toLocaleString(en ? 'en-US' : 'tr-TR')} ★` : '--'}
             sub={stats.ratingCount ? tx(`${stats.ratingCount} puanlı oyun`, `${stats.ratingCount} rated`) + (stats.hours ? ` · ${formatGameHours(stats.hours, en)}` : '') : tx('Henüz puan yok', 'No ratings yet')}
           />
         </KpiRow>
+
+        {upcoming.length ? (
+          <FinanceSection title={tx('Yakında çıkacaklar', 'Coming soon')} icon="calendar-outline">
+            {upcoming.map((game) => {
+              const countdown = formatReleaseCountdown(game, Date.now(), en);
+              return (
+                <Pressable
+                  key={game.id}
+                  onPress={() => setDialog({ mode: 'edit', game })}
+                  disabled={locked}
+                  style={({ pressed }) => [styles.result, pressed ? fStyles.pressed : null]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${game.title}, ${formatReleaseLabel(game, en)}`}
+                >
+                  <GameCover game={game} size="thumb" />
+                  <View style={styles.rowMain}>
+                    <FText style={styles.resultTitle} numberOfLines={2}>{game.title}</FText>
+                    <FText style={styles.upcomingText}>{formatReleaseLabel(game, en)}{countdown ? ` · ${countdown}` : ''}</FText>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </FinanceSection>
+        ) : null}
 
         <FinanceSection
           title={tx('Oyunlarım', 'My games')}
@@ -278,6 +418,8 @@ export default function OyunlarScreen() {
             <>
               <SmallButton icon="download-outline" onPress={() => setImportOpen(true)} disabled={locked} accessibilityLabel={tx('İçe aktar', 'Import')} />
               <SmallButton icon="share-outline" onPress={() => void exportJson()} disabled={!games.length} accessibilityLabel={tx('Dışa aktar', 'Export')} />
+              <SmallButton icon="logo-steam" onPress={() => setSteamOpen(true)} disabled={locked} accessibilityLabel={tx('Steam saatleri', 'Steam hours')} />
+              <SmallButton icon="dice-outline" onPress={() => setPickerOpen(true)} disabled={locked || (!stats.byStatus.backlog && !stats.byStatus.wishlist)} accessibilityLabel={tx('Ne oynasam?', 'What to play?')} />
               <SmallButton label={tx('Ekle', 'Add')} icon="add" onPress={() => setSearchOpen(true)} disabled={locked} />
             </>
           )}
@@ -302,14 +444,17 @@ export default function OyunlarScreen() {
             ))}
           </ScrollView>
 
-          {missingCovers > 0 && isIgdbConfigured() ? (
-            <View style={styles.banner}>
+          {syncing && syncing.total > 0 ? (
+            <View style={styles.banner} accessibilityLiveRegion="polite">
               <FText style={styles.bannerText}>
-                {enriching
-                  ? tx(`IGDB’den bilgiler alınıyor… ${enriching.done}/${enriching.total}`, `Fetching from IGDB… ${enriching.done}/${enriching.total}`)
-                  : tx(`${missingCovers} oyunun kapağı ve bilgileri eksik.`, `${missingCovers} games miss cover and details.`)}
+                {tx(`IGDB’den kapak, çıkış tarihi ve bitirme süreleri alınıyor… ${syncing.done}/${syncing.total}`, `Fetching from IGDB… ${syncing.done}/${syncing.total}`)}
               </FText>
-              {enriching ? <ActivityIndicator color={homeColors.accent} /> : <SmallButton label={tx('IGDB’den tamamla', 'Fill from IGDB')} onPress={() => void enrichFromIgdb(games)} disabled={locked} />}
+              <ActivityIndicator color={homeColors.accent} />
+            </View>
+          ) : missingCovers > 0 && isIgdbConfigured() ? (
+            <View style={styles.banner}>
+              <FText style={styles.bannerText}>{tx(`${missingCovers} oyunun kapağı eksik.`, `${missingCovers} games miss a cover.`)}</FText>
+              <SmallButton label={tx('IGDB’den tamamla', 'Fill from IGDB')} onPress={() => void syncFromIgdb(true)} disabled={locked || Boolean(syncing)} />
             </View>
           ) : null}
 
@@ -323,7 +468,7 @@ export default function OyunlarScreen() {
           ) : null}
           {games.length > 0 && visible.length === 0 ? <FText style={fStyles.mutedText}>{tx('Bu filtreyle eşleşen oyun yok.', 'No games match this filter.')}</FText> : null}
           {visible.map((game) => (
-            <GameRow key={game.id} game={game} en={en} tx={tx} disabled={locked} onOpen={() => setDialog({ mode: 'edit', game })} onStatus={(status) => quickStatus(game, status)} />
+            <GameRow key={game.id} game={game} en={en} tx={tx} disabled={locked} onOpen={() => setDialog({ mode: 'edit', game })} onStatus={(status) => quickStatus(game, status)} onFavorite={() => toggleFavorite(game)} />
           ))}
         </FinanceSection>
       </ScrollView>
@@ -342,6 +487,30 @@ export default function OyunlarScreen() {
         />
       ) : null}
       {importOpen ? <ImportModal tx={tx} onClose={() => setImportOpen(false)} onImport={runImport} /> : null}
+      {pickerOpen ? (
+        <PickerModal
+          tx={tx}
+          en={en}
+          games={games}
+          onClose={() => setPickerOpen(false)}
+          onStart={startPlaying}
+          onOpen={(game) => {
+            setPickerOpen(false);
+            setDialog({ mode: 'edit', game });
+          }}
+        />
+      ) : null}
+      {steamOpen ? (
+        <SteamModal
+          tx={tx}
+          en={en}
+          games={games}
+          profile={prefsStore.value.steamProfile || ''}
+          onProfile={(steamProfile) => prefsStore.update((current) => ({ ...current, steamProfile }))}
+          onClose={() => setSteamOpen(false)}
+          onApply={applySteam}
+        />
+      ) : null}
     </AppScreen>
   );
 }
@@ -360,8 +529,22 @@ function GameCover({ game, size }: { game: Pick<GameItem, 'title' | 'coverUrl'>;
   );
 }
 
-function GameRow({ game, en, tx, disabled, onOpen, onStatus }: { game: GameItem; en: boolean; tx: Tx; disabled: boolean; onOpen: () => void; onStatus: (status: GameStatus) => void }) {
+function GameRow({ game, en, tx, disabled, onOpen, onStatus, onFavorite }: {
+  game: GameItem;
+  en: boolean;
+  tx: Tx;
+  disabled: boolean;
+  onOpen: () => void;
+  onStatus: (status: GameStatus) => void;
+  onFavorite: () => void;
+}) {
   const meta = [game.year ? String(game.year) : '', game.platform || '', game.hours ? formatGameHours(game.hours, en) : ''].filter(Boolean).join(' · ');
+  const upcoming = isUpcomingGame(game);
+  const countdown = upcoming ? formatReleaseCountdown(game, Date.now(), en) : '';
+  const ttb = gameTtbHours(game);
+  const extra = upcoming
+    ? `${tx('Çıkış', 'Release')}: ${formatReleaseLabel(game, en)}${countdown ? ` · ${countdown}` : ''}`
+    : game.status !== 'played' && ttb ? `${tx('Bitirme', 'To beat')} ${formatTtb(ttb, en)}` : '';
   const statusTone = game.status === 'played' ? styles.statusPlayed : game.status === 'playing' ? styles.statusPlaying : game.status === 'wishlist' ? styles.statusWishlist : null;
   return (
     <Pressable
@@ -379,6 +562,7 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus }: { game: GameItem;
           {game.isFavorite ? <FText style={styles.fav}>{'  ♥'}</FText> : null}
         </FText>
         {meta ? <FText style={fStyles.mutedText} numberOfLines={1}>{meta}</FText> : null}
+        {extra ? <FText style={upcoming ? styles.upcomingText : fStyles.mutedText} numberOfLines={1}>{extra}</FText> : null}
         <View style={styles.rowFoot}>
           <View style={[styles.status, statusTone]}>
             <FText style={[styles.statusText, statusTone ? { color: (statusTone as { color?: string }).color } : null]}>{gameStateLabel(game, en)}</FText>
@@ -403,6 +587,17 @@ function GameRow({ game, en, tx, disabled, onOpen, onStatus }: { game: GameItem;
               </Pressable>
             );
           })}
+          <Pressable
+            onPress={onFavorite}
+            disabled={disabled}
+            hitSlop={4}
+            style={({ pressed }) => [styles.quickBtn, game.isFavorite ? styles.quickFav : null, pressed ? fStyles.pressed : null]}
+            accessibilityRole="button"
+            accessibilityLabel={game.isFavorite ? tx('Favorilerden çıkar', 'Remove from favorites') : tx('Favorilere ekle', 'Add to favorites')}
+            accessibilityState={{ selected: Boolean(game.isFavorite), disabled }}
+          >
+            <Ionicons name={game.isFavorite ? 'heart' : 'heart-outline'} size={17} color={game.isFavorite ? FAV_COLOR : homeColors.textSecondary} />
+          </Pressable>
         </View>
       </View>
     </Pressable>
@@ -451,6 +646,7 @@ function ResultList({ results, onPick }: { results: IgdbGame[]; onPick: (game: I
               {game.year ? <FText style={styles.resultYear}>{` (${game.year})`}</FText> : null}
             </FText>
             {game.platforms.length ? <FText style={fStyles.mutedText} numberOfLines={1}>{game.platforms.slice(0, 6).join(', ')}</FText> : null}
+            {gameTtbHours(game) ? <FText style={fStyles.mutedText}>{formatTtb(gameTtbHours(game))}</FText> : null}
           </View>
         </Pressable>
       ))}
@@ -624,6 +820,7 @@ function GameFormModal({ tx, en, mode, initial, onClose, onSave, onDelete }: {
         <View style={styles.rowMain}>
           <Field label={tx('Oyun', 'Game')} value={draft.title} onChangeText={(title) => patch({ title })} maxLength={200} error={submitted ? titleError : undefined} />
           <FText style={fStyles.mutedText}>{[draft.year ? String(draft.year) : '', (draft.genres || []).join(', ')].filter(Boolean).join(' · ') || tx('IGDB ile eşleşmedi', 'Not linked to IGDB')}</FText>
+          <GameFacts game={draft} tx={tx} en={en} />
         </View>
       </View>
       <View style={styles.inlineActions}>
@@ -790,6 +987,256 @@ function ImportModal({ tx, onClose, onImport }: { tx: Tx; onClose: () => void; o
   );
 }
 
+const FAV_COLOR = '#FF6B8A';
+
+/** Release date and IGDB time to beat, read-only (kept fresh by the IGDB sync). */
+function GameFacts({ game, tx, en }: { game: GameItem; tx: Tx; en: boolean }) {
+  const release = formatReleaseLabel(game, en);
+  const countdown = isUpcomingGame(game) ? formatReleaseCountdown(game, Date.now(), en) : '';
+  const ttb = game.ttb;
+  const ttbText = ttb
+    ? [
+      ttb.hastily ? `${tx('Hikâye', 'Story')} ${formatTtb(ttb.hastily, en)}` : '',
+      ttb.normally ? `${tx('Yan görevlerle', 'With extras')} ${formatTtb(ttb.normally, en)}` : '',
+      ttb.completely ? `%100 ${formatTtb(ttb.completely, en)}` : '',
+    ].filter(Boolean).join(' · ')
+    : '';
+  if (!release && !ttbText) return null;
+  return (
+    <View style={styles.facts}>
+      {release ? <FText style={fStyles.mutedText}>{`${tx('Çıkış', 'Release')}: ${release}${countdown ? ` · ${countdown}` : ''}`}</FText> : null}
+      {ttbText ? <FText style={fStyles.mutedText}>{`${tx('Bitirme', 'To beat')}: ${ttbText}`}</FText> : null}
+    </View>
+  );
+}
+
+type PickerState = { includeWishlist: boolean; length: GameLengthFilter; platform: string };
+const toPickFilters = (state: PickerState) => ({ includeWishlist: state.includeWishlist, length: state.length, platform: state.platform || undefined });
+
+/** "Ne oynasam?": a random backlog game (optionally released wishlist games) within the filters. */
+function PickerModal({ tx, en, games, onClose, onStart, onOpen }: {
+  tx: Tx;
+  en: boolean;
+  games: GameItem[];
+  onClose: () => void;
+  onStart: (game: GameItem) => void;
+  onOpen: (game: GameItem) => void;
+}) {
+  const [filters, setFilters] = useState<PickerState>({ includeWishlist: false, length: 'any', platform: '' });
+  const platforms = useMemo(() => pickerPlatforms(games), [games]);
+  const candidates = useMemo(() => pickCandidates(games, toPickFilters(filters)), [games, filters]);
+  const [pickedId, setPickedId] = useState<string | undefined>(() => pickRandomGame(pickCandidates(games, toPickFilters(filters)))?.id);
+  const picked = candidates.find((game) => game.id === pickedId);
+  const ttb = picked ? gameTtbHours(picked) : undefined;
+
+  const update = (patch: Partial<PickerState>) => {
+    const next = { ...filters, ...patch };
+    setFilters(next);
+    const nextCandidates = pickCandidates(games, toPickFilters(next));
+    if (!nextCandidates.some((game) => game.id === pickedId)) setPickedId(pickRandomGame(nextCandidates)?.id);
+  };
+
+  const again = () => {
+    haptic('selection');
+    setPickedId(pickRandomGame(candidates, pickedId)?.id);
+  };
+
+  return (
+    <SheetModal
+      title={tx('Ne oynasam?', 'What should I play?')}
+      onClose={onClose}
+      footer={(
+        <View style={fStyles.buttonRow}>
+          <AppButton title={tx('Başka', 'Another')} variant="secondary" onPress={again} disabled={candidates.length < 2} style={fStyles.buttonFlex} />
+          <AppButton title={tx('Oynamaya başla', 'Start playing')} onPress={() => picked && onStart(picked)} disabled={!picked} style={fStyles.buttonFlex} />
+        </View>
+      )}
+    >
+      <ChipRow>
+        {GAME_LENGTH_FILTERS.map((item) => <Chip key={item.id} label={tx(item.label, item.labelEn)} active={filters.length === item.id} onPress={() => update({ length: item.id })} />)}
+      </ChipRow>
+      {platforms.length ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipScroll}>
+          <Chip label={tx('Tüm platformlar', 'All platforms')} active={!filters.platform} tone="info" onPress={() => update({ platform: '' })} />
+          {platforms.map((name) => <Chip key={name} label={name} active={filters.platform === name} tone="info" onPress={() => update({ platform: name })} />)}
+        </ScrollView>
+      ) : null}
+      <Chip
+        label={filters.includeWishlist ? tx('✓ İstek listesi de dahil', '✓ Wishlist included') : tx('İstek listesini de kat', 'Include wishlist')}
+        active={filters.includeWishlist}
+        onPress={() => update({ includeWishlist: !filters.includeWishlist })}
+      />
+      {candidates.length ? <FText style={fStyles.mutedText}>{tx(`${candidates.length} oyun arasından seçildi.`, `Picked from ${candidates.length} games.`)}</FText> : null}
+
+      {picked ? (
+        <Pressable onPress={() => onOpen(picked)} style={({ pressed }) => [styles.picked, pressed ? fStyles.pressed : null]} accessibilityRole="button" accessibilityHint={tx('Ayrıntıları aç', 'Open details')}>
+          <GameCover game={picked} size="form" />
+          <View style={styles.rowMain}>
+            <FText style={styles.pickedTitle}>{picked.title}</FText>
+            <FText style={fStyles.mutedText}>{[picked.year ? String(picked.year) : '', (picked.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ')}</FText>
+            <FText style={ttb ? styles.upcomingText : fStyles.mutedText}>{ttb ? `${tx('Bitirme', 'To beat')} ${formatTtb(ttb, en)}` : tx('Bitirme süresi bilinmiyor', 'Length unknown')}</FText>
+            {picked.platform || picked.platforms?.length ? <FText style={fStyles.mutedText} numberOfLines={1}>{picked.platform || (picked.platforms || []).slice(0, 5).join(', ')}</FText> : null}
+            {picked.summary ? <FText style={fStyles.mutedText} numberOfLines={5}>{picked.summary}</FText> : null}
+          </View>
+        </Pressable>
+      ) : (
+        <Note>
+          {tx('Bu filtrelere uyan oyun yok.', 'No game fits these filters.')}
+          {filters.length !== 'any' ? tx(' Süre filtresi yalnızca IGDB’de bitirme süresi olan oyunlarda çalışır.', ' The length filter needs IGDB time-to-beat data.') : ''}
+        </Note>
+      )}
+    </SheetModal>
+  );
+}
+
+/** Steam play time: matches the profile's played games to the list, raises hours, optionally adds the rest. */
+function SteamModal({ tx, en, games, profile, onProfile, onClose, onApply }: {
+  tx: Tx;
+  en: boolean;
+  games: GameItem[];
+  profile: string;
+  onProfile: (profile: string) => void;
+  onClose: () => void;
+  onApply: (matches: SteamMatch[], additions: SteamGame[]) => void;
+}) {
+  const [input, setInput] = useState(profile);
+  const [state, setState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
+  const [error, setError] = useState('');
+  const [data, setData] = useState<{ ownedCount: number; games: SteamGame[] } | null>(null);
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const result = useMemo(() => (data ? matchSteamGames(games, data.games) : null), [games, data]);
+  const updates = result ? steamMatchesToUpdate(result.matches) : [];
+  const addable = result ? result.unmatched.filter((game) => game.minutes >= 60) : [];
+
+  const run = async () => {
+    if (!input.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setState('loading');
+    setError('');
+    try {
+      const response = await fetchSteamGames(input, tx, controller.signal);
+      onProfile(input.trim());
+      setData(response);
+      setSelected(new Set());
+      setState('done');
+    } catch (reason) {
+      if ((reason as { name?: string } | null)?.name === 'AbortError') return;
+      setError(reason instanceof GamesServiceError ? reason.message : tx('Steam’e bağlanılamadı. Biraz sonra tekrar dene.', 'Could not reach Steam. Try again later.'));
+      setState('error');
+    }
+  };
+
+  const toggle = (appId: number) => {
+    haptic('selection');
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(appId)) next.delete(appId);
+      else next.add(appId);
+      return next;
+    });
+  };
+
+  const applyLabel = [
+    updates.length ? tx(`${updates.length} saati güncelle`, `Update ${updates.length}`) : '',
+    selected.size ? tx(`${selected.size} ekle`, `Add ${selected.size}`) : '',
+  ].filter(Boolean).join(', ') || tx('Uygula', 'Apply');
+
+  return (
+    <SheetModal
+      title={tx('Steam oynama saatleri', 'Steam play time')}
+      onClose={onClose}
+      footer={(
+        <View style={fStyles.buttonRow}>
+          <AppButton title={tx('Kapat', 'Close')} variant="secondary" onPress={onClose} style={fStyles.buttonFlex} />
+          <AppButton
+            title={applyLabel}
+            onPress={() => result && onApply(result.matches, addable.filter((game) => selected.has(game.appId)))}
+            disabled={!result || (!updates.length && !selected.size)}
+            style={fStyles.buttonFlex}
+          />
+        </View>
+      )}
+    >
+      <FText style={fStyles.mutedText}>
+        {tx(
+          'Steam’de oynadığın oyunların saatlerini listendeki oyunlara yazar (saat hiçbir zaman düşürülmez). Listende olmayanları istersen “Oynadım” olarak ekler.',
+          'Writes your Steam play time onto the games in your list (never lowers hours) and can add the missing ones as Played.',
+        )}
+      </FText>
+      <View style={styles.relinkRow}>
+        <TextInput
+          style={[styles.search, styles.relinkInput]}
+          value={input}
+          onChangeText={setInput}
+          onSubmitEditing={() => void run()}
+          placeholder={tx('Steam profil linkin ya da SteamID', 'Steam profile link or SteamID')}
+          placeholderTextColor={uiColors.textMuted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          maxLength={200}
+          accessibilityLabel={tx('Steam profil linki', 'Steam profile link')}
+        />
+        <SmallButton label={tx('Getir', 'Fetch')} onPress={() => void run()} disabled={state === 'loading' || !input.trim()} />
+      </View>
+      <FText style={fStyles.mutedText}>{tx('Steam’de Profil → Profili düzenle → Gizlilik ayarları → “Oyun ayrıntıları” Herkese açık olmalı.', 'Steam → Edit profile → Privacy settings → “Game details” must be Public.')}</FText>
+      {state === 'loading' ? <ActivityIndicator color={homeColors.accent} /> : null}
+      {state === 'error' ? <Note tone="bad">{error}</Note> : null}
+
+      {result && data ? (
+        <>
+          <Note>
+            {tx(
+              `${data.games.length} oynanmış Steam oyunu bulundu (kütüphanende ${data.ownedCount}). ${result.matches.length} tanesi listende; ${updates.length ? `${updates.length} tanesinin saati artacak.` : 'saatleri zaten güncel.'}`,
+              `${data.games.length} played Steam games (${data.ownedCount} owned). ${result.matches.length} are in your list; ${updates.length} will get more hours.`,
+            )}
+          </Note>
+          {updates.slice(0, 10).map((match) => (
+            <View key={match.gameId} style={styles.steamRow}>
+              <FText style={styles.steamRowText} numberOfLines={1}>{match.title}</FText>
+              <FText style={fStyles.mutedText}>{`${match.currentHours ? formatGameHours(match.currentHours, en) : '—'} → ${formatGameHours(match.hours, en)}`}</FText>
+            </View>
+          ))}
+          {updates.length > 10 ? <FText style={fStyles.mutedText}>{tx(`… ve ${updates.length - 10} oyun daha`, `… and ${updates.length - 10} more`)}</FText> : null}
+          {addable.length ? (
+            <>
+              <View style={styles.relinkRow}>
+                <FText style={[styles.steamRowText, { fontFamily: uiFonts.bold }]}>{tx(`Listende olmayan, 1 saatten fazla oynadıkların (${addable.length})`, `Not in your list, played over 1 h (${addable.length})`)}</FText>
+                <SmallButton
+                  label={selected.size === addable.length ? tx('Kaldır', 'None') : tx('Tümü', 'All')}
+                  onPress={() => setSelected(selected.size === addable.length ? new Set() : new Set(addable.map((game) => game.appId)))}
+                />
+              </View>
+              {addable.map((game) => {
+                const checked = selected.has(game.appId);
+                return (
+                  <Pressable
+                    key={game.appId}
+                    onPress={() => toggle(game.appId)}
+                    style={({ pressed }) => [styles.steamRow, pressed ? fStyles.pressed : null]}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked }}
+                  >
+                    <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={20} color={checked ? homeColors.accent : homeColors.textSecondary} />
+                    <FText style={styles.steamRowText} numberOfLines={1}>{steamTitle(game.name)}</FText>
+                    <FText style={fStyles.mutedText}>{formatGameHours(steamHours(game.minutes), en)}</FText>
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null}
+        </>
+      ) : null}
+    </SheetModal>
+  );
+}
+
 const styles = StyleSheet.create({
   search: {
     minHeight: 44,
@@ -817,6 +1264,13 @@ const styles = StyleSheet.create({
   quickBacklog: { borderColor: homeColors.accent, backgroundColor: 'rgba(247, 199, 122, 0.14)' },
   quickWishlist: { borderColor: 'rgba(126, 140, 255, 0.4)', backgroundColor: 'rgba(126, 140, 255, 0.14)' },
   quickPlayed: { borderColor: 'rgba(76, 201, 160, 0.4)', backgroundColor: homeColors.successSoft },
+  quickFav: { borderColor: 'rgba(255, 107, 138, 0.45)', backgroundColor: 'rgba(255, 107, 138, 0.14)' },
+  upcomingText: { color: homeColors.accent, fontSize: 12, fontFamily: uiFonts.bold },
+  facts: { gap: 2 },
+  picked: { flexDirection: 'row', gap: 12, padding: 10, borderRadius: uiRadius.lg, borderWidth: 1, borderColor: homeColors.rowBorder, backgroundColor: homeColors.row },
+  pickedTitle: { color: homeColors.textPrimary, fontSize: 17, fontFamily: uiFonts.extrabold },
+  steamRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 6, paddingHorizontal: 8, borderRadius: uiRadius.sm, backgroundColor: homeColors.row },
+  steamRowText: { flex: 1, color: homeColors.textPrimary, fontSize: 13 },
   fav: { color: '#FF6B8A', fontSize: 14 },
   status: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: homeColors.chipBorder, backgroundColor: homeColors.chip },
   statusText: { color: homeColors.chipText, fontSize: 11, fontFamily: uiFonts.bold },
