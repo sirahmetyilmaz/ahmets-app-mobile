@@ -12,9 +12,9 @@ Takvim, notlar, film ve kitap listeleri, yapay zekâ sohbeti, çeviri ve onlarca
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/mobil-anasayfa.png" alt="Ana sayfa" width="260"></td>
-    <td><img src="docs/screenshots/mobil-takvim.png" alt="Takvim" width="260"></td>
-    <td><img src="docs/screenshots/mobil-sinema.png" alt="Sinema" width="260"></td>
+    <td><img src="docs/screenshots/mobil-anasayfa.png" alt="Ana sayfa" width="240"></td>
+    <td><img src="docs/screenshots/mobil-takvim.png" alt="Takvim" width="240"></td>
+    <td><img src="docs/screenshots/mobil-sinema.png" alt="Sinema" width="240"></td>
   </tr>
   <tr>
     <td align="center">Ana sayfa ve günün odağı</td>
@@ -22,14 +22,24 @@ Takvim, notlar, film ve kitap listeleri, yapay zekâ sohbeti, çeviri ve onlarca
     <td align="center">Sinema listesi ve istatistikler</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/mobil-ceviri.png" alt="Çeviri" width="260"></td>
-    <td><img src="docs/screenshots/mobil-ahmetgpt.png" alt="AhmetGPT" width="260"></td>
-    <td><img src="docs/screenshots/mobil-araclar.png" alt="Araçlar" width="260"></td>
+    <td><img src="docs/screenshots/mobil-ceviri.png" alt="Çeviri" width="240"></td>
+    <td><img src="docs/screenshots/mobil-ahmetgpt.png" alt="AhmetGPT" width="240"></td>
+    <td><img src="docs/screenshots/mobil-araclar.png" alt="Araçlar" width="240"></td>
   </tr>
   <tr>
     <td align="center">Çevrimdışı İngilizce-Türkçe sözlük</td>
     <td align="center">AhmetGPT: çoklu model sohbet</td>
     <td align="center">Araçlar ve favoriler</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/mobil-oyunlar.png" alt="Oyunlar" width="240"></td>
+    <td><img src="docs/screenshots/mobil-oyunlar-steam.png" alt="Steam hesapları" width="240"></td>
+    <td><img src="docs/screenshots/mobil-oyunlar-ne-oynasam.png" alt="Ne oynasam?" width="240"></td>
+  </tr>
+  <tr>
+    <td align="center">Oyunlar ve istatistikler</td>
+    <td align="center">Steam: birden fazla hesap</td>
+    <td align="center">Ne oynasam: süre ve platforma göre öneri</td>
   </tr>
 </table>
 
@@ -39,7 +49,7 @@ Takvim, notlar, film ve kitap listeleri, yapay zekâ sohbeti, çeviri ve onlarca
 - **Günlük:** ana sayfa özeti, checklist ve "bugünün odağı", takvim, not defteri, hatırlatıcılar ve bildirimler.
 - **Çeviri sözlüğü:** uygulamayla gelen yerel İngilizce-Türkçe sözlük sayesinde internetsiz çalışır, gerekirse DeepL'e başvurur. Kamerayla metin okuma (OCR), sesli telaffuz ve kelime kartları da var.
 - **AhmetGPT:** Gemini, Groq ve OpenRouter arasında seçim yapılabilen ya da otomatik model seçen sohbet.
-- **Medya:** film ve dizi listesi (TMDb/OMDb verisiyle), kitaplık, çekiliş.
+- **Medya:** oyun listesi (IGDB verisi, Backloggd içe aktarma, birden fazla Steam hesabından oynama süresi ve istek listesi, "ne oynasam?"), film ve dizi listesi (TMDb/OMDb verisiyle), kitaplık, çekiliş.
 - **Finans:** bütçe, abonelik ve fatura takibi; kredi kartı asgari ödeme ve gecikme faizi; taksitli nakit avans; borç ve yatırım hesaplayıcı; altın ve döviz portföyü.
 - **Yaşam:** su ve ilaç takibi, alışkanlıklar, tarifler, alışveriş listesi, seyahat, hediyeler, not ortalaması, metin okuma (TTS), metin analizi.
 - **Yedekler:** bulut yedekleri, geri yükleme önizlemesi, JSON dışa/içe aktarma, arşiv.
