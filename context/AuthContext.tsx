@@ -220,9 +220,14 @@ async function readLocalSnapshot(): Promise<StorageSnapshot> {
   }, {});
 }
 
-async function replaceLocalSnapshot(snapshot: StorageSnapshot): Promise<void> {
-  const keysToRemove = SYNC_STORAGE_KEYS.filter((key) => !(key in snapshot));
-  const pairs = Object.entries(snapshot).filter(([, value]) => typeof value === 'string') as [string, string][];
+/**
+ * Makes local storage equal to `snapshot`. Only keys that differ from `current` (read just before) are
+ * written or removed: unchanged data is not rewritten, which keeps the window in which a simultaneous
+ * edit could be overwritten as small as possible.
+ */
+async function replaceLocalSnapshot(snapshot: StorageSnapshot, current: StorageSnapshot): Promise<void> {
+  const keysToRemove = SYNC_STORAGE_KEYS.filter((key) => !(key in snapshot) && key in current);
+  const pairs = Object.entries(snapshot).filter(([key, value]) => typeof value === 'string' && current[key] !== value) as [string, string][];
 
   if (keysToRemove.length) {
     await multiRemoveStorageItems(keysToRemove);
@@ -615,7 +620,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const resolvedSnapshot = buildResolvedSnapshot(cloudSnapshot, localSnapshot, pendingKeys, mode);
         suppressAutoSyncRef.current = true;
         try {
-          await replaceLocalSnapshot(resolvedSnapshot);
+          await replaceLocalSnapshot(resolvedSnapshot, localSnapshot);
         } finally {
           suppressAutoSyncRef.current = false;
         }
@@ -737,6 +742,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         setUser(currentUser);
         setIsGuest(false);
+        // Same account as last time: its data is already on the device (logout clears both the data
+        // and this id), so the app opens at once and the cloud refresh runs in the background; screens
+        // reload through notifyCloudDataUpdated when newer data arrives. First sign-in or another
+        // account still waits, because the local copy is not this account's yet.
+        if ((await getStorageItem(ACTIVE_USER_ID_KEY)) === currentUser.uid) {
+          setLoading(false);
+          void hydrateLocalFromCloudIfNeeded(currentUser.uid)
+            .then(() => removeStorageItem(GUEST_MODE_KEY))
+            .catch((error) => {
+              console.error('Açılış senkron hatası:', error);
+            });
+          return;
+        }
         await hydrateLocalFromCloudIfNeeded(currentUser.uid);
         await removeStorageItem(GUEST_MODE_KEY);
       } catch (error) {
