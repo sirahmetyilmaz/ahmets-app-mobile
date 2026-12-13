@@ -112,6 +112,7 @@ const CLOUD_SYNC_DESCRIPTORS: CloudSyncDescriptor[] = [
   { key: '@Travel:trips', collectionId: 'travel', docId: 'trips' },
   { key: '@Gifts:state', collectionId: 'gifts', docId: 'state' },
   { key: '@Games:list', collectionId: 'games', docId: 'list' },
+  { key: '@Games:steamAccounts', collectionId: 'games', docId: 'steamAccounts' },
   { key: '@Settings:quickAccess', collectionId: 'settings', docId: 'quickAccess' },
 ];
 
@@ -187,6 +188,7 @@ const STORAGE_KEY_LABELS: Partial<Record<SyncStorageKey, string>> = {
   '@Travel:trips': 'Seyahatler',
   '@Gifts:state': 'Hediye fikirleri',
   '@Games:list': 'Oyunlar',
+  '@Games:steamAccounts': 'Steam hesapları',
   '@Settings:quickAccess': 'Hızlı erişim',
 };
 

@@ -52,6 +52,7 @@ export const SYNC_STORAGE_KEYS = [
   '@Gifts:state',
   '@Settings:quickAccess',
   '@Games:list',
+  '@Games:steamAccounts',
 ] as const;
 
 export type SyncStorageKey = (typeof SYNC_STORAGE_KEYS)[number];

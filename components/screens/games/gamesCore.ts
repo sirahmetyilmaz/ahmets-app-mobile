@@ -7,7 +7,10 @@
 //                isFavorite?, igdbId?, slug? (IGDB = Backloggd slug), coverUrl? (yalnız https), year?,
 //                genres?, platforms? (oyunun çıktığı), summary?, releaseDate? (ms), releaseText? ("Q4 2026", "TBD"),
 //                ttb? { hastily, normally, completely } (saat, IGDB "bitirme süresi"), platformId? (IGDB platform id,
-//                Backloggd'dan), steamAppId?, igdbSyncedAt?, createdAt, updatedAt? }
+//                Backloggd'dan), steamAppId?, steamMinutes? { [Steam hesap id]: dakika }, steamWishlist? (Steam istek
+//                listesinden geldi/bağlı), igdbSyncedAt?, createdAt, updatedAt? }
+// '@Games:steamAccounts' = SteamAccount[] (senkronlanır) — { id, label, profile, kind: 'mine'|'friend',
+//                includedAppIds? (arkadaş hesabında senin oynadıkların), createdAt }
 // Durumlar Backloggd ile aynıdır (Played/Playing/Backlog/Wishlist + Completed/Retired/Shelved/Abandoned).
 // Bilinmeyen alanlar korunur.
 
@@ -61,6 +64,10 @@ export type GameItem = {
   /** IGDB platform id of the platform played on (Backloggd import); turned into `platform` once resolved. */
   platformId?: number;
   steamAppId?: number;
+  /** Steam play time per followed account (minutes); hours = their sum, never lowered. */
+  steamMinutes?: Record<string, number>;
+  /** Came from / linked to a Steam wishlist (so a later sync can tell when it left it). */
+  steamWishlist?: boolean;
   /** Last IGDB refresh (cover, release date, time to beat). */
   igdbSyncedAt?: number;
   createdAt: number;
@@ -176,6 +183,21 @@ export const normalizeGameTtb = (value: unknown): GameTimeToBeat | undefined => 
 
 const normalizeReleaseText = (value: unknown) => str(value).trim().slice(0, 40) || undefined;
 
+const STEAM_ACCOUNT_ID_PATTERN = /^[\w-]{1,60}$/;
+const MAX_STEAM_MINUTES = 6000000;
+
+/** { accountId: minutes } with sane keys and positive whole minutes; empty → undefined. */
+const normalizeSteamMinutes = (value: unknown): Record<string, number> | undefined => {
+  if (!isRecord(value)) return undefined;
+  const minutes: Record<string, number> = {};
+  Object.entries(value).slice(0, 20).forEach(([id, amount]) => {
+    if (STEAM_ACCOUNT_ID_PATTERN.test(id) && typeof amount === 'number' && Number.isFinite(amount) && amount >= 1 && amount <= MAX_STEAM_MINUTES) {
+      minutes[id] = Math.round(amount);
+    }
+  });
+  return Object.keys(minutes).length ? minutes : undefined;
+};
+
 const setOrDelete = (target: AnyRecord, key: string, value: unknown) => {
   if (value === undefined) delete target[key];
   else target[key] = value;
@@ -214,6 +236,8 @@ export const normalizeGame = (raw: unknown, index = 0): GameItem | null => {
   setOrDelete(game, 'ttb', normalizeGameTtb(raw.ttb));
   setOrDelete(game, 'platformId', normalizePositiveInt(raw.platformId));
   setOrDelete(game, 'steamAppId', normalizePositiveInt(raw.steamAppId));
+  setOrDelete(game, 'steamMinutes', normalizeSteamMinutes(raw.steamMinutes));
+  setOrDelete(game, 'steamWishlist', raw.steamWishlist === true ? true : undefined);
   setOrDelete(game, 'igdbSyncedAt', normalizeTimestamp(raw.igdbSyncedAt));
   setOrDelete(game, 'updatedAt', normalizeTimestamp(raw.updatedAt));
   return game as GameItem;
@@ -1158,7 +1182,59 @@ export const applyPlatformNames = (games: GameItem[], names: Map<number, string>
   return { next, changed };
 };
 
-// ---------- Steam play time ----------
+// ---------- Steam: accounts ----------
+
+/** Synced: the Steam accounts the list follows (own ones and friends' you play on). */
+export const GAMES_STEAM_ACCOUNTS_KEY = '@Games:steamAccounts';
+export const MAX_STEAM_ACCOUNTS = 10;
+
+/** `mine`: every played game counts and its wishlist is followed. `friend`: only `includedAppIds` count (Steam can't tell who played). */
+export type SteamAccountKind = 'mine' | 'friend';
+export type SteamAccount = { id: string; label: string; profile: string; kind: SteamAccountKind; includedAppIds?: number[]; createdAt: number };
+
+export const STEAM_ACCOUNT_KINDS: { id: SteamAccountKind; label: string; hint: string }[] = [
+  { id: 'mine', label: 'Benim', hint: 'Oynadığın her oyun sayılır, istek listesi de buraya aktarılır.' },
+  { id: 'friend', label: 'Arkadaşımın', hint: 'Yalnızca senin oynadığını işaretlediğin oyunlar sayılır.' },
+];
+
+export const createSteamAccountId = () => `steam-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+const normalizeAppIds = (value: unknown, limit: number): number[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const ids = [...new Set(value.filter((item): item is number => normalizePositiveInt(item) !== undefined))].slice(0, limit);
+  return ids.length ? ids : undefined;
+};
+
+/** The stored account list, repaired (no profile → dropped, duplicate ids → dropped). Unknown fields are kept. */
+export const normalizeSteamAccounts = (raw: unknown): SteamAccount[] => {
+  const seen = new Set<string>();
+  return (Array.isArray(raw) ? raw : []).flatMap((item, index) => {
+    if (!isRecord(item)) return [];
+    const profile = str(item.profile).trim().slice(0, 200);
+    const id = STEAM_ACCOUNT_ID_PATTERN.test(str(item.id)) ? str(item.id) : `steam-${index}`;
+    if (!profile || seen.has(id)) return [];
+    seen.add(id);
+    const account: AnyRecord = {
+      ...item,
+      id,
+      label: str(item.label).trim().slice(0, 40) || `Steam hesabı ${index + 1}`,
+      profile,
+      kind: item.kind === 'friend' ? 'friend' : 'mine',
+      createdAt: normalizeTimestamp(item.createdAt) || 0,
+    };
+    setOrDelete(account, 'includedAppIds', account.kind === 'friend' ? normalizeAppIds(item.includedAppIds, 5000) : undefined);
+    return [account as SteamAccount];
+  }).slice(0, MAX_STEAM_ACCOUNTS);
+};
+
+/** The single profile the first Steam version kept on the device becomes the first (own) account. */
+export const steamAccountsWithLegacy = (accounts: SteamAccount[], legacyProfile?: string, now = Date.now()): SteamAccount[] => {
+  const profile = (legacyProfile || '').trim().slice(0, 200);
+  if (accounts.length || !profile) return accounts;
+  return [{ id: createSteamAccountId(), label: 'Steam hesabım', profile, kind: 'mine', createdAt: now }];
+};
+
+// ---------- Steam: play time ----------
 
 /** One played game as the Worker's /steam/games returns it. */
 export type SteamGame = { appId: number; name: string; minutes: number; lastPlayed?: number; igdbId?: number };
@@ -1172,6 +1248,8 @@ export const normalizeSteamGames = (raw: unknown): SteamGame[] => (Array.isArray
   return [{ appId, name, minutes, lastPlayed: normalizeTimestamp(item.lastPlayed), igdbId: normalizePositiveInt(item.igdbId) }];
 });
 
+export const normalizeSteamAppIds = (raw: unknown): number[] => normalizeAppIds(raw, 10000) || [];
+
 /** Steam names carry ™/®/©; drop them for display and matching. */
 export const steamTitle = (name: string) => name.replace(/[™®©]/g, '').replace(/\s+/g, ' ').trim();
 
@@ -1180,60 +1258,218 @@ export const steamHours = (minutes: number) => Math.max(0.1, Math.round((minutes
 /** Portrait library art; games without it fall back to the initials tile. */
 export const steamCoverUrl = (appId: number) => `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900.jpg`;
 
-export type SteamMatch = { gameId: string; title: string; steam: SteamGame; hours: number; currentHours?: number };
+/** One account's fetched games. */
+export type SteamAccountGames = { account: SteamAccount; games: SteamGame[] };
 
-/** Steam games ↔ list: Steam app id, then IGDB id, then title. Each list game is used once. */
-export const matchSteamGames = (games: GameItem[], steamGames: SteamGame[]) => {
+/** A Steam game with the minutes of every account that counts for it. */
+export type SteamTotal = { appId: number; name: string; igdbId?: number; byAccount: Record<string, number> };
+
+export const steamMinutesSum = (byAccount?: Record<string, number>) =>
+  Object.values(byAccount || {}).reduce((sum, minutes) => sum + minutes, 0);
+
+/** Own accounts: every played game. Friends' accounts: only the games marked as yours. Sorted by total time. */
+export const combineSteamPlaytime = (fetched: SteamAccountGames[]): SteamTotal[] => {
+  const totals = new Map<number, SteamTotal>();
+  fetched.forEach(({ account, games }) => {
+    const included = account.kind === 'friend' ? new Set(account.includedAppIds || []) : null;
+    games.forEach((game) => {
+      if (included && !included.has(game.appId)) return;
+      const total = totals.get(game.appId) || { appId: game.appId, name: game.name, byAccount: {} };
+      if (!total.igdbId && game.igdbId) total.igdbId = game.igdbId;
+      total.byAccount[account.id] = game.minutes;
+      totals.set(game.appId, total);
+    });
+  });
+  return [...totals.values()].sort((a, b) => steamMinutesSum(b.byAccount) - steamMinutesSum(a.byAccount));
+};
+
+/** List game for a Steam app: same app id, then IGDB id, then title (never one already linked to another app). */
+const findSteamGame = (games: GameItem[], used: Set<string>, appId: number, igdbId: number | undefined, name: string) => {
+  const free = (game: GameItem) => !used.has(game.id) && (!game.steamAppId || game.steamAppId === appId);
+  const key = gameTitleKey(steamTitle(name));
+  return games.find((game) => !used.has(game.id) && game.steamAppId === appId)
+    || (igdbId ? games.find((game) => free(game) && game.igdbId === igdbId) : undefined)
+    || games.find((game) => free(game) && gameTitleKey(game.title) === key);
+};
+
+export type SteamPlaytimeUpdate = { gameId: string; title: string; appId?: number; minutes: Record<string, number>; hours?: number; currentHours?: number };
+
+const sameMinutes = (a: Record<string, number> = {}, b: Record<string, number> = {}) => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+};
+
+/**
+ * Per-account minutes onto the list. `syncedAccountIds`: accounts read this time (their old numbers are replaced,
+ * so a friend game you unmark stops counting); `knownAccountIds`: every saved account (numbers of deleted accounts
+ * are dropped). Hours = max(current, Steam total), so they are never lowered and never double counted.
+ * `unmatched`: counted Steam games that aren't in the list.
+ */
+export const planSteamPlaytime = (games: GameItem[], totals: SteamTotal[], syncedAccountIds: string[], knownAccountIds: string[]) => {
+  const synced = new Set(syncedAccountIds);
+  const known = new Set(knownAccountIds);
   const used = new Set<string>();
-  const matches: SteamMatch[] = [];
-  const unmatched: SteamGame[] = [];
-  const free = (game: GameItem) => !used.has(game.id);
-  steamGames.forEach((steam) => {
-    const key = gameTitleKey(steamTitle(steam.name));
-    const game = games.find((item) => free(item) && item.steamAppId === steam.appId)
-      || (steam.igdbId ? games.find((item) => free(item) && item.igdbId === steam.igdbId) : undefined)
-      || games.find((item) => free(item) && gameTitleKey(item.title) === key);
+  const matched = new Map<string, SteamTotal>();
+  const unmatched: SteamTotal[] = [];
+  totals.forEach((total) => {
+    const game = findSteamGame(games, used, total.appId, total.igdbId, total.name);
     if (!game) {
-      unmatched.push(steam);
+      unmatched.push(total);
       return;
     }
     used.add(game.id);
-    matches.push({ gameId: game.id, title: game.title, steam, hours: steamHours(steam.minutes), currentHours: game.hours });
+    matched.set(game.id, total);
   });
-  return { matches, unmatched };
+  const updates: SteamPlaytimeUpdate[] = [];
+  games.forEach((game) => {
+    const total = matched.get(game.id);
+    if (!total && !game.steamMinutes) return;
+    const minutes: Record<string, number> = {};
+    Object.entries(game.steamMinutes || {}).forEach(([id, amount]) => {
+      if (known.has(id) && !synced.has(id)) minutes[id] = amount;
+    });
+    if (total) Object.assign(minutes, total.byAccount);
+    const sum = steamMinutesSum(minutes);
+    const hours = sum ? Math.max(game.hours || 0, steamHours(sum)) : game.hours;
+    const appId = total ? total.appId : game.steamAppId;
+    if (sameMinutes(minutes, game.steamMinutes) && hours === game.hours && appId === game.steamAppId) return;
+    updates.push({ gameId: game.id, title: game.title, appId, minutes, hours, currentHours: game.hours });
+  });
+  return { updates, unmatched };
 };
 
-/** Matches whose Steam hours are higher than the list's (hours are never lowered). */
-export const steamMatchesToUpdate = (matches: SteamMatch[]) => matches.filter((match) => match.hours > (match.currentHours || 0));
+/** Updates whose hours go up (the ones worth showing). */
+export const steamHourRaises = (updates: SteamPlaytimeUpdate[]) => updates.filter((update) => (update.hours || 0) > (update.currentHours || 0));
 
-/** Writes Steam hours (only upwards) and the Steam app id onto the matched games. */
-export const applySteamMatches = (games: GameItem[], matches: SteamMatch[]): { next: GameItem[]; changed: number } => {
-  const byId = new Map(matches.map((match) => [match.gameId, match]));
-  let changed = 0;
+export const applySteamPlaytime = (games: GameItem[], updates: SteamPlaytimeUpdate[]): { next: GameItem[]; raised: number } => {
+  const byId = new Map(updates.map((update) => [update.gameId, update]));
+  let raised = 0;
   const next = games.map((game) => {
-    const match = byId.get(game.id);
-    if (!match) return game;
-    const hours = Math.max(game.hours || 0, match.hours);
-    if (hours === game.hours && game.steamAppId === match.steam.appId) return game;
-    if (hours !== game.hours) changed += 1;
-    return { ...game, hours, steamAppId: match.steam.appId };
+    const update = byId.get(game.id);
+    if (!update) return game;
+    if ((update.hours || 0) > (game.hours || 0)) raised += 1;
+    const updated: AnyRecord = { ...game };
+    setOrDelete(updated, 'steamMinutes', Object.keys(update.minutes).length ? { ...update.minutes } : undefined);
+    setOrDelete(updated, 'hours', update.hours);
+    setOrDelete(updated, 'steamAppId', update.appId);
+    return updated as GameItem;
   });
-  return { next, changed };
+  return { next, raised };
 };
 
-/** A new "Oynadım" entry from a Steam game (IGDB fills the cover later when the id is known). */
-export const gameFromSteam = (steam: SteamGame, now = Date.now()): GameItem => {
+/** A new "Oynadım" entry from a counted Steam game (IGDB fills the cover later when the id is known). */
+export const gameFromSteam = (total: SteamTotal, now = Date.now()): GameItem => {
   const game: GameItem = {
     id: createGameId(),
-    title: steamTitle(steam.name) || steam.name,
+    title: steamTitle(total.name) || total.name,
     status: 'played',
     playedType: 'played',
     platform: 'PC',
-    hours: steamHours(steam.minutes),
-    steamAppId: steam.appId,
+    hours: steamHours(steamMinutesSum(total.byAccount)),
+    steamAppId: total.appId,
+    steamMinutes: { ...total.byAccount },
     createdAt: now,
   };
-  if (steam.igdbId) game.igdbId = steam.igdbId;
-  else game.coverUrl = steamCoverUrl(steam.appId);
+  if (total.igdbId) game.igdbId = total.igdbId;
+  else game.coverUrl = steamCoverUrl(total.appId);
   return game;
+};
+
+// ---------- Steam: wishlist ----------
+
+/** One wishlist entry as the Worker's /steam/wishlist returns it. */
+export type SteamWishlistItem = { appId: number; name: string; addedAt?: number; igdbId?: number };
+
+export const normalizeSteamWishlist = (raw: unknown): SteamWishlistItem[] => {
+  const seen = new Set<number>();
+  return (Array.isArray(raw) ? raw : []).flatMap((item) => {
+    if (!isRecord(item)) return [];
+    const appId = normalizePositiveInt(item.appId);
+    const name = str(item.name).trim().slice(0, 200);
+    if (!appId || !name || seen.has(appId)) return [];
+    seen.add(appId);
+    return [{ appId, name, addedAt: normalizeTimestamp(item.addedAt), igdbId: normalizePositiveInt(item.igdbId) }];
+  });
+};
+
+export type SteamWishlistLink = { gameId: string; title: string; appId: number };
+/** In the app's wishlist, came from Steam, no longer on any own account's Steam wishlist. `owned`: bought meanwhile. */
+export type SteamWishlistGone = { gameId: string; title: string; appId: number; owned: boolean };
+export type SteamWishlistPlan = { toAdd: SteamWishlistItem[]; toLink: SteamWishlistLink[]; gone: SteamWishlistGone[] };
+
+/**
+ * Own accounts' Steam wishlists (merged) against the list. Games already in the list in another state are left alone.
+ * `complete`: every own account's wishlist was read; only then can a missing game count as gone.
+ */
+export const planSteamWishlist = (games: GameItem[], items: SteamWishlistItem[], complete: boolean, ownedAppIds: Iterable<number> = []): SteamWishlistPlan => {
+  const used = new Set<string>();
+  const toAdd: SteamWishlistItem[] = [];
+  const toLink: SteamWishlistLink[] = [];
+  items.forEach((item) => {
+    const game = findSteamGame(games, used, item.appId, item.igdbId, item.name);
+    if (!game) {
+      toAdd.push(item);
+      return;
+    }
+    used.add(game.id);
+    if (game.status === 'wishlist' && (!game.steamWishlist || game.steamAppId !== item.appId)) {
+      toLink.push({ gameId: game.id, title: game.title, appId: item.appId });
+    }
+  });
+  const listed = new Set(items.map((item) => item.appId));
+  const owned = new Set(ownedAppIds);
+  const gone = complete
+    ? games.flatMap((game) => (game.status === 'wishlist' && game.steamWishlist && game.steamAppId && !listed.has(game.steamAppId)
+      ? [{ gameId: game.id, title: game.title, appId: game.steamAppId, owned: owned.has(game.steamAppId) }]
+      : []))
+    : [];
+  return { toAdd, toLink, gone };
+};
+
+/** What to do with a game that left the Steam wishlist: move to "Oynayacağım", delete, or keep (unlinked from Steam). */
+export type SteamGoneAction = 'backlog' | 'remove' | 'keep';
+
+export const gameFromSteamWishlist = (item: SteamWishlistItem, now = Date.now()): GameItem => {
+  const game: GameItem = {
+    id: createGameId(),
+    title: steamTitle(item.name) || item.name,
+    status: 'wishlist',
+    platform: 'PC',
+    steamAppId: item.appId,
+    steamWishlist: true,
+    createdAt: item.addedAt && item.addedAt < now ? item.addedAt : now,
+  };
+  if (item.igdbId) game.igdbId = item.igdbId;
+  else game.coverUrl = steamCoverUrl(item.appId);
+  return game;
+};
+
+export const applySteamWishlist = (
+  games: GameItem[],
+  links: SteamWishlistLink[],
+  goneActions: Map<string, SteamGoneAction>,
+  now = Date.now(),
+): { next: GameItem[]; linked: number; moved: number; removed: number } => {
+  const linkById = new Map(links.map((link) => [link.gameId, link]));
+  let linked = 0;
+  let moved = 0;
+  let removed = 0;
+  const next = games.flatMap((game) => {
+    const link = linkById.get(game.id);
+    if (link) {
+      linked += 1;
+      return [{ ...game, steamAppId: link.appId, steamWishlist: true }];
+    }
+    const action = goneActions.get(game.id);
+    if (!action) return [game];
+    if (action === 'remove') {
+      removed += 1;
+      return [];
+    }
+    const updated: GameItem = action === 'backlog' ? applyGameStatus(game, 'backlog', now) : { ...game };
+    if (action === 'backlog') moved += 1;
+    delete updated.steamWishlist;
+    return [updated];
+  });
+  return { next, linked, moved, removed };
 };

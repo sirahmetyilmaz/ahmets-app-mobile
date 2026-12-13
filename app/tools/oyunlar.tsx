@@ -10,22 +10,27 @@ import { Chip, ChipRow, Field, FinanceSection, FText, fStyles, Kpi, KpiRow, Note
 import { usePersistentJson } from '@/components/screens/finance/useFinanceData';
 import {
   GAMES_KEY,
+  GAMES_STEAM_ACCOUNTS_KEY,
   GAMES_UI_PREFS_KEY,
   GAME_LENGTH_FILTERS,
   GAME_PLAYED_TYPES,
   GAME_SORT_MODES,
   GAME_STATUSES,
+  STEAM_ACCOUNT_KINDS,
   applyGameStatus,
   applyIgdbLookup,
   applyIgdbMatch,
   applyPlatformNames,
   applyPlayedType,
-  applySteamMatches,
+  applySteamPlaytime,
+  applySteamWishlist,
   backloggdUrl,
   buildGamesJsonExport,
+  combineSteamPlaytime,
   computeGameStats,
   countGamesMissingCover,
   createGameId,
+  createSteamAccountId,
   findSameGame,
   formatGameHours,
   formatRatingStars,
@@ -34,16 +39,19 @@ import {
   formatTtb,
   gameFromIgdb,
   gameFromSteam,
+  gameFromSteamWishlist,
   gameMatchesSearch,
   gameStateLabel,
+  gameTitleKey,
   gameTtbHours,
   isUpcomingGame,
   listUpcomingGames,
-  matchSteamGames,
   mergeImportedGames,
   normalizeGame,
   normalizeGameHours,
   normalizeGames,
+  normalizeSteamAccounts,
+  normalizeSteamWishlist,
   parseGamesImport,
   parseGamesUiPrefs,
   pickCandidates,
@@ -51,20 +59,31 @@ import {
   pickGamesToSync,
   pickPlatformIdsToResolve,
   pickRandomGame,
+  planSteamPlaytime,
+  planSteamWishlist,
   sortGames,
   statusLabel,
+  steamAccountsWithLegacy,
+  steamHourRaises,
   steamHours,
-  steamMatchesToUpdate,
+  steamMinutesSum,
   steamTitle,
   type GameItem,
   type GameLengthFilter,
   type GameStatus,
   type GamesImportResult,
   type IgdbGame,
+  type SteamAccount,
+  type SteamAccountKind,
   type SteamGame,
-  type SteamMatch,
+  type SteamGoneAction,
+  type SteamPlaytimeUpdate,
+  type SteamTotal,
+  type SteamWishlistGone,
+  type SteamWishlistItem,
+  type SteamWishlistLink,
 } from '@/components/screens/games/gamesCore';
-import { GamesServiceError, fetchSteamGames, isIgdbConfigured, lookupIgdbGames, lookupIgdbPlatforms, searchIgdbGames } from '@/components/screens/games/igdbClient';
+import { GamesServiceError, fetchSteamGames, fetchSteamWishlist, isIgdbConfigured, lookupIgdbGames, lookupIgdbPlatforms, searchIgdbGames } from '@/components/screens/games/igdbClient';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { useStoredUnreadable } from '@/components/screens/life/useStoredUnreadable';
 import { saveTextFile } from '@/components/screens/notes/saveTextFile';
@@ -76,7 +95,7 @@ import { uiColors, uiFonts, uiRadius } from '@/constants/uiTheme';
 import { useLanguage } from '@/context/LanguageContext';
 import { haptic } from '@/utils/haptics';
 
-// Synced with the web app ('/oyunlar'). '@Games:list' (synced) + '@Games:uiPrefs' (this device).
+// Synced with the web app ('/oyunlar'). '@Games:list' + '@Games:steamAccounts' (synced) + '@Games:uiPrefs' (this device).
 // Model + rules in gamesCore.ts (identical on web and mobile). IGDB search/covers go through the Worker.
 
 type Tx = (tr: string, en: string) => string;
@@ -110,6 +129,7 @@ export default function OyunlarScreen() {
   const { showSnackbar } = useSnackbar();
   const store = usePersistentJson(GAMES_KEY, normalizeGames);
   const prefsStore = usePersistentJson(GAMES_UI_PREFS_KEY, parseGamesUiPrefs);
+  const steamStore = usePersistentJson(GAMES_STEAM_ACCOUNTS_KEY, normalizeSteamAccounts);
   const { unreadable } = useStoredUnreadable(GAMES_KEY, 'array');
   const games = store.value;
   const locked = unreadable || !store.hydrated;
@@ -313,22 +333,44 @@ export default function OyunlarScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per visit, after hydration
   }, [store.hydrated, unreadable]);
 
-  const applySteam = (matches: SteamMatch[], additions: SteamGame[]) => {
+  const openSteam = () => {
+    // The first Steam version kept one profile on this device; it becomes the first account.
+    const seeded = steamAccountsWithLegacy(steamStore.value, prefsStore.value.steamProfile);
+    if (seeded !== steamStore.value) steamStore.update(() => seeded);
+    setSteamOpen(true);
+  };
+
+  const applySteam = (result: SteamApply) => {
     if (unreadable) return;
     const now = Date.now();
-    const { next: updated, changed } = applySteamMatches(gamesRef.current, matches);
-    const fresh = additions.map((steam, index) => gameFromSteam(steam, now - index)).filter((game) => !findSameGame(updated, game));
-    const next = [...fresh, ...updated];
+    steamStore.update(() => result.accounts);
+    const play = applySteamPlaytime(gamesRef.current, result.updates);
+    const wish = applySteamWishlist(play.next, result.links, result.goneActions, now);
+    const candidates = [
+      ...result.additions.map((total, index) => gameFromSteam(total, now - index)),
+      ...result.wishlistAdds.map((item) => gameFromSteamWishlist(item, now)),
+    ];
+    const fresh: GameItem[] = [];
+    candidates.forEach((game) => {
+      if (!findSameGame(fresh, game) && !findSameGame(wish.next, game)) fresh.push(game);
+    });
+    const wishAdded = fresh.filter((game) => game.status === 'wishlist').length;
+    const playedAdded = fresh.length - wishAdded;
+    const next = [...fresh, ...wish.next];
     gamesRef.current = next;
     store.update(() => next);
     setSteamOpen(false);
     haptic('success');
     const parts = [
-      changed ? tx(`${changed} oyunun saati güncellendi`, `${changed} games' hours updated`) : '',
-      fresh.length ? tx(`${fresh.length} oyun eklendi`, `${fresh.length} games added`) : '',
+      play.raised ? tx(`${play.raised} oyunun saati güncellendi`, `${play.raised} games' hours updated`) : '',
+      playedAdded ? tx(`${playedAdded} oynadığın oyun eklendi`, `${playedAdded} played games added`) : '',
+      wishAdded ? tx(`istek listesine ${wishAdded} oyun eklendi`, `${wishAdded} added to wishlist`) : '',
+      wish.linked ? tx(`${wish.linked} oyun Steam istek listesine bağlandı`, `${wish.linked} linked to the Steam wishlist`) : '',
+      wish.moved ? tx(`${wish.moved} oyun Oynayacağım’a taşındı`, `${wish.moved} moved to Backlog`) : '',
+      wish.removed ? tx(`${wish.removed} oyun silindi`, `${wish.removed} removed`) : '',
     ].filter(Boolean);
     showSnackbar({ message: parts.length ? `Steam: ${parts.join(', ')}.` : tx('Steam: değişecek bir şey yok.', 'Steam: nothing to change.'), tone: parts.length ? 'success' : undefined });
-    if (fresh.some((game) => game.igdbId)) void syncFromIgdb(false);
+    if (fresh.length) void syncFromIgdb(false);
   };
 
   const startPlaying = (game: GameItem) => {
@@ -418,7 +460,7 @@ export default function OyunlarScreen() {
             <>
               <SmallButton icon="download-outline" onPress={() => setImportOpen(true)} disabled={locked} accessibilityLabel={tx('İçe aktar', 'Import')} />
               <SmallButton icon="share-outline" onPress={() => void exportJson()} disabled={!games.length} accessibilityLabel={tx('Dışa aktar', 'Export')} />
-              <SmallButton icon="logo-steam" onPress={() => setSteamOpen(true)} disabled={locked} accessibilityLabel={tx('Steam saatleri', 'Steam hours')} />
+              <SmallButton icon="logo-steam" onPress={openSteam} disabled={locked || !steamStore.hydrated} accessibilityLabel="Steam" />
               <SmallButton icon="dice-outline" onPress={() => setPickerOpen(true)} disabled={locked || (!stats.byStatus.backlog && !stats.byStatus.wishlist)} accessibilityLabel={tx('Ne oynasam?', 'What to play?')} />
               <SmallButton label={tx('Ekle', 'Add')} icon="add" onPress={() => setSearchOpen(true)} disabled={locked} />
             </>
@@ -505,8 +547,8 @@ export default function OyunlarScreen() {
           tx={tx}
           en={en}
           games={games}
-          profile={prefsStore.value.steamProfile || ''}
-          onProfile={(steamProfile) => prefsStore.update((current) => ({ ...current, steamProfile }))}
+          accounts={steamStore.value}
+          onAccounts={(accounts) => steamStore.update(() => accounts)}
           onClose={() => setSteamOpen(false)}
           onApply={applySteam}
         />
@@ -1089,52 +1131,148 @@ function PickerModal({ tx, en, games, onClose, onStart, onOpen }: {
   );
 }
 
-/** Steam play time: matches the profile's played games to the list, raises hours, optionally adds the rest. */
-function SteamModal({ tx, en, games, profile, onProfile, onClose, onApply }: {
+type SteamApply = {
+  accounts: SteamAccount[];
+  updates: SteamPlaytimeUpdate[];
+  additions: SteamTotal[];
+  links: SteamWishlistLink[];
+  goneActions: Map<string, SteamGoneAction>;
+  wishlistAdds: SteamWishlistItem[];
+};
+
+/** One account's answer: played games (+ owned ids) and, for own accounts, the wishlist. */
+type SteamFetch = { games?: SteamGame[]; ownedAppIds?: number[]; wishlist?: SteamWishlistItem[]; error?: string; wishlistError?: string };
+
+const isAbort = (reason: unknown) => (reason as { name?: string } | null)?.name === 'AbortError';
+
+const GONE_ACTIONS: { id: SteamGoneAction; label: string; labelEn: string }[] = [
+  { id: 'backlog', label: 'Oynayacağım’a taşı', labelEn: 'Move to Backlog' },
+  { id: 'remove', label: 'Sil', labelEn: 'Delete' },
+  { id: 'keep', label: 'Kalsın', labelEn: 'Keep' },
+];
+
+const defaultGoneAction = (gone: SteamWishlistGone): SteamGoneAction => (gone.owned ? 'backlog' : 'keep');
+
+/**
+ * Steam: several accounts (own + friends' you play on). Hours are kept per account and summed; on a friend's
+ * account only the games you tick count. Own accounts' wishlists are brought into the app's wishlist.
+ */
+function SteamModal({ tx, en, games, accounts, onAccounts, onClose, onApply }: {
   tx: Tx;
   en: boolean;
   games: GameItem[];
-  profile: string;
-  onProfile: (profile: string) => void;
+  accounts: SteamAccount[];
+  onAccounts: (accounts: SteamAccount[]) => void;
   onClose: () => void;
-  onApply: (matches: SteamMatch[], additions: SteamGame[]) => void;
+  onApply: (result: SteamApply) => void;
 }) {
-  const [input, setInput] = useState(profile);
-  const [state, setState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
-  const [error, setError] = useState('');
-  const [data, setData] = useState<{ ownedCount: number; games: SteamGame[] } | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [form, setForm] = useState<{ label: string; profile: string; kind: SteamAccountKind }>({ label: '', profile: '', kind: 'mine' });
+  const [adding, setAdding] = useState(!accounts.length);
+  const [progress, setProgress] = useState('');
+  const [results, setResults] = useState<Record<string, SteamFetch> | null>(null);
+  const [included, setIncluded] = useState<Record<string, number[]>>({});
+  const [addSelected, setAddSelected] = useState<Set<number>>(() => new Set());
+  const [wishSkipped, setWishSkipped] = useState<Set<number>>(() => new Set());
+  const [goneChoice, setGoneChoice] = useState<Record<string, SteamGoneAction>>({});
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const result = useMemo(() => (data ? matchSteamGames(games, data.games) : null), [games, data]);
-  const updates = result ? steamMatchesToUpdate(result.matches) : [];
-  const addable = result ? result.unmatched.filter((game) => game.minutes >= 60) : [];
+  const errorText = (reason: unknown) =>
+    (reason instanceof GamesServiceError ? reason.message : tx('Steam’e bağlanılamadı. Biraz sonra tekrar dene.', 'Could not reach Steam. Try again later.'));
+
+  const listKeys = useMemo(() => new Set(games.map((game) => gameTitleKey(game.title))), [games]);
+  const listAppIds = useMemo(() => new Set(games.flatMap((game) => (game.steamAppId ? [game.steamAppId] : []))), [games]);
+  const inList = (game: SteamGame) => listAppIds.has(game.appId) || listKeys.has(gameTitleKey(steamTitle(game.name)));
+
+  const view = useMemo(() => {
+    if (!results) return null;
+    const effective = accounts.map((account) => (account.kind === 'friend' && included[account.id] ? { ...account, includedAppIds: included[account.id] } : account));
+    const fetched = effective.flatMap((account) => (results[account.id]?.games ? [{ account, games: results[account.id].games as SteamGame[] }] : []));
+    const play = planSteamPlaytime(games, combineSteamPlaytime(fetched), fetched.map((entry) => entry.account.id), accounts.map((account) => account.id));
+    const mine = accounts.filter((account) => account.kind === 'mine');
+    const readWishlists = mine.filter((account) => results[account.id]?.wishlist);
+    const wish = readWishlists.length
+      ? planSteamWishlist(
+        games,
+        normalizeSteamWishlist(readWishlists.flatMap((account) => results[account.id].wishlist || [])),
+        readWishlists.length === mine.length,
+        mine.flatMap((account) => results[account.id]?.ownedAppIds || []),
+      )
+      : null;
+    return {
+      effective,
+      play,
+      raises: steamHourRaises(play.updates),
+      addable: play.unmatched.filter((total) => steamMinutesSum(total.byAccount) >= 60),
+      wish,
+      wishPartial: readWishlists.length > 0 && readWishlists.length < mine.length,
+    };
+  }, [accounts, games, included, results]);
+
+  const addAccount = () => {
+    const profile = form.profile.trim();
+    if (!profile) return;
+    const count = accounts.filter((account) => account.kind === form.kind).length + 1;
+    const fallback = form.kind === 'mine' ? tx(`Steam hesabım ${count}`, `My Steam ${count}`) : tx(`Arkadaşımın hesabı ${count}`, `Friend's account ${count}`);
+    onAccounts([...accounts, { id: createSteamAccountId(), label: form.label.trim().slice(0, 40) || fallback, profile, kind: form.kind, createdAt: Date.now() }]);
+    setForm({ label: '', profile: '', kind: form.kind });
+    setAdding(false);
+    setResults(null);
+  };
+
+  const removeAccount = (account: SteamAccount) => {
+    haptic('selection');
+    onAccounts(accounts.filter((item) => item.id !== account.id));
+    setResults(null);
+  };
 
   const run = async () => {
-    if (!input.trim()) return;
+    if (!accounts.length) return;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setState('loading');
-    setError('');
-    try {
-      const response = await fetchSteamGames(input, tx, controller.signal);
-      onProfile(input.trim());
-      setData(response);
-      setSelected(new Set());
-      setState('done');
-    } catch (reason) {
-      if ((reason as { name?: string } | null)?.name === 'AbortError') return;
-      setError(reason instanceof GamesServiceError ? reason.message : tx('Steam’e bağlanılamadı. Biraz sonra tekrar dene.', 'Could not reach Steam. Try again later.'));
-      setState('error');
+    const next: Record<string, SteamFetch> = {};
+    for (const [index, account] of accounts.entries()) {
+      setProgress(tx(`${account.label} okunuyor (${index + 1}/${accounts.length})…`, `Reading ${account.label} (${index + 1}/${accounts.length})…`));
+      const entry: SteamFetch = {};
+      try {
+        const response = await fetchSteamGames(account.profile, tx, controller.signal);
+        entry.games = response.games;
+        entry.ownedAppIds = response.ownedAppIds;
+      } catch (reason) {
+        if (isAbort(reason)) return;
+        entry.error = errorText(reason);
+      }
+      if (account.kind === 'mine') {
+        try {
+          entry.wishlist = await fetchSteamWishlist(account.profile, tx, controller.signal);
+        } catch (reason) {
+          if (isAbort(reason)) return;
+          entry.wishlistError = errorText(reason);
+        }
+      }
+      next[account.id] = entry;
     }
+    setIncluded(Object.fromEntries(accounts.filter((account) => account.kind === 'friend').map((account) => [account.id, account.includedAppIds || []])));
+    setAddSelected(new Set());
+    setWishSkipped(new Set());
+    setGoneChoice({});
+    setResults(next);
+    setProgress('');
   };
 
-  const toggle = (appId: number) => {
+  const toggleIncluded = (accountId: string, appId: number) => {
     haptic('selection');
-    setSelected((current) => {
+    setIncluded((current) => {
+      const list = current[accountId] || [];
+      return { ...current, [accountId]: list.includes(appId) ? list.filter((id) => id !== appId) : [...list, appId] };
+    });
+  };
+
+  const toggleIn = (setter: (update: (current: Set<number>) => Set<number>) => void, appId: number) => {
+    haptic('selection');
+    setter((current) => {
       const next = new Set(current);
       if (next.has(appId)) next.delete(appId);
       else next.add(appId);
@@ -1142,94 +1280,236 @@ function SteamModal({ tx, en, games, profile, onProfile, onClose, onApply }: {
     });
   };
 
-  const applyLabel = [
-    updates.length ? tx(`${updates.length} saati güncelle`, `Update ${updates.length}`) : '',
-    selected.size ? tx(`${selected.size} ekle`, `Add ${selected.size}`) : '',
-  ].filter(Boolean).join(', ') || tx('Uygula', 'Apply');
+  const apply = () => {
+    if (!view) return;
+    onApply({
+      accounts: view.effective,
+      updates: view.play.updates,
+      additions: view.addable.filter((total) => addSelected.has(total.appId)),
+      links: view.wish?.toLink || [],
+      goneActions: new Map((view.wish?.gone || []).map((gone) => [gone.gameId, goneChoice[gone.gameId] || defaultGoneAction(gone)])),
+      wishlistAdds: (view.wish?.toAdd || []).filter((item) => !wishSkipped.has(item.appId)),
+    });
+  };
+
+  const loading = Boolean(progress);
+  const friends = view ? accounts.filter((account) => account.kind === 'friend' && results?.[account.id]?.games) : [];
+
+  const checkRow = (key: string | number, checked: boolean, onPress: () => void, title: string, right?: string, tag?: string) => (
+    <Pressable
+      key={key}
+      onPress={onPress}
+      style={({ pressed }) => [styles.steamRow, pressed ? fStyles.pressed : null]}
+      accessibilityRole="checkbox"
+      accessibilityState={{ checked }}
+    >
+      <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={20} color={checked ? homeColors.accent : homeColors.textSecondary} />
+      <FText style={styles.steamRowText} numberOfLines={1}>{title}{tag ? <FText style={fStyles.mutedText}>{`  ${tag}`}</FText> : null}</FText>
+      {right ? <FText style={fStyles.mutedText}>{right}</FText> : null}
+    </Pressable>
+  );
 
   return (
     <SheetModal
-      title={tx('Steam oynama saatleri', 'Steam play time')}
+      title="Steam"
       onClose={onClose}
       footer={(
         <View style={fStyles.buttonRow}>
           <AppButton title={tx('Kapat', 'Close')} variant="secondary" onPress={onClose} style={fStyles.buttonFlex} />
-          <AppButton
-            title={applyLabel}
-            onPress={() => result && onApply(result.matches, addable.filter((game) => selected.has(game.appId)))}
-            disabled={!result || (!updates.length && !selected.size)}
-            style={fStyles.buttonFlex}
-          />
+          <AppButton title={tx('Uygula', 'Apply')} onPress={apply} disabled={!view || loading} style={fStyles.buttonFlex} />
         </View>
       )}
     >
       <FText style={fStyles.mutedText}>
         {tx(
-          'Steam’de oynadığın oyunların saatlerini listendeki oyunlara yazar (saat hiçbir zaman düşürülmez). Listende olmayanları istersen “Oynadım” olarak ekler.',
-          'Writes your Steam play time onto the games in your list (never lowers hours) and can add the missing ones as Played.',
+          'Birden fazla Steam hesabı ekleyebilirsin. Saatler her hesap için ayrı tutulup toplanır (hiçbir zaman düşürülmez). Arkadaşının hesabında yalnızca senin oynadığını işaretlediğin oyunlar sayılır. Kendi hesaplarının Steam istek listesi buradaki istek listene aktarılır.',
+          'Add as many Steam accounts as you use. Hours are kept per account and summed (never lowered). On a friend’s account only the games you tick count. Your own accounts’ Steam wishlists are brought into your wishlist here.',
         )}
       </FText>
-      <View style={styles.relinkRow}>
-        <TextInput
-          style={[styles.search, styles.relinkInput]}
-          value={input}
-          onChangeText={setInput}
-          onSubmitEditing={() => void run()}
-          placeholder={tx('Steam profil linkin ya da SteamID', 'Steam profile link or SteamID')}
-          placeholderTextColor={uiColors.textMuted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          maxLength={200}
-          accessibilityLabel={tx('Steam profil linki', 'Steam profile link')}
-        />
-        <SmallButton label={tx('Getir', 'Fetch')} onPress={() => void run()} disabled={state === 'loading' || !input.trim()} />
-      </View>
-      <FText style={fStyles.mutedText}>{tx('Steam’de Profil → Profili düzenle → Gizlilik ayarları → “Oyun ayrıntıları” Herkese açık olmalı.', 'Steam → Edit profile → Privacy settings → “Game details” must be Public.')}</FText>
-      {state === 'loading' ? <ActivityIndicator color={homeColors.accent} /> : null}
-      {state === 'error' ? <Note tone="bad">{error}</Note> : null}
 
-      {result && data ? (
+      {accounts.map((account) => {
+        const result = results?.[account.id];
+        const wishText = account.kind === 'mine' && result && !result.error
+          ? (result.wishlistError
+            ? tx(` · istek listesi okunamadı: ${result.wishlistError}`, ` · wishlist failed: ${result.wishlistError}`)
+            : tx(` · istek listesinde ${result.wishlist?.length || 0} oyun`, ` · ${result.wishlist?.length || 0} on wishlist`))
+          : '';
+        return (
+          <View key={account.id} style={styles.relink}>
+            <View style={styles.relinkRow}>
+              <View style={styles.rowMain}>
+                <FText style={styles.rowTitle} numberOfLines={1}>{account.label}</FText>
+                <FText style={fStyles.mutedText} numberOfLines={1}>{`${account.kind === 'mine' ? tx('Benim', 'Mine') : tx('Arkadaşımın', 'Friend’s')} · ${account.profile}`}</FText>
+              </View>
+              <SmallButton icon="trash-outline" danger onPress={() => removeAccount(account)} disabled={loading} accessibilityLabel={tx(`${account.label} hesabını kaldır`, `Remove ${account.label}`)} />
+            </View>
+            {result ? (
+              <FText style={result.error ? styles.steamBad : fStyles.mutedText}>
+                {(result.error || tx(`${result.games?.length || 0} oynanmış oyun`, `${result.games?.length || 0} played games`)) + wishText}
+              </FText>
+            ) : null}
+          </View>
+        );
+      })}
+
+      {adding ? (
+        <View style={styles.relink}>
+          <TextInput
+            style={styles.search}
+            value={form.profile}
+            onChangeText={(profile) => setForm({ ...form, profile })}
+            placeholder={tx('Profil linki ya da SteamID', 'Profile link or SteamID')}
+            placeholderTextColor={uiColors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={200}
+            accessibilityLabel={tx('Steam profil linki', 'Steam profile link')}
+          />
+          <TextInput
+            style={styles.search}
+            value={form.label}
+            onChangeText={(label) => setForm({ ...form, label })}
+            placeholder={tx('Ad (ör. Ana hesap, Ali’nin hesabı)', 'Name (e.g. Main, Ali’s account)')}
+            placeholderTextColor={uiColors.textMuted}
+            maxLength={40}
+            accessibilityLabel={tx('Hesap adı', 'Account name')}
+          />
+          <ChipRow>
+            {STEAM_ACCOUNT_KINDS.map((kind) => (
+              <Chip key={kind.id} label={kind.id === 'mine' ? tx(kind.label, 'Mine') : tx(kind.label, 'Friend’s')} active={form.kind === kind.id} onPress={() => setForm({ ...form, kind: kind.id })} />
+            ))}
+          </ChipRow>
+          <FText style={fStyles.mutedText}>
+            {form.kind === 'mine'
+              ? tx(STEAM_ACCOUNT_KINDS[0].hint, 'Every game you played counts; its wishlist is brought in too.')
+              : tx(STEAM_ACCOUNT_KINDS[1].hint, 'Only the games you mark as yours count.')}
+          </FText>
+          <View style={fStyles.buttonRow}>
+            {accounts.length ? <AppButton title={tx('Vazgeç', 'Cancel')} variant="secondary" onPress={() => setAdding(false)} style={fStyles.buttonFlex} /> : null}
+            <AppButton title={tx('Hesabı ekle', 'Add account')} onPress={addAccount} disabled={!form.profile.trim()} style={fStyles.buttonFlex} />
+          </View>
+        </View>
+      ) : (
+        <View style={fStyles.buttonRow}>
+          {accounts.length < 10 ? <AppButton title={tx('+ Hesap ekle', '+ Add account')} variant="secondary" onPress={() => setAdding(true)} disabled={loading} style={fStyles.buttonFlex} /> : null}
+          <AppButton
+            title={loading ? tx('Getiriliyor…', 'Fetching…') : results ? tx('Yeniden getir', 'Fetch again') : tx('Hepsini getir', 'Fetch all')}
+            onPress={() => void run()}
+            disabled={loading || !accounts.length}
+            style={fStyles.buttonFlex}
+          />
+        </View>
+      )}
+      {progress ? (
+        <View style={styles.relinkRow}>
+          <ActivityIndicator color={homeColors.accent} />
+          <FText style={fStyles.mutedText}>{progress}</FText>
+        </View>
+      ) : null}
+      <FText style={fStyles.mutedText}>
+        {tx(
+          'Her hesapta Steam → Profil → Profili düzenle → Gizlilik ayarları → “Oyun ayrıntıları” Herkese açık olmalı (istek listesi de buna bağlı).',
+          'Each account needs Steam → Edit profile → Privacy settings → “Game details” set to Public (the wishlist follows it).',
+        )}
+      </FText>
+
+      {view ? (
         <>
+          {friends.map((account) => {
+            const playedGames = results?.[account.id]?.games || [];
+            const chosen = included[account.id] || [];
+            return (
+              <View key={account.id} style={styles.facts}>
+                <FText style={[styles.steamRowText, { fontFamily: uiFonts.bold }]}>
+                  {tx(`${account.label}: hangilerini sen oynadın? (${chosen.length}/${playedGames.length})`, `${account.label}: which ones did you play? (${chosen.length}/${playedGames.length})`)}
+                </FText>
+                <FText style={fStyles.mutedText}>
+                  {tx('Steam kimin oynadığını ayırt edemez; işaretlediklerinin saati senin saatine eklenir. Seçimin hatırlanır.', 'Steam can’t tell who played; ticked games add to your hours. Your choice is remembered.')}
+                </FText>
+                {playedGames.length
+                  ? playedGames.map((game) => checkRow(
+                    game.appId,
+                    chosen.includes(game.appId),
+                    () => toggleIncluded(account.id, game.appId),
+                    steamTitle(game.name),
+                    formatGameHours(steamHours(game.minutes), en),
+                    inList(game) ? tx('listende', 'in list') : undefined,
+                  ))
+                  : <FText style={fStyles.mutedText}>{tx('Bu hesapta oynanmış oyun yok.', 'No played games on this account.')}</FText>}
+              </View>
+            );
+          })}
+
           <Note>
-            {tx(
-              `${data.games.length} oynanmış Steam oyunu bulundu (kütüphanende ${data.ownedCount}). ${result.matches.length} tanesi listende; ${updates.length ? `${updates.length} tanesinin saati artacak.` : 'saatleri zaten güncel.'}`,
-              `${data.games.length} played Steam games (${data.ownedCount} owned). ${result.matches.length} are in your list; ${updates.length} will get more hours.`,
-            )}
+            {view.raises.length
+              ? tx(`${view.raises.length} oyunun saati artacak.`, `${view.raises.length} games will get more hours.`)
+              : tx('Listendeki oyunların saatleri zaten güncel.', 'Hours in your list are already up to date.')}
           </Note>
-          {updates.slice(0, 10).map((match) => (
-            <View key={match.gameId} style={styles.steamRow}>
-              <FText style={styles.steamRowText} numberOfLines={1}>{match.title}</FText>
-              <FText style={fStyles.mutedText}>{`${match.currentHours ? formatGameHours(match.currentHours, en) : '—'} → ${formatGameHours(match.hours, en)}`}</FText>
+          {view.raises.slice(0, 10).map((update) => (
+            <View key={update.gameId} style={styles.steamRow}>
+              <FText style={styles.steamRowText} numberOfLines={1}>{update.title}</FText>
+              <FText style={fStyles.mutedText}>{`${update.currentHours ? formatGameHours(update.currentHours, en) : '—'} → ${formatGameHours(update.hours, en)}`}</FText>
             </View>
           ))}
-          {updates.length > 10 ? <FText style={fStyles.mutedText}>{tx(`… ve ${updates.length - 10} oyun daha`, `… and ${updates.length - 10} more`)}</FText> : null}
-          {addable.length ? (
+          {view.raises.length > 10 ? <FText style={fStyles.mutedText}>{tx(`… ve ${view.raises.length - 10} oyun daha`, `… and ${view.raises.length - 10} more`)}</FText> : null}
+
+          {view.addable.length ? (
             <>
               <View style={styles.relinkRow}>
-                <FText style={[styles.steamRowText, { fontFamily: uiFonts.bold }]}>{tx(`Listende olmayan, 1 saatten fazla oynadıkların (${addable.length})`, `Not in your list, played over 1 h (${addable.length})`)}</FText>
+                <FText style={[styles.steamRowText, { fontFamily: uiFonts.bold }]}>{tx(`Listende olmayan, 1 saatten fazla oynadıkların (${view.addable.length})`, `Not in your list, played over 1 h (${view.addable.length})`)}</FText>
                 <SmallButton
-                  label={selected.size === addable.length ? tx('Kaldır', 'None') : tx('Tümü', 'All')}
-                  onPress={() => setSelected(selected.size === addable.length ? new Set() : new Set(addable.map((game) => game.appId)))}
+                  label={addSelected.size === view.addable.length ? tx('Kaldır', 'None') : tx('Tümü', 'All')}
+                  onPress={() => setAddSelected(addSelected.size === view.addable.length ? new Set() : new Set(view.addable.map((total) => total.appId)))}
                 />
               </View>
-              {addable.map((game) => {
-                const checked = selected.has(game.appId);
-                return (
-                  <Pressable
-                    key={game.appId}
-                    onPress={() => toggle(game.appId)}
-                    style={({ pressed }) => [styles.steamRow, pressed ? fStyles.pressed : null]}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked }}
-                  >
-                    <Ionicons name={checked ? 'checkbox' : 'square-outline'} size={20} color={checked ? homeColors.accent : homeColors.textSecondary} />
-                    <FText style={styles.steamRowText} numberOfLines={1}>{steamTitle(game.name)}</FText>
-                    <FText style={fStyles.mutedText}>{formatGameHours(steamHours(game.minutes), en)}</FText>
-                  </Pressable>
-                );
-              })}
+              {view.addable.map((total) => checkRow(
+                total.appId,
+                addSelected.has(total.appId),
+                () => toggleIn(setAddSelected, total.appId),
+                steamTitle(total.name),
+                formatGameHours(steamHours(steamMinutesSum(total.byAccount)), en),
+              ))}
             </>
+          ) : null}
+
+          {view.wish ? (
+            <View style={styles.facts}>
+              <FText style={[styles.steamRowText, { fontFamily: uiFonts.bold }]}>{tx('Steam istek listesi', 'Steam wishlist')}</FText>
+              {view.wishPartial ? (
+                <FText style={styles.steamBad}>{tx('Bir hesabın istek listesi okunamadı; Steam’den çıkardıkların bu sefer kontrol edilmedi.', 'One wishlist could not be read; removed games were not checked this time.')}</FText>
+              ) : null}
+              {view.wish.toAdd.length ? (
+                <>
+                  <FText style={fStyles.mutedText}>
+                    {tx(`Listende olmayan ${view.wish.toAdd.length} oyun istek listene eklenecek (istemediklerinin işaretini kaldır):`, `${view.wish.toAdd.length} games will be added to your wishlist (untick the ones you don’t want):`)}
+                  </FText>
+                  {view.wish.toAdd.map((item) => checkRow(item.appId, !wishSkipped.has(item.appId), () => toggleIn(setWishSkipped, item.appId), steamTitle(item.name)))}
+                </>
+              ) : <FText style={fStyles.mutedText}>{tx('Steam istek listendeki her oyun zaten listende.', 'Every Steam wishlist game is already in your list.')}</FText>}
+              {view.wish.toLink.length ? (
+                <FText style={fStyles.mutedText}>{tx(`${view.wish.toLink.length} oyun zaten istek listende; Steam’e bağlanacak.`, `${view.wish.toLink.length} games already on your wishlist will be linked to Steam.`)}</FText>
+              ) : null}
+              {view.wish.gone.length ? (
+                <>
+                  <FText style={fStyles.mutedText}>{tx(`Steam istek listenden çıkmış ${view.wish.gone.length} oyun:`, `${view.wish.gone.length} games left your Steam wishlist:`)}</FText>
+                  {view.wish.gone.map((gone) => {
+                    const choice = goneChoice[gone.gameId] || defaultGoneAction(gone);
+                    return (
+                      <View key={gone.gameId} style={styles.relink}>
+                        <FText style={styles.steamRowText} numberOfLines={1}>
+                          {gone.title}{gone.owned ? <FText style={fStyles.mutedText}>{tx('  satın almışsın', '  you bought it')}</FText> : null}
+                        </FText>
+                        <ChipRow>
+                          {GONE_ACTIONS.map((action) => (
+                            <Chip key={action.id} label={tx(action.label, action.labelEn)} active={choice === action.id} onPress={() => setGoneChoice({ ...goneChoice, [gone.gameId]: action.id })} />
+                          ))}
+                        </ChipRow>
+                      </View>
+                    );
+                  })}
+                </>
+              ) : null}
+            </View>
           ) : null}
         </>
       ) : null}
@@ -1271,6 +1551,7 @@ const styles = StyleSheet.create({
   pickedTitle: { color: homeColors.textPrimary, fontSize: 17, fontFamily: uiFonts.extrabold },
   steamRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 6, paddingHorizontal: 8, borderRadius: uiRadius.sm, backgroundColor: homeColors.row },
   steamRowText: { flex: 1, color: homeColors.textPrimary, fontSize: 13 },
+  steamBad: { color: homeColors.dangerText, fontSize: 12 },
   fav: { color: '#FF6B8A', fontSize: 14 },
   status: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1, borderColor: homeColors.chipBorder, backgroundColor: homeColors.chip },
   statusText: { color: homeColors.chipText, fontSize: 11, fontFamily: uiFonts.bold },

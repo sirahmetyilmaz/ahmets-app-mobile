@@ -1,8 +1,16 @@
 import { WORKER_BASE_URL, fetchWithWorkerAuth, isWorkerAuthRequiredError } from '@/utils/workerApi';
 
-import { normalizeIgdbGame, normalizeSteamGames, type IgdbGame, type SteamGame } from './gamesCore';
+import {
+  normalizeIgdbGame,
+  normalizeSteamAppIds,
+  normalizeSteamGames,
+  normalizeSteamWishlist,
+  type IgdbGame,
+  type SteamGame,
+  type SteamWishlistItem,
+} from './gamesCore';
 
-// IGDB and Steam are reached only through the Worker (/igdb/*, /steam/games); the keys stay there.
+// IGDB and Steam are reached only through the Worker (/igdb/*, /steam/games, /steam/wishlist); the keys stay there.
 // Same requests and messages as the web app (src/pages/games/igdbClient.ts).
 
 type Tx = (tr: string, en: string) => string;
@@ -17,11 +25,11 @@ export class GamesServiceError extends Error {
 }
 
 const IGDB_BASE_URL = WORKER_BASE_URL ? `${WORKER_BASE_URL}/igdb` : '';
-const STEAM_URL = WORKER_BASE_URL ? `${WORKER_BASE_URL}/steam/games` : '';
+const STEAM_URL = WORKER_BASE_URL ? `${WORKER_BASE_URL}/steam` : '';
 
 export const isIgdbConfigured = () => Boolean(IGDB_BASE_URL);
 
-type Payload = { games?: unknown; schema?: number; platforms?: unknown; message?: string; code?: string; steamId?: string; ownedCount?: number } | null;
+type Payload = { games?: unknown; schema?: number; platforms?: unknown; message?: string; code?: string; steamId?: string; ownedCount?: number; ownedAppIds?: unknown; items?: unknown } | null;
 
 const requestWorker = async (url: string, tx: Tx, signal?: AbortSignal): Promise<Payload> => {
   let response: Response;
@@ -95,13 +103,22 @@ export const lookupIgdbPlatforms = async (ids: number[], tx: Tx, signal?: AbortS
   return names;
 };
 
-/** Played games of a public Steam profile (link, SteamID64 or custom URL name). */
-export const fetchSteamGames = async (profile: string, tx: Tx, signal?: AbortSignal): Promise<{ steamId: string; ownedCount: number; games: SteamGame[] }> => {
+const steamRequest = (path: 'games' | 'wishlist', profile: string, tx: Tx, signal?: AbortSignal) => {
   if (!STEAM_URL) throw new GamesServiceError('config', tx('Steam bağlantısı bu sürümde kapalı (Worker adresi tanımlı değil).', 'Steam is off in this build.'));
-  const payload = await requestWorker(`${STEAM_URL}?profile=${encodeURIComponent(profile.trim())}`, tx, signal);
+  return requestWorker(`${STEAM_URL}/${path}?profile=${encodeURIComponent(profile.trim())}`, tx, signal);
+};
+
+/** Played games (+ every owned app id) of a public Steam profile (link, SteamID64 or custom URL name). */
+export const fetchSteamGames = async (profile: string, tx: Tx, signal?: AbortSignal): Promise<{ steamId: string; ownedCount: number; ownedAppIds: number[]; games: SteamGame[] }> => {
+  const payload = await steamRequest('games', profile, tx, signal);
   return {
     steamId: String(payload?.steamId || ''),
     ownedCount: typeof payload?.ownedCount === 'number' ? payload.ownedCount : 0,
+    ownedAppIds: normalizeSteamAppIds(payload?.ownedAppIds),
     games: normalizeSteamGames(payload?.games),
   };
 };
+
+/** Steam wishlist of a profile, in the user's own order. */
+export const fetchSteamWishlist = async (profile: string, tx: Tx, signal?: AbortSignal): Promise<SteamWishlistItem[]> =>
+  normalizeSteamWishlist((await steamRequest('wishlist', profile, tx, signal))?.items);
