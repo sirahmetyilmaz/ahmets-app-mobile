@@ -31,6 +31,7 @@ export const STACK_TOOLS: QuickTool[] = [
   { slug: 'sinema', kind: 'tool', name: { tr: 'Sinema', en: 'Cinema' }, href: '/tools/sinema', icon: 'film-outline' },
   { slug: 'cekilis', kind: 'tool', name: { tr: 'Çekiliş', en: 'Draw' }, href: '/tools/cekilis', icon: 'shuffle-outline' },
   { slug: 'kitaplik', kind: 'tool', name: { tr: 'Kitaplık', en: 'Library' }, href: '/tools/kitaplik', icon: 'library-outline' },
+  { slug: 'oyunlar', kind: 'tool', name: { tr: 'Oyunlar', en: 'Games' }, href: '/tools/oyunlar', icon: 'game-controller-outline' },
   { slug: 'tts', kind: 'tool', name: { tr: 'Metin Okuma (TTS)', en: 'Text to Speech' }, href: '/tools/tts', icon: 'volume-medium-outline' },
   { slug: 'ortalama', kind: 'tool', name: { tr: 'Ortalama Hesaplama', en: 'Average Calculator' }, href: '/tools/ortalama', icon: 'calculator-outline' },
   { slug: 'metinanaliz', kind: 'tool', name: { tr: 'Metin Analizi', en: 'Text Analysis' }, href: '/tools/metinanaliz', icon: 'text-outline' },

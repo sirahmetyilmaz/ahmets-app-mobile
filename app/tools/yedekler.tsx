@@ -43,6 +43,7 @@ type RestorePreview = {
 const COUNT_LABELS: [string, string, string][] = [
   ['@Sinema:list', 'Sinema', 'Cinema'],
   ['@Kitaplik:books', 'Kitaplık', 'Library'],
+  ['@Games:list', 'Oyunlar', 'Games'],
   ['@HomeScreen:weeklyChecklist', 'Checklist', 'Checklist'],
   ['@TakvimScreen:customEvents', 'Takvim', 'Calendar'],
   ['@AhmetApp:notesArray', 'Notlar', 'Notes'],

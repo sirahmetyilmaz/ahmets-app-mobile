@@ -51,6 +51,7 @@ export const SYNC_STORAGE_KEYS = [
   '@Travel:trips',
   '@Gifts:state',
   '@Settings:quickAccess',
+  '@Games:list',
 ] as const;
 
 export type SyncStorageKey = (typeof SYNC_STORAGE_KEYS)[number];
