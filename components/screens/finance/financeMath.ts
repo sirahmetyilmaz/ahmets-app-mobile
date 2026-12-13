@@ -24,10 +24,19 @@ export type RateTier = {
   monthlyDelayRate: number;
 };
 
+export type MinPaymentTier = {
+  /** Upper bound of the card limit for this tier (inclusive); null = no upper bound. */
+  maxLimit: number | null;
+  ratePercent: number;
+};
+
 export type MinPaymentRule = {
+  /** Two-tier summary kept for old clients; `tiers` is what the calculations use. */
   limitThreshold: number;
   lowRatePercent: number;
   highRatePercent: number;
+  /** Card-limit brackets, ascending; the last one has no upper bound. */
+  tiers: MinPaymentTier[];
   effectiveDate: string;
   source: string;
 };
@@ -50,19 +59,26 @@ export type CardRateInfo = {
   fetchedAt: string | null;
 };
 
+/** Lowest-tier TCMB maximums in effect from 2026-12-01; only used until real data is fetched. */
 export const DEFAULT_RATES = {
-  monthlyContractRate: 3.25,
-  monthlyDelayRate: 3.55,
-  monthlyCashAdvanceRate: 4.25,
+  monthlyContractRate: 3.08,
+  monthlyDelayRate: 3.38,
+  monthlyCashAdvanceRate: 4.08,
 } as const;
 
 export const DEFAULT_TIER_LIMITS: readonly number[] = [30000, 180000];
 
+/** BDDK decision of 2026-11-19: limit up to 100k %20, up to 200k (inclusive) %30, above %40. */
 export const DEFAULT_MIN_PAYMENT_RULE: MinPaymentRule = {
   limitThreshold: 100000,
   lowRatePercent: 20,
   highRatePercent: 40,
-  effectiveDate: '2026-10-01',
+  tiers: [
+    { maxLimit: 100000, ratePercent: 20 },
+    { maxLimit: 200000, ratePercent: 30 },
+    { maxLimit: null, ratePercent: 40 },
+  ],
+  effectiveDate: '2026-11-19',
   source: 'BDDK',
 };
 
@@ -119,7 +135,7 @@ export function createDefaultRateInfo(): CardRateInfo {
     ),
     effectiveDate: null,
     rateSource: 'default',
-    minPaymentRule: { ...DEFAULT_MIN_PAYMENT_RULE },
+    minPaymentRule: { ...DEFAULT_MIN_PAYMENT_RULE, tiers: DEFAULT_MIN_PAYMENT_RULE.tiers.map((tier) => ({ ...tier })) },
     ruleSource: 'builtin',
     fetchedAt: null,
   };
@@ -160,6 +176,29 @@ export function sanitizeDisplayText(value: unknown, fallback: string, maxLength 
   return text || fallback;
 }
 
+const isValidRulePercent = (value: number) => Number.isFinite(value) && value >= 1 && value <= 100;
+
+function normalizeMinPaymentTiers(value: unknown): MinPaymentTier[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 6) return null;
+  const tiers: MinPaymentTier[] = [];
+  let previousMax = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const raw = value[index] as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return null;
+    const ratePercent = Number(raw.ratePercent);
+    if (!isValidRulePercent(ratePercent)) return null;
+    let maxLimit: number | null = null;
+    if (index < value.length - 1) {
+      const parsedMax = Number(raw.maxLimit);
+      if (!Number.isFinite(parsedMax) || parsedMax <= previousMax || parsedMax > 10_000_000) return null;
+      maxLimit = parsedMax;
+      previousMax = parsedMax;
+    }
+    tiers.push({ maxLimit, ratePercent });
+  }
+  return tiers;
+}
+
 export function normalizeMinPaymentRule(value: unknown): MinPaymentRule | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -167,12 +206,16 @@ export function normalizeMinPaymentRule(value: unknown): MinPaymentRule | null {
   const low = Number(raw.lowRatePercent);
   const high = Number(raw.highRatePercent);
   if (!Number.isFinite(threshold) || threshold < 1 || threshold > 10_000_000) return null;
-  if (!Number.isFinite(low) || low < 1 || low > 100) return null;
-  if (!Number.isFinite(high) || high < 1 || high > 100) return null;
+  if (!isValidRulePercent(low) || !isValidRulePercent(high)) return null;
   return {
     limitThreshold: threshold,
     lowRatePercent: low,
     highRatePercent: high,
+    // Servers without `tiers` only know the two-bracket rule.
+    tiers: normalizeMinPaymentTiers(raw.tiers) || [
+      { maxLimit: threshold, ratePercent: low },
+      { maxLimit: null, ratePercent: high },
+    ],
     effectiveDate: isValidIsoDate(raw.effectiveDate) ? raw.effectiveDate : DEFAULT_MIN_PAYMENT_RULE.effectiveDate,
     source: sanitizeDisplayText(raw.source, DEFAULT_MIN_PAYMENT_RULE.source),
   };
@@ -233,7 +276,9 @@ export function normalizeRatePayload(payload: unknown, fetchedAt: string): CardR
     rateSource = equalsDefaults ? 'default' : 'tcmb';
   }
 
-  const rule = normalizeMinPaymentRule(data.minPaymentRule);
+  // A rule older than the built-in one (old worker or old cache) is outdated: use the built-in rule.
+  const parsedRule = normalizeMinPaymentRule(data.minPaymentRule);
+  const rule = parsedRule && parsedRule.effectiveDate >= DEFAULT_MIN_PAYMENT_RULE.effectiveDate ? parsedRule : null;
   return {
     monthlyContractRate,
     monthlyDelayRate,
@@ -242,7 +287,7 @@ export function normalizeRatePayload(payload: unknown, fetchedAt: string): CardR
     tiers: tiers || buildTiers([monthlyContractRate, monthlyContractRate, monthlyContractRate], [monthlyDelayRate, monthlyDelayRate, monthlyDelayRate]),
     effectiveDate: isValidIsoDate(data.effectiveDate) ? data.effectiveDate : null,
     rateSource,
-    minPaymentRule: rule || { ...DEFAULT_MIN_PAYMENT_RULE },
+    minPaymentRule: rule || defaults.minPaymentRule,
     ruleSource: rule ? 'worker' : 'builtin',
     fetchedAt,
   };
@@ -332,15 +377,42 @@ export type MinimumPaymentResult = {
   amount: number;
   /** Debt above the card limit (0 when within the limit). */
   overLimit: number;
-  usesHighRate: boolean;
+  /** Card-limit bracket that applied: above `limitFrom` (null = from zero) up to `limitTo` inclusive (null = no cap). */
+  limitFrom: number | null;
+  limitTo: number | null;
 };
+
+/** The rule's tiers, or the two-bracket legacy fields when a rule has none. */
+export function minPaymentTiers(rule: MinPaymentRule): MinPaymentTier[] {
+  if (Array.isArray(rule.tiers) && rule.tiers.length) return rule.tiers;
+  return [
+    { maxLimit: rule.limitThreshold, ratePercent: rule.lowRatePercent },
+    { maxLimit: null, ratePercent: rule.highRatePercent },
+  ];
+}
 
 export function calcMinimumPayment(debt: number, limit: number, rule: MinPaymentRule): MinimumPaymentResult {
   const safeDebt = Math.max(0, debt);
-  const usesHighRate = limit > rule.limitThreshold;
-  const ratePercent = usesHighRate ? rule.highRatePercent : rule.lowRatePercent;
+  const tiers = minPaymentTiers(rule);
+  let index = tiers.findIndex((tier) => tier.maxLimit === null || limit <= tier.maxLimit);
+  if (index < 0) index = tiers.length - 1;
+  const ratePercent = tiers[index].ratePercent;
   const amount = roundMoney(Math.min(safeDebt, (safeDebt * ratePercent) / 100));
-  return { ratePercent, amount, overLimit: roundMoney(Math.max(0, safeDebt - Math.max(0, limit))), usesHighRate };
+  return {
+    ratePercent,
+    amount,
+    overLimit: roundMoney(Math.max(0, safeDebt - Math.max(0, limit))),
+    limitFrom: index > 0 ? tiers[index - 1].maxLimit : null,
+    limitTo: tiers[index].maxLimit,
+  };
+}
+
+/** Newest first by date (YYYY-MM-DD); same day: the one added later first. Returns a new array. */
+export function sortNewestFirst<T extends { date: string }>(items: readonly T[]): T[] {
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => (a.item.date < b.item.date ? 1 : a.item.date > b.item.date ? -1 : b.index - a.index))
+    .map((entry) => entry.item);
 }
 
 export type NextMonthResult = {

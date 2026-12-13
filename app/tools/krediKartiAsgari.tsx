@@ -6,6 +6,8 @@ import { buildPaymentScenarios, formatIsoDateTr, type PaymentScenario } from '@/
 import {
   Bullet,
   DataTable,
+  describeLimitBand,
+  describeMinPaymentTiers,
   describeTierRange,
   Disclaimer,
   Disclosure,
@@ -77,8 +79,8 @@ export default function KrediKartiAsgariScreen() {
           <Field
             label={tx('Kart limiti (TL)', 'Card limit (TL)')}
             hint={tx(
-              `Limit ${formatTry(rule.limitThreshold)} ve altıysa %${formatNumberTr(rule.lowRatePercent)}, üstündeyse %${formatNumberTr(rule.highRatePercent)}.`,
-              `Limit up to ${formatTry(rule.limitThreshold)}: ${formatNumberTr(rule.lowRatePercent)}%, above: ${formatNumberTr(rule.highRatePercent)}%.`,
+              `Asgari ödeme oranı kart limitine göre: ${describeMinPaymentTiers(rule, tx)}.`,
+              `Minimum payment rate by card limit: ${describeMinPaymentTiers(rule, tx)}.`,
             )}
             error={limit.error}
             placeholder={tx('Örn: 120.000', 'Ex: 120000')}
@@ -121,8 +123,8 @@ export default function KrediKartiAsgariScreen() {
                 label={tx('Asgari ödeme tutarı', 'Minimum payment')}
                 value={formatTry(analysis.minimum.amount)}
                 sub={tx(
-                  `Dönem borcunun %${formatNumberTr(analysis.minimum.ratePercent)}’i · limit ${analysis.minimum.usesHighRate ? `${formatTry(rule.limitThreshold)} üzerinde` : `${formatTry(rule.limitThreshold)} ve altında`} (${rule.source}, ${formatIsoDateTr(rule.effectiveDate)})`,
-                  `${formatNumberTr(analysis.minimum.ratePercent)}% of the balance · limit ${analysis.minimum.usesHighRate ? 'above' : 'up to'} ${formatTry(rule.limitThreshold)} (${rule.source}, ${formatIsoDateTr(rule.effectiveDate)})`,
+                  `Dönem borcunun %${formatNumberTr(analysis.minimum.ratePercent)}’i · limit ${describeLimitBand(analysis.minimum.limitFrom, analysis.minimum.limitTo, tx)} (${rule.source}, ${formatIsoDateTr(rule.effectiveDate)})`,
+                  `${formatNumberTr(analysis.minimum.ratePercent)}% of the balance · limit ${describeLimitBand(analysis.minimum.limitFrom, analysis.minimum.limitTo, tx)} (${rule.source}, ${formatIsoDateTr(rule.effectiveDate)})`,
                 )}
               />
               {analysis.minimum.overLimit > 0 ? (
@@ -158,7 +160,7 @@ export default function KrediKartiAsgariScreen() {
                 warn={analysis.scenarios.map((scenario, index) => (scenario.key === 'custom' && scenario.belowMinimum ? index : -1)).filter((index) => index >= 0)}
               />
               <Disclosure title={tx('Nasıl hesaplanıyor?', 'How is it calculated?')}>
-                <Bullet>{tx(`Asgari ödeme = dönem borcu × kural oranı (limit ${formatTry(rule.limitThreshold)} ve altı %${formatNumberTr(rule.lowRatePercent)}, üstü %${formatNumberTr(rule.highRatePercent)}).`, `Minimum = balance × rule rate (limit up to ${formatTry(rule.limitThreshold)} ${formatNumberTr(rule.lowRatePercent)}%, above ${formatNumberTr(rule.highRatePercent)}%).`)}</Bullet>
+                <Bullet>{tx(`Asgari ödeme = dönem borcu × kural oranı (${describeMinPaymentTiers(rule, tx)}).`, `Minimum = balance × rule rate (${describeMinPaymentTiers(rule, tx)}).`)}</Bullet>
                 <Bullet>{tx(`Kalan borca bir aylık akdi faiz (${formatRate(analysis.tier.tier.monthlyContractRate)}) uygulanır.`, `One month of contract interest (${formatRate(analysis.tier.tier.monthlyContractRate)}) on the remaining balance.`)}</Bullet>
                 <Bullet>{tx(`Asgarinin ödenmeyen kısmına gecikme faizi (${formatRate(analysis.tier.tier.monthlyDelayRate)}) uygulanır.`, `Late interest (${formatRate(analysis.tier.tier.monthlyDelayRate)}) on the unpaid part of the minimum.`)}</Bullet>
                 <Bullet>{tx('Faize KKDF %15 + BSMV %15 eklenir (faiz × 1,30).', 'KKDF 15% + BSMV 15% are added to interest (interest × 1.30).')}</Bullet>

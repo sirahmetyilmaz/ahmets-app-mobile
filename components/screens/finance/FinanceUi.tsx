@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 
-import { formatIsoDateTr, type CardRateInfo, type RateTier } from '@/components/screens/finance/financeMath';
+import { formatIsoDateTr, minPaymentTiers, type CardRateInfo, type MinPaymentRule, type RateTier } from '@/components/screens/finance/financeMath';
 import { rateStatusText } from '@/components/screens/finance/useFinanceData';
 import { homeColors } from '@/components/screens/home/homeTheme';
 import { AppInput } from '@/components/ui/AppInput';
@@ -253,12 +253,27 @@ export function describeTierRange(tiers: RateTier[], index: number, tx: (tr: str
   return `${formatTry(from)} – ${formatTry(tier.maxDebt)}`;
 }
 
+/** Card-limit bracket as text: "100.000 TL ve altı", "100.000 TL – 200.000 TL", "200.000 TL üzeri". */
+export function describeLimitBand(from: number | null, to: number | null, tx: (tr: string, en: string) => string): string {
+  if (from === null && to === null) return tx('tüm limitler', 'any limit');
+  if (from === null) return tx(`${formatTry(to as number)} ve altı`, `up to ${formatTry(to as number)}`);
+  if (to === null) return tx(`${formatTry(from)} üzeri`, `above ${formatTry(from)}`);
+  return `${formatTry(from)} – ${formatTry(to)}`;
+}
+
+/** "limit 100.000 TL ve altı %20, 100.000 TL – 200.000 TL %30, 200.000 TL üzeri %40" */
+export function describeMinPaymentTiers(rule: MinPaymentRule, tx: (tr: string, en: string) => string): string {
+  let previous: number | null = null;
+  return `limit ${minPaymentTiers(rule).map((tier) => {
+    const band = describeLimitBand(previous, tier.maxLimit, tx);
+    previous = tier.maxLimit;
+    return tx(`${band} %${formatNumberTr(tier.ratePercent)}`, `${band} ${formatNumberTr(tier.ratePercent)}%`);
+  }).join(', ')}`;
+}
+
 export function describeRule(info: CardRateInfo, tx: (tr: string, en: string) => string): string {
   const rule = info.minPaymentRule;
-  return tx(
-    `${rule.source} · ${formatIsoDateTr(rule.effectiveDate)} · limit ${formatTry(rule.limitThreshold)} ve altı %${formatNumberTr(rule.lowRatePercent)}, üstü %${formatNumberTr(rule.highRatePercent)}`,
-    `${rule.source} · ${formatIsoDateTr(rule.effectiveDate)} · limit up to ${formatTry(rule.limitThreshold)} ${formatNumberTr(rule.lowRatePercent)}%, above ${formatNumberTr(rule.highRatePercent)}%`,
-  );
+  return `${rule.source} · ${formatIsoDateTr(rule.effectiveDate)} · ${describeMinPaymentTiers(rule, tx)}`;
 }
 
 const formatFetchedAt = (value: string | null, language: string) => {

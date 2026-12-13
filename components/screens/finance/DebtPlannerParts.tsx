@@ -18,6 +18,7 @@ import {
   monthFromIndex,
   parseIsoDate,
   pickRateTier,
+  sortNewestFirst,
   toIsoDate,
   type CardChainContext,
   type CardRateInfo,
@@ -309,7 +310,9 @@ export function DebtCardSection({ card, info, today, onEdit, onDelete, onChange,
     );
   };
 
-  const sortedPayments = [...period.payments].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  // Newest first; derived on every render, so an edited date moves the row to its new place.
+  const sortedPayments = sortNewestFirst(period.payments);
+  const sortedLines = sortNewestFirst(period.lines.map((line) => ({ ...line, date: line.expense.date })));
 
   return (
     <FinanceSection
@@ -405,7 +408,7 @@ export function DebtCardSection({ card, info, today, onEdit, onDelete, onChange,
       {listTab === 'expenses' ? (
         <>
           {period.lines.length === 0 ? <FText style={fStyles.emptyText}>{tx('Bu aya düşen harcama yok.', 'No expenses this month.')}</FText> : null}
-          {period.lines.map((line) => (
+          {sortedLines.map((line) => (
             <View key={line.expense.id} style={localStyles.lineRow}>
               <View style={localStyles.lineMain}>
                 <FText style={localStyles.lineTitle} numberOfLines={2}>{line.expense.title}</FText>
@@ -480,7 +483,7 @@ export function DebtCardSection({ card, info, today, onEdit, onDelete, onChange,
 
       <Disclosure title={tx(`Tüm harcamalar (${card.expenses.length})`, `All expenses (${card.expenses.length})`)}>
         {card.expenses.length === 0 ? <FText style={fStyles.emptyText}>{tx('Harcama yok.', 'No expenses.')}</FText> : null}
-        {[...card.expenses].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).map((expense) => (
+        {sortNewestFirst(card.expenses).map((expense) => (
           <View key={expense.id} style={localStyles.lineRow}>
             <View style={localStyles.lineMain}>
               <FText style={localStyles.lineTitle} numberOfLines={2}>{expense.title}</FText>
