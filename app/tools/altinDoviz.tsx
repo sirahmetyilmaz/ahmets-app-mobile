@@ -25,6 +25,7 @@ import {
   historyChartGeometry,
   historyInRange,
   historyStats,
+  marketSourceName,
   nearestPointIndex,
   normalizeWallet,
   previewSaleProfit,
@@ -378,7 +379,7 @@ function RateStatus({ rates, loading, error, onRefresh, tx }: { rates: MarketRat
     <View style={fStyles.panel}>
       <ChipRow>
         <SmallButton label={loading ? tx('Alınıyor...', 'Loading...') : tx('Fiyatları yenile', 'Refresh prices')} icon="refresh" onPress={onRefresh} disabled={loading} />
-        {rates ? <Chip label={rates.source === 'tcmb' ? tx('TCMB kurları (altın yok)', 'TCMB rates (no gold)') : tx('Serbest piyasa', 'Free market')} tone={rates.source === 'tcmb' || rates.stale ? 'warn' : 'ok'} /> : null}
+        {rates ? <Chip label={`${tx('Kaynak', 'Source')}: ${marketSourceName(rates.source)}${rates.source === 'tcmb' ? tx(' (altın yok)', ' (no gold)') : ''}${rates.stale ? tx(' · son alınan', ' · last known') : ''}`} tone={rates.source === 'tcmb' || rates.stale ? 'warn' : 'ok'} /> : null}
       </ChipRow>
       <FText style={fStyles.mutedText} accessibilityLiveRegion="polite">{message}</FText>
     </View>

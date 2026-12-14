@@ -74,11 +74,18 @@ export type MarketRates = {
   rates: Record<string, MarketPrice>;
   /** Feed time ("YYYY-MM-DD HH:mm:ss", Turkey time) when known. */
   updatedAt: string | null;
-  source: 'truncgil' | 'tcmb';
+  source: 'altinkaynak' | 'harem' | 'truncgil' | 'tcmb';
   /** When this device received it (ISO). */
   fetchedAt: string;
   /** The worker could not reach the feed and served its last copy. */
   stale?: boolean;
+};
+
+/** Name of the feed the prices came from, shown on the page. */
+export const marketSourceName = (source: MarketRates['source']): string => {
+  if (source === 'altinkaynak') return 'Altınkaynak';
+  if (source === 'harem') return 'Harem Altın';
+  return source === 'tcmb' ? 'TCMB' : 'Truncgil';
 };
 
 const positive = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null);
@@ -104,7 +111,7 @@ export const normalizeMarketRates = (raw: unknown): MarketRates | null => {
   return {
     rates,
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
-    source: value.source === 'tcmb' ? 'tcmb' : 'truncgil',
+    source: value.source === 'tcmb' || value.source === 'altinkaynak' || value.source === 'harem' ? value.source : 'truncgil',
     fetchedAt,
     stale: value.stale === true ? true : undefined,
   };
