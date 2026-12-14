@@ -50,7 +50,7 @@ Takvim, notlar, film ve kitap listeleri, yapay zekâ sohbeti, çeviri ve onlarca
 - **Çeviri sözlüğü:** uygulamayla gelen yerel İngilizce-Türkçe sözlük sayesinde internetsiz çalışır, gerekirse DeepL'e başvurur. Kamerayla metin okuma (OCR), sesli telaffuz ve kelime kartları da var.
 - **AhmetGPT:** Gemini, Groq ve OpenRouter arasında seçim yapılabilen ya da otomatik model seçen sohbet.
 - **Medya:** oyun listesi (IGDB verisi, Backloggd içe aktarma, birden fazla Steam hesabından oynama süresi ve istek listesi, "ne oynasam?"), film ve dizi listesi (TMDb/OMDb verisiyle), kitaplık, çekiliş.
-- **Finans:** bütçe, abonelik ve fatura takibi; kredi kartı asgari ödeme ve gecikme faizi; taksitli nakit avans; borç ve yatırım hesaplayıcı; altın ve döviz portföyü.
+- **Finans:** bütçe, abonelik ve fatura takibi; kredi kartı asgari ödeme ve gecikme faizi; taksitli nakit avans; borç ve yatırım hesaplayıcı; altın ve döviz portföyü; BIST ve ABD hisseleri için borsa ekranı (piyasa özeti, takip listesi, grafikler, portföy ve kâr/zarar).
 - **Yaşam:** su ve ilaç takibi, alışkanlıklar, tarifler, alışveriş listesi, seyahat, hediyeler, not ortalaması, metin okuma (TTS), metin analizi.
 - **Yedekler:** bulut yedekleri, geri yükleme önizlemesi, JSON dışa/içe aktarma, arşiv.
 

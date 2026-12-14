@@ -41,6 +41,12 @@ export const MARKET_RATES_API_URL = String(
   process.env.EXPO_PUBLIC_MARKET_RATES_API_URL || (WORKER_BASE_URL ? `${WORKER_BASE_URL}/market-rates` : '')
 ).trim();
 
+export const STOCKS_API_URL = String(
+  process.env.EXPO_PUBLIC_STOCKS_API_URL || (WORKER_BASE_URL ? `${WORKER_BASE_URL}/stocks` : '')
+)
+  .trim()
+  .replace(/\/$/, '');
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const waitForCurrentUser = async () => {

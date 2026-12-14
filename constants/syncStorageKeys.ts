@@ -43,6 +43,7 @@ export const SYNC_STORAGE_KEYS = [
   '@OrtalamaApp:agno',
   '@TtsScreen:library',
   '@Wallet:holdings',
+  '@Stocks:state',
   '@Money:state',
   '@Habits:state',
   '@Recipes:items',

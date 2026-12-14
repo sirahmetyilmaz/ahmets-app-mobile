@@ -40,6 +40,7 @@ export const STACK_TOOLS: QuickTool[] = [
   { slug: 'taksitli-nakit-avans', kind: 'tool', name: { tr: 'Taksitli Nakit Avans', en: 'Installment Cash Advance' }, href: '/tools/taksitliNakitAvans', icon: 'cash-outline' },
   { slug: 'borc-hesaplayici', kind: 'tool', name: { tr: 'Borç Hesaplayıcı', en: 'Debt Planner' }, href: '/tools/borcHesaplayici', icon: 'wallet-outline' },
   { slug: 'altin-doviz', kind: 'tool', name: { tr: 'Altın & Döviz', en: 'Gold & FX' }, href: '/tools/altinDoviz', icon: 'trending-up-outline' },
+  { slug: 'borsa', kind: 'tool', name: { tr: 'Borsa', en: 'Stocks' }, href: '/tools/borsa', icon: 'stats-chart-outline' },
   { slug: 'para', kind: 'tool', name: { tr: 'Para (Bütçe, Abonelik, Fatura)', en: 'Money (Budget, Subs, Bills)' }, href: '/tools/para', icon: 'cash-outline' },
   { slug: 'yatirim', kind: 'tool', name: { tr: 'Yatırım Hesaplayıcı', en: 'Investment Calculator' }, href: '/tools/yatirim', icon: 'stats-chart-outline' },
   { slug: 'aliskanliklar', kind: 'tool', name: { tr: 'Alışkanlıklar', en: 'Habits' }, href: '/tools/aliskanliklar', icon: 'checkmark-circle-outline' },
